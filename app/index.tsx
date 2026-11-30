@@ -34,7 +34,7 @@ import { listDownloads } from '../lib/watchStore';
  * 6s the tap switches from "continue" to "diagnostics" — the boot trail and the last crash are
  * shown on screen, so a stalled release build reports exactly where it stopped.
  */
-const AUTO_BAILOUT_MS = 6000;
+const AUTO_BAILOUT_MS = 10000;
 /**
  * One gate probe attempt. Mobile cold starts can take several seconds for a healthy backend, so
  * the bound is generous. A probe that comes back "unavailable" is retried once before the gate

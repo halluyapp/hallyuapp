@@ -294,7 +294,7 @@ async function withTimeout<T>(p: PromiseLike<T>, ms: number): Promise<T> {
  * `get_bootstrap()` for a signed-in member, the anonymous `handle_is_available()` otherwise — not
  * a TCP ping. Bounded by `timeoutMs`; always resolves to a real state and publishes it.
  */
-export async function probeBackend(timeoutMs = 6000, online = true): Promise<ConnectionStatus> {
+export async function probeBackend(timeoutMs = 10000, online = true): Promise<ConnectionStatus> {
   if (!supabase) {
     publish({ status: 'misconfigured', message: 'No backend configured — running in local mode.', at: Date.now() });
     return 'misconfigured';
