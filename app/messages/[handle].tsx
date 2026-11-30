@@ -382,6 +382,15 @@ export default function DirectMessageThreadScreen() {
             isOperator ? (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Pressable
+                  onPress={() => router.push('/nari')}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Open Nari Chat — real AI models"
+                  style={styles.headerIconBtn}
+                >
+                  <Ionicons name="chatbubbles-outline" size={16} color={colors.accent} />
+                </Pressable>
+                <Pressable
                   onPress={() => void openHistoryDrawer()}
                   hitSlop={6}
                   accessibilityRole="button"

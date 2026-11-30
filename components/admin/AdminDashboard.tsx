@@ -63,6 +63,7 @@ import { useToast } from '../ui/Toast';
 import { TopBar } from '../ui/TopBar';
 import { TrackerOverviewPanel } from './TrackerOverviewPanel';
 import { OperatorControlCentre } from './OperatorControlCentre';
+import { SeasonalSection } from './SeasonalSection';
 
 export type AdminSection =
   | 'overview'
@@ -77,7 +78,8 @@ export type AdminSection =
   | 'communities'
   | 'tracker'
   | 'audit'
-  | 'operator';
+  | 'operator'
+  | 'seasonal';
 
 export function resolveAdminSection(raw?: string, fallback: AdminSection = 'overview'): AdminSection {
   if (!raw) return fallback;
@@ -95,6 +97,7 @@ export function resolveAdminSection(raw?: string, fallback: AdminSection = 'over
   if (clean === 'tracker' || clean === 'diary') return 'tracker';
   if (clean === 'audit' || clean === 'logs') return 'audit';
   if (clean === 'operator' || clean === 'ai') return 'operator';
+  if (clean === 'seasonal' || clean === 'festive' || clean === 'themes') return 'seasonal';
   return fallback;
 }
 
@@ -404,6 +407,17 @@ export function AdminDashboard({
             label: 'Hallyu AI Operator',
             short: 'AI Operator',
             icon: 'sparkles-outline' as const,
+          },
+        ],
+      },
+      {
+        heading: 'PLATFORM',
+        items: [
+          {
+            key: 'seasonal' as AdminSection,
+            label: 'Seasonal Themes',
+            short: 'Seasonal',
+            icon: 'snow-outline' as const,
           },
         ],
       },
@@ -830,6 +844,7 @@ export function AdminDashboard({
           { key: 'tracker' as AdminSection, label: 'Tracker' },
           { key: 'audit' as AdminSection, label: 'Audit' },
           { key: 'operator' as AdminSection, label: 'AI Operator' },
+          { key: 'seasonal' as AdminSection, label: 'Seasonal' },
         ];
 
   return (
@@ -1926,6 +1941,7 @@ export function AdminDashboard({
 
               {/* ── HALLYU AI OPERATOR CONTROL CENTRE ─────────────────────────────── */}
               {section === 'operator' ? <OperatorControlCentre /> : null}
+              {section === 'seasonal' ? <SeasonalSection /> : null}
 
               {/* ── 11. UNIFIED IMMUTABLE AUDIT LEDGER ────────────────────────────────── */}
               {section === 'audit' ? (

@@ -29,6 +29,7 @@ import { EmptyState, InlineNotice } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { LiveIndicator, TopBar, Wordmark } from '../../components/ui/TopBar';
 import { WebAppInstallBanner } from '../../components/web/WebAppInstallBanner';
+import { SeasonalBanner } from '../../lib/seasonal';
 import { colors, fonts, radius, sizes, space } from '../../constants/theme';
 import { reportError } from '../../lib/analytics';
 import { fetchConversations, fetchHallyuEvents, type HallyuLiveEvent, subscribeDirectMessages } from '../../lib/api/features';
@@ -386,6 +387,7 @@ function Home() {
         </View>
       ) : null}
       <WebAppInstallBanner />
+      <SeasonalBanner />
       <Pressable
         onPress={() => router.push('/events')}
         style={({ pressed }) => [styles.liveStrip, pressed && { opacity: 0.85 }]}

@@ -61,6 +61,39 @@ export type Database = {
         };
         Relationships: [];
       };
+      seasonal_config: {
+        Row: {
+          admin_preview: boolean;
+          enabled: boolean;
+          ends_at: string;
+          label: string;
+          payload: Json;
+          starts_at: string;
+          theme_key: string;
+          updated_at: string;
+        };
+        Insert: {
+          admin_preview?: boolean;
+          enabled?: boolean;
+          ends_at: string;
+          label: string;
+          payload?: Json;
+          starts_at: string;
+          theme_key: string;
+          updated_at?: string;
+        };
+        Update: {
+          admin_preview?: boolean;
+          enabled?: boolean;
+          ends_at?: string;
+          label?: string;
+          payload?: Json;
+          starts_at?: string;
+          theme_key?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
       shelf_items: {
         Row: {
           added_at: string;
@@ -791,6 +824,60 @@ export type Database = {
             referencedColumns: ['id'];
           },
         ];
+      };
+      nari_chat_messages: {
+        Row: {
+          content: string;
+          created_at: string;
+          id: string;
+          model: string | null;
+          role: string;
+          thread_id: string;
+        };
+        Insert: {
+          content: string;
+          created_at?: string;
+          id?: string;
+          model?: string | null;
+          role: string;
+          thread_id: string;
+        };
+        Update: {
+          content?: string;
+          created_at?: string;
+          id?: string;
+          model?: string | null;
+          role?: string;
+          thread_id?: string;
+        };
+        Relationships: [];
+      };
+      nari_chat_threads: {
+        Row: {
+          created_at: string;
+          id: string;
+          model: string | null;
+          owner_id: string;
+          title: string;
+          updated_at: string;
+        };
+        Insert: {
+          created_at?: string;
+          id?: string;
+          model?: string | null;
+          owner_id: string;
+          title?: string;
+          updated_at?: string;
+        };
+        Update: {
+          created_at?: string;
+          id?: string;
+          model?: string | null;
+          owner_id?: string;
+          title?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
       };
       notification_deliveries: {
         Row: {
@@ -3000,6 +3087,10 @@ export type Database = {
       };
       operator_approval: {
         Row: {
+          expires_at: string;
+          consumed_at: string | null;
+          payload_hash: string | null;
+          risk_class: string;
           id: string;
           task_id: string;
           action: string;
@@ -3013,6 +3104,10 @@ export type Database = {
           created_at: string;
         };
         Insert: {
+          expires_at?: string;
+          consumed_at?: string | null;
+          payload_hash?: string | null;
+          risk_class?: string;
           id?: string;
           task_id?: string;
           action: string;
@@ -3026,6 +3121,10 @@ export type Database = {
           created_at?: string;
         };
         Update: {
+          expires_at?: string;
+          consumed_at?: string | null;
+          payload_hash?: string | null;
+          risk_class?: string;
           id?: string;
           task_id?: string;
           action?: string;
@@ -3089,6 +3188,29 @@ export type Database = {
           ends_at: string;
           payload: Json;
           post_id: string;
+          template_key: string | null;
+          campaign_type: string;
+          rules: string | null;
+          cadence: string | null;
+          moderation_rules: string | null;
+          target_surfaces: string[];
+          linked_event_id: string | null;
+          closing_post_id: string | null;
+          summary_report: string | null;
+          requires_approval: boolean;
+          approved_by: string | null;
+          description: string;
+          objective: string;
+          timezone: string;
+          version: number;
+          ballot_month: string | null;
+          nomination_starts_at: string | null;
+          nomination_ends_at: string | null;
+          voting_starts_at: string | null;
+          voting_ends_at: string | null;
+          eligibility_rules: Json;
+          results_snapshot: Json | null;
+          max_votes_per_member: number;
           created_at: string;
           updated_at: string;
         };
@@ -3101,6 +3223,29 @@ export type Database = {
           ends_at?: string;
           payload?: Json;
           post_id?: string;
+          template_key?: string | null;
+          campaign_type?: string;
+          rules?: string | null;
+          cadence?: string | null;
+          moderation_rules?: string | null;
+          target_surfaces?: string[];
+          linked_event_id?: string | null;
+          closing_post_id?: string | null;
+          summary_report?: string | null;
+          requires_approval?: boolean;
+          approved_by?: string | null;
+          description?: string;
+          objective?: string;
+          timezone?: string;
+          version?: number;
+          ballot_month?: string | null;
+          nomination_starts_at?: string | null;
+          nomination_ends_at?: string | null;
+          voting_starts_at?: string | null;
+          voting_ends_at?: string | null;
+          eligibility_rules?: Json;
+          results_snapshot?: Json | null;
+          max_votes_per_member?: number;
           created_at?: string;
           updated_at?: string;
         };
@@ -3113,6 +3258,29 @@ export type Database = {
           ends_at?: string;
           payload?: Json;
           post_id?: string;
+          template_key?: string | null;
+          campaign_type?: string;
+          rules?: string | null;
+          cadence?: string | null;
+          moderation_rules?: string | null;
+          target_surfaces?: string[];
+          linked_event_id?: string | null;
+          closing_post_id?: string | null;
+          summary_report?: string | null;
+          requires_approval?: boolean;
+          approved_by?: string | null;
+          description?: string;
+          objective?: string;
+          timezone?: string;
+          version?: number;
+          ballot_month?: string | null;
+          nomination_starts_at?: string | null;
+          nomination_ends_at?: string | null;
+          voting_starts_at?: string | null;
+          voting_ends_at?: string | null;
+          eligibility_rules?: Json;
+          results_snapshot?: Json | null;
+          max_votes_per_member?: number;
           created_at?: string;
           updated_at?: string;
         };
@@ -3155,6 +3323,8 @@ export type Database = {
           world: string | null;
           version: number;
           is_active: boolean;
+          source_url: string | null;
+          visibility: string;
           updated_by: string | null;
           updated_at: string;
         };
@@ -3167,6 +3337,8 @@ export type Database = {
           world?: string | null;
           version?: number;
           is_active?: boolean;
+          source_url?: string | null;
+          visibility?: string;
           updated_by?: string | null;
           updated_at?: string;
         };
@@ -3179,6 +3351,8 @@ export type Database = {
           world?: string | null;
           version?: number;
           is_active?: boolean;
+          source_url?: string | null;
+          visibility?: string;
           updated_by?: string | null;
           updated_at?: string;
         };
@@ -3186,6 +3360,11 @@ export type Database = {
       };
       operator_conversation: {
         Row: {
+          preferred_provider: string | null;
+          preferred_model: string | null;
+          routing_mode: string;
+          allow_failover: boolean;
+          voice_reply_enabled: boolean;
           id: string;
           channel: string;
           staff_profile_id: string;
@@ -3199,6 +3378,11 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          preferred_provider?: string | null;
+          preferred_model?: string | null;
+          routing_mode?: string;
+          allow_failover?: boolean;
+          voice_reply_enabled?: boolean;
           id?: string;
           channel: string;
           staff_profile_id?: string;
@@ -3212,6 +3396,11 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          preferred_provider?: string | null;
+          preferred_model?: string | null;
+          routing_mode?: string;
+          allow_failover?: boolean;
+          voice_reply_enabled?: boolean;
           id?: string;
           channel?: string;
           staff_profile_id?: string;
@@ -3276,6 +3465,15 @@ export type Database = {
       };
       operator_memory: {
         Row: {
+          category: string;
+          visibility: string;
+          confirmed_by_owner: boolean;
+          provenance: Json;
+          archived_at: string | null;
+          created_by: string | null;
+          memory_class: string;
+          provenance_kind: string;
+          acl_role: string;
           id: string;
           scope: string;
           scope_id: string;
@@ -3288,6 +3486,15 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          category?: string;
+          visibility?: string;
+          confirmed_by_owner?: boolean;
+          provenance?: Json;
+          archived_at?: string | null;
+          created_by?: string | null;
+          memory_class?: string;
+          provenance_kind?: string;
+          acl_role?: string;
           id?: string;
           scope: string;
           scope_id?: string;
@@ -3300,6 +3507,15 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          category?: string;
+          visibility?: string;
+          confirmed_by_owner?: boolean;
+          provenance?: Json;
+          archived_at?: string | null;
+          created_by?: string | null;
+          memory_class?: string;
+          provenance_kind?: string;
+          acl_role?: string;
           id?: string;
           scope?: string;
           scope_id?: string;
@@ -3495,6 +3711,9 @@ export type Database = {
       };
       operator_provider: {
         Row: {
+          provider_type: string;
+          capabilities: Json;
+          priority: number;
           provider: string;
           label: string;
           model_id: string;
@@ -3511,6 +3730,9 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          provider_type?: string;
+          capabilities?: Json;
+          priority?: number;
           provider: string;
           label: string;
           model_id: string;
@@ -3527,6 +3749,9 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          provider_type?: string;
+          capabilities?: Json;
+          priority?: number;
           provider?: string;
           label?: string;
           model_id?: string;
@@ -3546,6 +3771,13 @@ export type Database = {
       };
       operator_provider_usage: {
         Row: {
+          requested_model: string | null;
+          served_model: string | null;
+          substituted: boolean;
+          substitution_reason: string | null;
+          provider_request_id: string | null;
+          fallback_from_provider: string | null;
+          fallback_from_model: string | null;
           id: number;
           task_id: string;
           provider: string;
@@ -3562,6 +3794,13 @@ export type Database = {
           created_at: string;
         };
         Insert: {
+          requested_model?: string | null;
+          served_model?: string | null;
+          substituted?: boolean;
+          substitution_reason?: string | null;
+          provider_request_id?: string | null;
+          fallback_from_provider?: string | null;
+          fallback_from_model?: string | null;
           id?: number;
           task_id?: string;
           provider: string;
@@ -3578,6 +3817,13 @@ export type Database = {
           created_at?: string;
         };
         Update: {
+          requested_model?: string | null;
+          served_model?: string | null;
+          substituted?: boolean;
+          substitution_reason?: string | null;
+          provider_request_id?: string | null;
+          fallback_from_provider?: string | null;
+          fallback_from_model?: string | null;
           id?: number;
           task_id?: string;
           provider?: string;
@@ -3597,6 +3843,9 @@ export type Database = {
       };
       operator_research_item: {
         Row: {
+          event_at: string | null;
+          uncertainty: string | null;
+          retrieved_at: string;
           id: string;
           topic: string;
           headline: string;
@@ -3610,6 +3859,9 @@ export type Database = {
           created_at: string;
         };
         Insert: {
+          event_at?: string | null;
+          uncertainty?: string | null;
+          retrieved_at?: string;
           id?: string;
           topic: string;
           headline: string;
@@ -3623,6 +3875,9 @@ export type Database = {
           created_at?: string;
         };
         Update: {
+          event_at?: string | null;
+          uncertainty?: string | null;
+          retrieved_at?: string;
           id?: string;
           topic?: string;
           headline?: string;
@@ -3639,6 +3894,16 @@ export type Database = {
       };
       operator_schedule: {
         Row: {
+          label: string | null;
+          description: string | null;
+          timezone: string;
+          schedule_kind: string;
+          cron_hint: string | null;
+          max_runs: number | null;
+          run_count: number;
+          paused_reason: string | null;
+          created_by: string | null;
+          last_status: string | null;
           id: string;
           name: string;
           task_type: string;
@@ -3653,6 +3918,16 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          label?: string | null;
+          description?: string | null;
+          timezone?: string;
+          schedule_kind?: string;
+          cron_hint?: string | null;
+          max_runs?: number | null;
+          run_count?: number;
+          paused_reason?: string | null;
+          created_by?: string | null;
+          last_status?: string | null;
           id?: string;
           name: string;
           task_type: string;
@@ -3667,6 +3942,16 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          label?: string | null;
+          description?: string | null;
+          timezone?: string;
+          schedule_kind?: string;
+          cron_hint?: string | null;
+          max_runs?: number | null;
+          run_count?: number;
+          paused_reason?: string | null;
+          created_by?: string | null;
+          last_status?: string | null;
           id?: string;
           name?: string;
           task_type?: string;
@@ -3679,6 +3964,432 @@ export type Database = {
           last_task_id?: string;
           created_at?: string;
           updated_at?: string;
+        };
+        Relationships: [];
+      };
+      operator_acceptance_run: {
+        Row: {
+          created_at: string;
+          finished_at: string | null;
+          fixture_user_ids: string[];
+          id: string;
+          state: string;
+        };
+        Insert: {
+          created_at?: string;
+          finished_at?: string | null;
+          fixture_user_ids?: string[];
+          id?: string;
+          state?: string;
+        };
+        Update: {
+          created_at?: string;
+          finished_at?: string | null;
+          fixture_user_ids?: string[];
+          id?: string;
+          state?: string;
+        };
+        Relationships: [];
+      };
+      operator_campaign_action: {
+        Row: {
+          approved_at: string;
+          approved_by: string | null;
+          body: string;
+          campaign_id: string;
+          error_code: string | null;
+          finished_at: string | null;
+          id: string;
+          occurrence: number;
+          post_id: string | null;
+          repeat_days: number;
+          run_at: string;
+          series_id: string;
+          status: string;
+          timezone: string;
+        };
+        Insert: {
+          approved_at?: string;
+          approved_by?: string | null;
+          body: string;
+          campaign_id: string;
+          error_code?: string | null;
+          finished_at?: string | null;
+          id?: string;
+          occurrence?: number;
+          post_id?: string | null;
+          repeat_days?: number;
+          run_at: string;
+          series_id: string;
+          status?: string;
+          timezone?: string;
+        };
+        Update: {
+          approved_at?: string;
+          approved_by?: string | null;
+          body?: string;
+          campaign_id?: string;
+          error_code?: string | null;
+          finished_at?: string | null;
+          id?: string;
+          occurrence?: number;
+          post_id?: string | null;
+          repeat_days?: number;
+          run_at?: string;
+          series_id?: string;
+          status?: string;
+          timezone?: string;
+        };
+        Relationships: [];
+      };
+      operator_department: {
+        Row: {
+          allowed_tools: string[];
+          autonomy_mode: string;
+          config: Json;
+          description: string;
+          enabled: boolean;
+          name: string;
+          routing_role: string;
+          slug: string;
+          updated_at: string;
+          updated_by: string | null;
+        };
+        Insert: {
+          allowed_tools?: string[];
+          autonomy_mode?: string;
+          config?: Json;
+          description: string;
+          enabled?: boolean;
+          name: string;
+          routing_role?: string;
+          slug: string;
+          updated_at?: string;
+          updated_by?: string | null;
+        };
+        Update: {
+          allowed_tools?: string[];
+          autonomy_mode?: string;
+          config?: Json;
+          description?: string;
+          enabled?: boolean;
+          name?: string;
+          routing_role?: string;
+          slug?: string;
+          updated_at?: string;
+          updated_by?: string | null;
+        };
+        Relationships: [];
+      };
+      operator_knowledge_revision: {
+        Row: {
+          body: string;
+          created_at: string;
+          edited_by: string | null;
+          id: string;
+          is_active: boolean;
+          knowledge_id: string;
+          source_url: string | null;
+          tags: string[];
+          title: string;
+          version: number;
+          visibility: string;
+        };
+        Insert: {
+          body: string;
+          created_at?: string;
+          edited_by?: string | null;
+          id?: string;
+          is_active?: boolean;
+          knowledge_id: string;
+          source_url?: string | null;
+          tags?: string[];
+          title: string;
+          version: number;
+          visibility?: string;
+        };
+        Update: {
+          body?: string;
+          created_at?: string;
+          edited_by?: string | null;
+          id?: string;
+          is_active?: boolean;
+          knowledge_id?: string;
+          source_url?: string | null;
+          tags?: string[];
+          title?: string;
+          version?: number;
+          visibility?: string;
+        };
+        Relationships: [];
+      };
+      operator_model: {
+        Row: {
+          avg_latency_ms: number | null;
+          context_window: number;
+          created_at: string;
+          default_reasoning_effort: string | null;
+          enabled: boolean;
+          health_reason: string | null;
+          health_status: string;
+          id: string;
+          is_default: boolean;
+          known_substitution_target: string | null;
+          label: string;
+          last_verified_at: string | null;
+          max_output_tokens: number;
+          metadata: Json;
+          model_id: string;
+          provider_id: string;
+          rpm_limit: number | null;
+          route_key: string;
+          sort_order: number;
+          supports_json: boolean;
+          supports_reasoning: boolean;
+          supports_streaming: boolean;
+          supports_tools: boolean;
+          supports_vision: boolean;
+          supports_audio: boolean;
+          cost_tier: string;
+          tier: string;
+          updated_at: string;
+        };
+        Insert: {
+          avg_latency_ms?: number | null;
+          context_window?: number;
+          created_at?: string;
+          default_reasoning_effort?: string | null;
+          enabled?: boolean;
+          health_reason?: string | null;
+          health_status?: string;
+          id?: string;
+          is_default?: boolean;
+          known_substitution_target?: string | null;
+          label: string;
+          last_verified_at?: string | null;
+          max_output_tokens?: number;
+          metadata?: Json;
+          model_id: string;
+          provider_id: string;
+          rpm_limit?: number | null;
+          route_key: string;
+          sort_order?: number;
+          supports_json?: boolean;
+          supports_reasoning?: boolean;
+          supports_streaming?: boolean;
+          supports_tools?: boolean;
+          supports_vision?: boolean;
+          supports_audio?: boolean;
+          cost_tier?: string;
+          tier?: string;
+          updated_at?: string;
+        };
+        Update: {
+          avg_latency_ms?: number | null;
+          context_window?: number;
+          created_at?: string;
+          default_reasoning_effort?: string | null;
+          enabled?: boolean;
+          health_reason?: string | null;
+          health_status?: string;
+          id?: string;
+          is_default?: boolean;
+          known_substitution_target?: string | null;
+          label?: string;
+          last_verified_at?: string | null;
+          max_output_tokens?: number;
+          metadata?: Json;
+          model_id?: string;
+          provider_id?: string;
+          rpm_limit?: number | null;
+          route_key?: string;
+          sort_order?: number;
+          supports_json?: boolean;
+          supports_reasoning?: boolean;
+          supports_streaming?: boolean;
+          supports_tools?: boolean;
+          supports_vision?: boolean;
+          supports_audio?: boolean;
+          cost_tier?: string;
+          tier?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      operator_post_draft: {
+        Row: {
+          approval_id: string | null;
+          author_id: string;
+          body: string;
+          conversation_id: string | null;
+          created_at: string;
+          created_by_task_id: string | null;
+          duplicate_warning: string | null;
+          hashtags: string[];
+          id: string;
+          media_refs: Json;
+          poll_options: string[];
+          poll_question: string | null;
+          post_type: string;
+          published_at: string | null;
+          published_post_id: string | null;
+          reviewed_at: string | null;
+          reviewed_by: string | null;
+          source_refs: Json;
+          spoiler: string;
+          status: string;
+          title: string | null;
+          title_id: string | null;
+          updated_at: string;
+          world: string | null;
+        };
+        Insert: {
+          approval_id?: string | null;
+          author_id: string;
+          body: string;
+          conversation_id?: string | null;
+          created_at?: string;
+          created_by_task_id?: string | null;
+          duplicate_warning?: string | null;
+          hashtags?: string[];
+          id?: string;
+          media_refs?: Json;
+          poll_options?: string[];
+          poll_question?: string | null;
+          post_type?: string;
+          published_at?: string | null;
+          published_post_id?: string | null;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          source_refs?: Json;
+          spoiler?: string;
+          status?: string;
+          title?: string | null;
+          title_id?: string | null;
+          updated_at?: string;
+          world?: string | null;
+        };
+        Update: {
+          approval_id?: string | null;
+          author_id?: string;
+          body?: string;
+          conversation_id?: string | null;
+          created_at?: string;
+          created_by_task_id?: string | null;
+          duplicate_warning?: string | null;
+          hashtags?: string[];
+          id?: string;
+          media_refs?: Json;
+          poll_options?: string[];
+          poll_question?: string | null;
+          post_type?: string;
+          published_at?: string | null;
+          published_post_id?: string | null;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          source_refs?: Json;
+          spoiler?: string;
+          status?: string;
+          title?: string | null;
+          title_id?: string | null;
+          updated_at?: string;
+          world?: string | null;
+        };
+        Relationships: [];
+      };
+      operator_voice_request: {
+        Row: {
+          action: string;
+          actor_id: string;
+          created_at: string;
+          error_code: string | null;
+          id: string;
+          model: string;
+          outcome: string;
+          usage: Json | null;
+        };
+        Insert: {
+          action: string;
+          actor_id: string;
+          created_at?: string;
+          error_code?: string | null;
+          id?: string;
+          model: string;
+          outcome?: string;
+          usage?: Json | null;
+        };
+        Update: {
+          action?: string;
+          actor_id?: string;
+          created_at?: string;
+          error_code?: string | null;
+          id?: string;
+          model?: string;
+          outcome?: string;
+          usage?: Json | null;
+        };
+        Relationships: [];
+      };
+      operator_voice_turn: {
+        Row: {
+          actor_id: string | null;
+          audio_storage_path: string | null;
+          conversation_id: string | null;
+          created_at: string;
+          error_detail: string | null;
+          id: string;
+          input_duration_ms: number | null;
+          latency_ms: number | null;
+          mode: string;
+          reasoning_model: string | null;
+          reasoning_provider: string | null;
+          reply_audio_storage_path: string | null;
+          spoken_summary: string | null;
+          status: string;
+          stt_model: string | null;
+          task_id: string | null;
+          transcript: string | null;
+          tts_model: string | null;
+        };
+        Insert: {
+          actor_id?: string | null;
+          audio_storage_path?: string | null;
+          conversation_id?: string | null;
+          created_at?: string;
+          error_detail?: string | null;
+          id?: string;
+          input_duration_ms?: number | null;
+          latency_ms?: number | null;
+          mode?: string;
+          reasoning_model?: string | null;
+          reasoning_provider?: string | null;
+          reply_audio_storage_path?: string | null;
+          spoken_summary?: string | null;
+          status?: string;
+          stt_model?: string | null;
+          task_id?: string | null;
+          transcript?: string | null;
+          tts_model?: string | null;
+        };
+        Update: {
+          actor_id?: string | null;
+          audio_storage_path?: string | null;
+          conversation_id?: string | null;
+          created_at?: string;
+          error_detail?: string | null;
+          id?: string;
+          input_duration_ms?: number | null;
+          latency_ms?: number | null;
+          mode?: string;
+          reasoning_model?: string | null;
+          reasoning_provider?: string | null;
+          reply_audio_storage_path?: string | null;
+          spoken_summary?: string | null;
+          status?: string;
+          stt_model?: string | null;
+          task_id?: string | null;
+          transcript?: string | null;
+          tts_model?: string | null;
         };
         Relationships: [];
       };
@@ -3720,6 +4431,23 @@ export type Database = {
       };
       operator_task: {
         Row: {
+          verification_summary: Json;
+          requested_provider: string | null;
+          requested_model: string | null;
+          served_provider: string | null;
+          served_model: string | null;
+          model_substituted: boolean;
+          substitution_reason: string | null;
+          fallback_used: boolean;
+          cancelled_by: string | null;
+          cancelled_at: string | null;
+          department: string | null;
+          plan: Json | null;
+          steps: Json;
+          verification_status: string;
+          parent_task_id: string | null;
+          dead_lettered_at: string | null;
+          dead_letter_reason: string | null;
           id: string;
           task_type: string;
           status: string;
@@ -3747,6 +4475,23 @@ export type Database = {
           finished_at: string;
         };
         Insert: {
+          verification_summary?: Json;
+          requested_provider?: string | null;
+          requested_model?: string | null;
+          served_provider?: string | null;
+          served_model?: string | null;
+          model_substituted?: boolean;
+          substitution_reason?: string | null;
+          fallback_used?: boolean;
+          cancelled_by?: string | null;
+          cancelled_at?: string | null;
+          department?: string | null;
+          plan?: Json | null;
+          steps?: Json;
+          verification_status?: string;
+          parent_task_id?: string | null;
+          dead_lettered_at?: string | null;
+          dead_letter_reason?: string | null;
           id?: string;
           task_type: string;
           status?: string;
@@ -3774,6 +4519,23 @@ export type Database = {
           finished_at?: string;
         };
         Update: {
+          verification_summary?: Json;
+          requested_provider?: string | null;
+          requested_model?: string | null;
+          served_provider?: string | null;
+          served_model?: string | null;
+          model_substituted?: boolean;
+          substitution_reason?: string | null;
+          fallback_used?: boolean;
+          cancelled_by?: string | null;
+          cancelled_at?: string | null;
+          department?: string | null;
+          plan?: Json | null;
+          steps?: Json;
+          verification_status?: string;
+          parent_task_id?: string | null;
+          dead_lettered_at?: string | null;
+          dead_letter_reason?: string | null;
           id?: string;
           task_type?: string;
           status?: string;
@@ -3804,6 +4566,8 @@ export type Database = {
       };
       operator_tool: {
         Row: {
+          risk_class: string;
+          schema_version: string;
           name: string;
           description: string;
           family: string;
@@ -3818,6 +4582,8 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          risk_class?: string;
+          schema_version?: string;
           name: string;
           description: string;
           family: string;
@@ -3832,6 +4598,8 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          risk_class?: string;
+          schema_version?: string;
           name?: string;
           description?: string;
           family?: string;

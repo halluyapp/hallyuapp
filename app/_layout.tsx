@@ -23,6 +23,7 @@ import { installBackendAnalyticsSink } from '../lib/api/analyticsSink';
 import { registerCatalogLookup } from '../lib/api/social';
 import { installPushTokenRotationListener, registerDevicePushToken } from '../lib/api/pushToken';
 import { AuthProvider, useAuth } from '../lib/auth';
+import { SeasonalProvider } from '../lib/seasonal';
 import { markBoot } from '../lib/boot';
 import { ensureAndroidNotificationChannels, installNotificationHandler, presentServerNotificationBanner, reminderUrl, remindersSupported, syncEpisodeReminders, syncLivePulseBanner } from '../lib/reminders';
 import { catalog } from '../lib/catalog';
@@ -130,6 +131,7 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <StoreProvider>
         <AuthProvider>
+          <SeasonalProvider>
           <ToastProvider>
             {/*
               Crash isolation. The root boundary sits high enough to protect the whole application
@@ -223,6 +225,7 @@ export default function RootLayout() {
               </Stack>
             </ErrorBoundary>
           </ToastProvider>
+          </SeasonalProvider>
         </AuthProvider>
       </StoreProvider>
     </SafeAreaProvider>
