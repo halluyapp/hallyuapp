@@ -11,6 +11,7 @@ import { TopBar } from '../../components/ui/TopBar';
 import { colors, radius, space } from '../../constants/theme';
 import { useAuth } from '../../lib/auth';
 import { useApp } from '../../lib/hooks';
+import { Snowfall } from '../../components/seasonal/Snowfall';
 
 /** You — your profile as others see it, plus your shelves and the way into Settings. */
 export default function You() {
@@ -69,6 +70,7 @@ export default function You() {
       }
     >
       <ProfileView user={me} isMe />
+      <Snowfall intensity="light" />
     </Screen>
   );
 }

@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useSeasonal } from '../../lib/seasonal';
 import { LinearGradient } from 'expo-linear-gradient';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { useRouter } from 'expo-router';
@@ -157,6 +158,8 @@ function TabItem({
     }
   }, [focused, flashed, reduce, pop, glow, flashA]);
   const tint = focused || flashed ? colors.accent : colors.textSecondary;
+  const { themeKey } = useSeasonal();
+  const snowCap = themeKey === 'christmas' && focused && !avatar;
   return (
     <Pressable
       onPress={onPress}
@@ -178,6 +181,12 @@ function TabItem({
         ) : (
           <Ionicons name={icon} size={24} color={tint} />
         )}
+        {snowCap ? (
+          <View pointerEvents="none" style={styles.snowCap}>
+            <View style={styles.snowCapMain} />
+            <View style={styles.snowCapDrip} />
+          </View>
+        ) : null}
         {unread > 0 ? (
           <View style={styles.unreadBadge}>
             <Text style={styles.unreadText}>{unread > 99 ? '99+' : String(unread)}</Text>
@@ -224,6 +233,9 @@ function CreateTab({ rail, onPress, onLongPress }: { rail: boolean; onPress: () 
 }
 
 const styles = StyleSheet.create({
+  snowCap: { position: 'absolute', top: -3, left: 3, right: 3, alignItems: 'center' },
+  snowCapMain: { width: 18, height: 6, borderTopLeftRadius: 6, borderTopRightRadius: 6, borderBottomLeftRadius: 3, borderBottomRightRadius: 3, backgroundColor: '#F8FAFC' },
+  snowCapDrip: { position: 'absolute', top: 4, left: 5, width: 4, height: 5, borderRadius: 2, backgroundColor: '#F8FAFC' },
   bar: {
     position: 'absolute',
     left: space.x4,

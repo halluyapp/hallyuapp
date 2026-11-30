@@ -6,6 +6,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, sizes, space } from '../../constants/theme';
 import { IconButton } from './IconButton';
 import { Text } from './Text';
+import { SantaHat } from '../seasonal/SantaHat';
+import { useSeasonal } from '../../lib/seasonal';
 
 interface TopBarProps {
   title?: string;
@@ -64,8 +66,12 @@ export function TopBar({ title, subtitle, mode = 'stack', onBack, right, left, t
 
 /** The wordmark for Home's top bar: "Hallyu" + the Signal. */
 export function Wordmark({ size = 24 }: { size?: number }) {
+  const { themeKey } = useSeasonal();
   return (
     <View style={styles.wordmark} accessibilityRole="header" accessibilityLabel="Hallyu">
+      {themeKey === 'christmas' ? (
+        <SantaHat size={size * 0.95} style={{ position: 'absolute', left: -size * 0.32, top: -size * 0.52, zIndex: 2, transform: [{ rotate: '-18deg' }] }} />
+      ) : null}
       <Text style={{ fontFamily: 'Pretendard-ExtraBold', fontSize: size, lineHeight: size + 6, letterSpacing: -size * 0.03, color: colors.textPrimary }}>Hallyu</Text>
       <View style={{ width: size * 0.28, height: size * 0.28, borderRadius: size, backgroundColor: colors.accent, marginLeft: 2, marginTop: size * 0.42 }} />
     </View>

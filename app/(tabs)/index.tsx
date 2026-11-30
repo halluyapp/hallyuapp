@@ -29,7 +29,8 @@ import { EmptyState, InlineNotice } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { LiveIndicator, TopBar, Wordmark } from '../../components/ui/TopBar';
 import { WebAppInstallBanner } from '../../components/web/WebAppInstallBanner';
-import { SeasonalBanner } from '../../lib/seasonal';
+import { SeasonalHero } from '../../components/seasonal/SeasonalHero';
+import { Snowfall } from '../../components/seasonal/Snowfall';
 import { colors, fonts, radius, sizes, space } from '../../constants/theme';
 import { reportError } from '../../lib/analytics';
 import { fetchConversations, fetchHallyuEvents, type HallyuLiveEvent, subscribeDirectMessages } from '../../lib/api/features';
@@ -387,7 +388,7 @@ function Home() {
         </View>
       ) : null}
       <WebAppInstallBanner />
-      <SeasonalBanner />
+      <SeasonalHero />
       <Pressable
         onPress={() => router.push('/events')}
         style={({ pressed }) => [styles.liveStrip, pressed && { opacity: 0.85 }]}
@@ -663,6 +664,7 @@ function Home() {
           </Text>
         </Pressable>
       </Animated.View>
+      <Snowfall />
     </Screen>
   );
 }

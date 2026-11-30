@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshControl } from 'react-native';
 import { colors } from '../../constants/theme';
+import { useSeasonal } from '../../lib/seasonal';
 
 /**
  * Pull-to-refresh for a screen. When a backend task is supplied, success means that task completed;
@@ -40,6 +41,19 @@ export function useRefresh(_scope?: string, task?: () => Promise<void>) {
       if (alive.current) setRefreshing(false);
     }
   }, [task]);
-  const control = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} progressBackgroundColor={colors.surface2} />;
+  const { themeKey } = useSeasonal();
+  const festive = themeKey === 'christmas';
+  // During Christmas the spinner turns snow-white with a pine/red cycle on Android and a ❄ title on iOS.
+  const control = (
+    <RefreshControl
+      refreshing={refreshing}
+      onRefresh={onRefresh}
+      tintColor={festive ? '#FFFFFF' : colors.accent}
+      colors={festive ? ['#FFFFFF', colors.accent, '#EF4444'] : [colors.accent]}
+      progressBackgroundColor={colors.surface2}
+      title={festive ? '❄' : undefined}
+      titleColor={festive ? '#FFFFFF' : undefined}
+    />
+  );
   return { refreshing, error, onRefresh, control };
 }

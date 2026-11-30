@@ -24,6 +24,7 @@ import { registerCatalogLookup } from '../lib/api/social';
 import { installPushTokenRotationListener, registerDevicePushToken } from '../lib/api/pushToken';
 import { AuthProvider, useAuth } from '../lib/auth';
 import { SeasonalProvider } from '../lib/seasonal';
+import { SeasonalMoment } from '../components/seasonal/SeasonalMoment';
 import { markBoot } from '../lib/boot';
 import { ensureAndroidNotificationChannels, installNotificationHandler, presentServerNotificationBanner, reminderUrl, remindersSupported, syncEpisodeReminders, syncLivePulseBanner } from '../lib/reminders';
 import { catalog } from '../lib/catalog';
@@ -151,6 +152,9 @@ export default function RootLayout() {
               </ErrorBoundary>
               <ErrorBoundary scope="MilestoneWatcher" silent>
                 <MilestoneWatcher />
+              </ErrorBoundary>
+              <ErrorBoundary scope="SeasonalMoment" silent>
+                <SeasonalMoment />
               </ErrorBoundary>
               <Stack
                 screenOptions={{

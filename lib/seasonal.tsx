@@ -9,12 +9,10 @@
  * Applying a theme mutates the shared accent tokens in constants/theme.ts in place, then
  * bumps the context so the whole tree re-renders and every screen picks the colors up.
  */
-import Ionicons from '@expo/vector-icons/Ionicons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { View } from 'react-native';
 import { SeasonalThemeKey, SEASONAL_THEME_COLORS, SeasonalColorOverride } from '../constants/seasonal';
 import { colors } from '../constants/theme';
-import { Text } from '../components/ui/Text';
 import { supabase } from './api/client';
 import { useApp } from './hooks';
 import { hasAdminAccess } from './roles';
@@ -51,14 +49,21 @@ export interface SeasonalState {
   banner: { title: string; sub: string } | null;
   /** True when an admin is seeing the theme before the public start date. */
   previewing: boolean;
+  /** Member preference: falling snow while a seasonal theme is live (device-local, default on). */
+  snowEnabled: boolean;
+  setSnowEnabled: (on: boolean) => void;
   refresh: () => void;
 }
+
+const SNOW_PREF_KEY = 'hallyu.seasonal.snow.v1';
 
 const SeasonalContext = createContext<SeasonalState>({
   themeKey: null,
   label: null,
   banner: null,
   previewing: false,
+  snowEnabled: true,
+  setSnowEnabled: () => {},
   refresh: () => {},
 });
 
@@ -66,15 +71,31 @@ export function useSeasonal(): SeasonalState {
   return useContext(SeasonalContext);
 }
 
+type SeasonalCore = Omit<SeasonalState, 'refresh' | 'snowEnabled' | 'setSnowEnabled'>;
+
 export function SeasonalProvider({ children }: { children: React.ReactNode }): React.JSX.Element {
   const { me } = useApp();
-  const [state, setState] = useState<Omit<SeasonalState, 'refresh'>>({
+  const [state, setState] = useState<SeasonalCore>({
     themeKey: null,
     label: null,
     banner: null,
     previewing: false,
   });
   const appliedRef = useRef<SeasonalThemeKey | null>(null);
+  const [snowEnabled, setSnowState] = useState(true);
+
+  useEffect(() => {
+    AsyncStorage.getItem(SNOW_PREF_KEY)
+      .then((v) => {
+        if (v === '0') setSnowState(false);
+      })
+      .catch(() => {});
+  }, []);
+
+  const setSnowEnabled = useCallback((on: boolean) => {
+    setSnowState(on);
+    AsyncStorage.setItem(SNOW_PREF_KEY, on ? '1' : '0').catch(() => {});
+  }, []);
 
   const recompute = useCallback(async () => {
     if (!supabase) return;
@@ -88,7 +109,7 @@ export function SeasonalProvider({ children }: { children: React.ReactNode }): R
     }
     const now = Date.now();
     const admin = hasAdminAccess(me?.role ?? '');
-    let next: Omit<SeasonalState, 'refresh'> = { themeKey: null, label: null, banner: null, previewing: false };
+    let next: SeasonalCore = { themeKey: null, label: null, banner: null, previewing: false };
     for (const row of rows) {
       if (!row.enabled) continue;
       const startsAt = new Date(row.starts_at).getTime();
@@ -126,40 +147,30 @@ export function SeasonalProvider({ children }: { children: React.ReactNode }): R
     return () => clearInterval(timer);
   }, [recompute]);
 
-  const value = useMemo<SeasonalState>(() => ({ ...state, refresh: recompute }), [state, recompute]);
+  const value = useMemo<SeasonalState>(
+    () => ({ ...state, snowEnabled, setSnowEnabled, refresh: recompute }),
+    [state, snowEnabled, setSnowEnabled, recompute],
+  );
   return <SeasonalContext.Provider value={value}>{children}</SeasonalContext.Provider>;
 }
 
-/** Festive ribbon shown on Home while a seasonal theme is live. */
-export function SeasonalBanner(): React.JSX.Element | null {
-  const { themeKey, banner } = useSeasonal();
-  if (!themeKey || !banner) return null;
-  return (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 10,
-        marginHorizontal: 16,
-        marginTop: 8,
-        marginBottom: 4,
-        paddingVertical: 10,
-        paddingHorizontal: 14,
-        borderRadius: 14,
-        backgroundColor: colors.accentSoft,
-        borderWidth: 1,
-        borderColor: colors.glassBorder,
-      }}
-    >
-      <Ionicons name={themeKey === 'newyear' ? 'sparkles' : 'gift'} size={18} color={colors.accentText} />
-      <View style={{ flex: 1 }}>
-        <Text variant="bodySmall">
-          {banner.title}
-        </Text>
-        <Text variant="caption" tone="secondary">
-          {banner.sub}
-        </Text>
-      </View>
-    </View>
-  );
+/** Calendar helpers shared by the seasonal surfaces (device-local time). */
+export function seasonalCountdown(now: Date = new Date()): {
+  phase: 'before-christmas' | 'christmas' | 'before-newyear' | 'newyear';
+  days: number;
+  year: number;
+} {
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const d = now.getDate();
+  const startOfToday = new Date(y, m, d).getTime();
+  const DAY = 86_400_000;
+  if (m === 0 && d <= 7) return { phase: 'newyear', days: 0, year: y };
+  if (m === 11 && d === 25) return { phase: 'christmas', days: 0, year: y };
+  if (m === 11 && d > 25) {
+    const ny = new Date(y + 1, 0, 1).getTime();
+    return { phase: 'before-newyear', days: Math.round((ny - startOfToday) / DAY), year: y + 1 };
+  }
+  const xmas = new Date(y, 11, 25).getTime();
+  return { phase: 'before-christmas', days: Math.max(0, Math.round((xmas - startOfToday) / DAY)), year: y };
 }
