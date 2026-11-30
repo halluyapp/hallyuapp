@@ -25,6 +25,7 @@ import { Text } from '../components/ui/Text';
 import { useToast } from '../components/ui/Toast';
 import { colors, radius, space } from '../constants/theme';
 import { compact } from '../lib/format';
+import { reportError } from '../lib/analytics';
 import { haptic, useApp, useReduceMotion, useRequireMember } from '../lib/hooks';
 import { emptyReactions, Post } from '../lib/model';
 import { uid } from '../lib/store';
@@ -42,6 +43,7 @@ export default function Shorts() {
   const params = useLocalSearchParams<{ id?: string; dramaId?: string }>();
   const { state, me } = useApp();
   const require = useRequireMember();
+  const toast = useToast();
   const isStaff = hasModeratorAccess(me.role);
   const reduce = useReduceMotion(state.prefs.reduceMotion);
   const all = useMemo(() => selectShorts(state), [state]);
@@ -84,12 +86,20 @@ export default function Shorts() {
                 router.replace({ pathname: '/create/[type]', params: { type: 'short', ...(params.dramaId ? { dramaId: params.dramaId } : {}) } });
                 return;
               }
-              const access = await fetchVideoAccessStatus().catch(() => null);
-              if (access?.allowed) {
-                router.replace({ pathname: '/create/[type]', params: { type: 'short', ...(params.dramaId ? { dramaId: params.dramaId } : {}) } });
-              } else {
-                setAccessStatus(access);
-                setAccessSheet(true);
+              try {
+                const access = await fetchVideoAccessStatus();
+                if (access.allowed) {
+                  router.replace({ pathname: '/create/[type]', params: { type: 'short', ...(params.dramaId ? { dramaId: params.dramaId } : {}) } });
+                } else {
+                  setAccessStatus(access);
+                  setAccessSheet(true);
+                }
+              } catch (err) {
+                reportError('shorts.videoAccess', err);
+                toast.show({
+                  message: 'Could not verify creator video access — check your connection and try again.',
+                  tone: 'danger',
+                });
               }
             })
           }

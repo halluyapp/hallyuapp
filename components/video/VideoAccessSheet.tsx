@@ -9,11 +9,13 @@ import {
   requestVideoCreatorAccess,
   type VideoAccessStatus,
 } from '../../lib/api/features';
+import { reportError } from '../../lib/analytics';
 import { hasModeratorAccess } from '../../lib/roles';
 import { haptic, useApp } from '../../lib/hooks';
 import { withAlpha } from '../../lib/motion';
 import { Button } from '../ui/Button';
 import { Sheet } from '../ui/Sheet';
+import { InlineNotice } from '../ui/States';
 import { Text } from '../ui/Text';
 import { TextField } from '../ui/TextField';
 import { useToast } from '../ui/Toast';
@@ -44,6 +46,7 @@ export function VideoAccessSheet({
   const [status, setStatus] = useState<VideoAccessStatus | null>(initialStatus ?? null);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialStatus) setStatus(initialStatus);
@@ -52,13 +55,18 @@ export function VideoAccessSheet({
   useEffect(() => {
     if (!visible) return;
     let alive = true;
+    setLoadError(null);
     void fetchVideoAccessStatus()
       .then((s) => {
         if (!alive) return;
         setStatus(s);
         onStatusChange?.(s);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!alive) return;
+        reportError('videoAccess.sheetLoad', err);
+        setLoadError('Could not confirm your creator video status — check your connection and try again.');
+      });
     return () => {
       alive = false;
     };
@@ -107,6 +115,9 @@ export function VideoAccessSheet({
       }
     >
       <View style={{ gap: space.x4 }}>
+        {loadError ? (
+          <InlineNotice tone="warning" icon="alert-circle-outline" text={loadError} />
+        ) : null}
         <LinearGradient
           colors={[withAlpha(colors.accent, 0.24), colors.surface3]}
           start={{ x: 0, y: 0 }}

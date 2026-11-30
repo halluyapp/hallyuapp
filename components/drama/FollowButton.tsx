@@ -6,7 +6,7 @@ import { springs } from '../../lib/motion';
 import { useToast } from '../ui/Toast';
 import { AppState } from '../../lib/store';
 import { setFollow } from '../../lib/api/social';
-import { track } from '../../lib/analytics';
+import { reportError, track } from '../../lib/analytics';
 
 interface FollowButtonProps {
   kind: keyof AppState['follows'];
@@ -63,9 +63,16 @@ export function FollowButton({ kind, id, name, size = 'sm', block, style, onFoll
             if (targetUser?.isPrivate) {
               setRequested(true);
               dispatch({ type: 'follow', kind, id, on: false });
-              void setFollow('user', id, true).catch(() => setRequested(false));
               settle();
-              toast.show({ message: `Follow request sent to ${name ?? `@${targetUser.handle}`}` });
+              void setFollow('user', id, true)
+                .then(() => {
+                  toast.show({ message: `Follow request sent to ${name ?? `@${targetUser.handle}`}` });
+                })
+                .catch((err) => {
+                  setRequested(false);
+                  reportError('follow.request', err);
+                  toast.show({ message: 'Could not send follow request — try again', tone: 'danger' });
+                });
               return;
             }
             dispatch({ type: 'follow', kind, id, on: true });

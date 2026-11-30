@@ -4,9 +4,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Animated, FlatList, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { ShareCardModal } from '../../components/share/ShareCardModal';
+import { reportError } from '../../lib/analytics';
+import { supabase } from '../../lib/api/client';
 import { fetchTitleRatingSummary, rateTitleOnServer } from '../../lib/api/features';
 import { fetchDramasByUuids } from '../../lib/api/feed';
-import { isUuid } from '../../lib/api/social';
+import { hasSession, isUuid } from '../../lib/api/social';
 import { setActiveComposerContext } from '../../lib/tabEvents';
 import { officialWatchLink } from '../../lib/whereToWatch';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -102,7 +104,9 @@ export default function DramaHub() {
           dispatch({ type: 'rateDrama', dramaId: drama.id, rating: res.communityRating });
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        reportError('drama.ratingSummary', err);
+      });
     return () => {
       alive = false;
       setActiveComposerContext(undefined);
@@ -286,24 +290,52 @@ export default function DramaHub() {
   const submitQuickRating = async (score: number) => {
     require('rate titles', async () => {
       haptic.success();
+      const prevMyScore = myScore;
+      const prevDramaRating = drama.rating;
+      const rollback = () => {
+        setMyScore(prevMyScore);
+        if (typeof prevDramaRating === 'number') {
+          dispatch({ type: 'rateDrama', dramaId: drama.id, rating: prevDramaRating });
+        }
+      };
       setMyScore(score);
       dispatch({ type: 'rateDrama', dramaId: drama.id, rating: score });
       try {
         const res = await rateTitleOnServer(drama.id, score);
-        if (res) {
-          setMyScore(res.myScore);
-          setRatingCount(res.ratingCount);
-          if (res.communityRating) {
-            dispatch({ type: 'rateDrama', dramaId: drama.id, rating: res.communityRating });
+        if (!res) {
+          if (supabase) {
+            rollback();
+            toast.show({
+              message: hasSession() ? 'Could not sync your rating — try again' : 'Sign in to sync community score',
+              tone: 'danger',
+            });
+            return;
           }
+          toast.show({
+            message: `Rated ${drama.title} ★ ${score}/10`,
+            icon: 'star',
+            tone: 'success',
+          });
+          return;
+        }
+        setMyScore(res.myScore);
+        setRatingCount(res.ratingCount);
+        if (res.communityRating) {
+          dispatch({ type: 'rateDrama', dramaId: drama.id, rating: res.communityRating });
         }
         toast.show({
           message: `Rated ${drama.title} ★ ${score}/10`,
           icon: 'star',
           tone: 'success',
         });
-      } catch {
-        toast.show({ message: 'Saved locally — sign in to sync community score' });
+      } catch (err) {
+        reportError('drama.rateTitle', err);
+        if (supabase) {
+          rollback();
+          toast.show({ message: 'Could not sync your rating — try again', tone: 'danger' });
+        } else {
+          toast.show({ message: 'Saved locally — no backend connected' });
+        }
       }
     });
   };

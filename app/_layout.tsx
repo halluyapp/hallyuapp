@@ -174,6 +174,7 @@ export default function RootLayout() {
                 <Stack.Screen name="shelf" />
                 <Stack.Screen name="import" />
                 <Stack.Screen name="admin" />
+                <Stack.Screen name="operator" />
                 <Stack.Screen name="settings/moderation" />
                 <Stack.Screen name="settings/bug-report" />
                 <Stack.Screen name="settings/updates" />

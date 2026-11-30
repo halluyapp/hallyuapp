@@ -1,27 +1,44 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AiHistorySheet } from '../../components/ai/AiHistorySheet';
+import { AiModelSelectorSheet } from '../../components/ai/AiModelSelectorSheet';
+import {
+  ApprovalCard,
+  CitationsAndLinksCard,
+  TaskProgressCard,
+  VoiceReplyButton,
+} from '../../components/ai/AiRichCards';
 import { DramaPickerSheet } from '../../components/create/pickers';
 import { Avatar } from '../../components/ui/Avatar';
 import { IconButton } from '../../components/ui/IconButton';
 import { Markdown } from '../../components/ui/Markdown';
 import { Poster } from '../../components/ui/Poster';
 import { Screen } from '../../components/ui/Screen';
-import { Sheet } from '../../components/ui/Sheet';
+import { ErrorState } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { useToast } from '../../components/ui/Toast';
 import { TopBar } from '../../components/ui/TopBar';
 import { colors, radius, space } from '../../constants/theme';
+import { describeTaskStage } from '../../lib/ai/parsers';
+import { toUiErrorKind } from '../../lib/api/errors';
 import {
   fetchDirectMessages,
   markConversationReadOnServer,
   sendDirectMessage,
   subscribeDirectMessages,
 } from '../../lib/api/features';
-import { operatorApi, type OperatorActiveModelInfo, type OperatorModelOption } from '../../lib/api/operator';
-import { cancelVoiceNote, startVoiceNote, stopVoiceNote, voiceApi } from '../../lib/api/voice';
+import {
+  operatorApi,
+  type OperatorActiveModelInfo,
+  type OperatorApproval,
+  type OperatorConversation,
+  type OperatorModelOption,
+  type OperatorTask,
+} from '../../lib/api/operator';
+import { cancelVoiceNote, startVoiceNote, stopVoiceNote, stopVoicePlayback, voiceApi } from '../../lib/api/voice';
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp, useRequireMember } from '../../lib/hooks';
 import type { DirectMessage, Drama } from '../../lib/model';
@@ -46,6 +63,8 @@ export default function DirectMessageThreadScreen() {
   );
 
   const [messages, setMessages] = useState<DirectMessage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<{ kind: ReturnType<typeof toUiErrorKind>; message: string } | null>(null);
   const [draft, setDraft] = useState('');
   const [attachedDrama, setAttachedDrama] = useState<Drama | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -53,31 +72,39 @@ export default function DirectMessageThreadScreen() {
   const [voicePhase, setVoicePhase] = useState<'idle' | 'recording' | 'sending'>('idle');
   const listRef = useRef<FlatList<DirectMessage>>(null);
 
-  // Nari Model & Provider selection
+  // Hallyu AI 2.0 Chat state (strictly isolated to `@hallyu.ai`)
   const [activeModel, setActiveModel] = useState<OperatorActiveModelInfo | null>(null);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const [historySheetOpen, setHistorySheetOpen] = useState(false);
   const [availableModels, setAvailableModels] = useState<OperatorModelOption[]>([]);
   const [modelLoading, setModelLoading] = useState(false);
   const [modelSwitching, setModelSwitching] = useState(false);
+  const [liveTasks, setLiveTasks] = useState<OperatorTask[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<OperatorApproval[]>([]);
+  const [operatorSessions, setOperatorSessions] = useState<OperatorConversation[]>([]);
+  const [cardBusyId, setCardBusyId] = useState<string | null>(null);
   const canSwitchModel = hasAdminAccess(me.role);
 
-  const loadActiveModel = useCallback(async () => {
-    if (!isOperator) return;
+  const loadOperatorMetadata = useCallback(async () => {
+    if (!isOperator || !canSwitchModel) return;
     try {
-      const res = await operatorApi.activeModel();
-      if (res?.active) {
-        setActiveModel(res.active);
-      }
+      const [activeRes, statusRes] = await Promise.all([
+        operatorApi.activeModel().catch(() => ({ active: null })),
+        operatorApi.threadStatus().catch(() => ({ tasks: [], pending_approvals: [] })),
+      ]);
+      if (activeRes?.active) setActiveModel(activeRes.active);
+      setLiveTasks(statusRes.tasks ?? []);
+      setPendingApprovals(statusRes.pending_approvals ?? []);
     } catch {
-      // Non-admin or offline fallback
+      // Non-blocking enrichment
     }
-  }, [isOperator]);
+  }, [isOperator, canSwitchModel]);
 
   useEffect(() => {
     if (isOperator) {
-      void loadActiveModel();
+      void loadOperatorMetadata();
     }
-  }, [isOperator, loadActiveModel]);
+  }, [isOperator, loadOperatorMetadata]);
 
   const openModelSelector = async () => {
     setModelSheetOpen(true);
@@ -97,6 +124,16 @@ export default function DirectMessageThreadScreen() {
     }
   };
 
+  const openHistoryDrawer = async () => {
+    setHistorySheetOpen(true);
+    if (canSwitchModel) {
+      operatorApi
+        .conversations()
+        .then((res) => setOperatorSessions(res.conversations ?? []))
+        .catch(() => {});
+    }
+  };
+
   const handleSelectModel = async (provider: string, model: string) => {
     if (!canSwitchModel) {
       toast.show({ message: 'Administrator authority required to switch Nari model.', tone: 'default' });
@@ -110,7 +147,7 @@ export default function DirectMessageThreadScreen() {
         message: `Switched Nari model to ${provider.toUpperCase()}: ${model}`,
         tone: 'success',
       });
-      await loadActiveModel();
+      await loadOperatorMetadata();
       setModelSheetOpen(false);
     } catch (err) {
       toast.show({
@@ -125,21 +162,49 @@ export default function DirectMessageThreadScreen() {
   const [awaitingWorkerNotice, setAwaitingWorkerNotice] = useState(false);
 
   const loadThread = useCallback(async () => {
-    if (!cleanHandle) return;
-    const data = await fetchDirectMessages(cleanHandle);
-    setMessages(data);
-    void markConversationReadOnServer(cleanHandle);
+    if (!cleanHandle) {
+      setLoading(false);
+      return;
+    }
+    setLoadError(null);
+    try {
+      const data = await fetchDirectMessages(cleanHandle);
+      setMessages(data);
+      void markConversationReadOnServer(cleanHandle);
+    } catch (err) {
+      setLoadError({
+        kind: toUiErrorKind(err),
+        message: err instanceof Error ? err.message : 'Unable to load conversation.',
+      });
+    } finally {
+      setLoading(false);
+    }
   }, [cleanHandle]);
 
   useEffect(() => {
     void loadThread();
     return subscribeDirectMessages(me.id, () => {
       void loadThread();
+      if (isOperator && canSwitchModel) void loadOperatorMetadata();
     });
-  }, [loadThread, me.id]);
+  }, [loadThread, me.id, isOperator, canSwitchModel, loadOperatorMetadata]);
 
-  // Detect if the user sent the latest DM to Nari and no reply has arrived after 15 seconds,
-  // surfacing an honest pending/check notice without fabricating any reply.
+  // Poll live status while an admin DM task to Nari is actively planning or executing.
+  const hasActiveLiveTask = useMemo(
+    () => isOperator && canSwitchModel && liveTasks.some((t) => describeTaskStage(t).active),
+    [isOperator, canSwitchModel, liveTasks],
+  );
+
+  useEffect(() => {
+    if (!hasActiveLiveTask) return;
+    const t = setInterval(() => {
+      void loadOperatorMetadata();
+      void loadThread();
+    }, 3500);
+    return () => clearInterval(t);
+  }, [hasActiveLiveTask, loadOperatorMetadata, loadThread]);
+
+  // Surface honest pending notice if latest DM from user to Nari awaits reply past 12s.
   useEffect(() => {
     if (!isOperator || messages.length === 0) {
       setAwaitingWorkerNotice(false);
@@ -151,12 +216,12 @@ export default function DirectMessageThreadScreen() {
       return;
     }
     const elapsed = Date.now() - new Date(last.createdAt).getTime();
-    if (elapsed >= 15_000) {
+    if (elapsed >= 12_000) {
       setAwaitingWorkerNotice(true);
       return;
     }
     setAwaitingWorkerNotice(false);
-    const timer = setTimeout(() => setAwaitingWorkerNotice(true), Math.max(1000, 15_000 - elapsed));
+    const timer = setTimeout(() => setAwaitingWorkerNotice(true), Math.max(1000, 12_000 - elapsed));
     return () => clearTimeout(timer);
   }, [isOperator, messages, me.id]);
 
@@ -173,19 +238,24 @@ export default function DirectMessageThreadScreen() {
       sharedDramaId: attachedDrama?.id,
       createdAt: new Date().toISOString(),
     };
+    const sharedDramaObj = attachedDrama;
+    const prevDraft = draft;
     setMessages((prev) => [...prev, optimistic]);
     if (overrideText === undefined) setDraft('');
-    const sharedId = attachedDrama?.id;
+    const sharedId = sharedDramaObj?.id;
     setAttachedDrama(null);
 
     try {
       const saved = await sendDirectMessage(cleanHandle, text, { sharedDramaId: sharedId });
-      if (saved) {
-        setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? saved : m)));
+      setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? saved : m)));
+      if (isOperator && canSwitchModel) {
+        setTimeout(() => void loadOperatorMetadata(), 900);
       }
       setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+      if (overrideText === undefined && prevDraft) setDraft((cur) => cur || prevDraft);
+      if (sharedDramaObj) setAttachedDrama((cur) => cur ?? sharedDramaObj);
       toast.show({
         message: err instanceof Error ? err.message : 'Message failed to send',
         tone: 'danger',
@@ -197,8 +267,6 @@ export default function DirectMessageThreadScreen() {
 
   const handleSend = () => sendTextOrAttachment();
 
-  // Voice notes exist for the Nari thread: the Edge Function transcribes the clip and hands the
-  // turn to this same DM, so Nari's answer arrives here through the ordinary subscription.
   const handleVoice = async () => {
     if (voicePhase === 'sending') return;
     if (voicePhase === 'idle') {
@@ -224,6 +292,7 @@ export default function DirectMessageThreadScreen() {
         toast.show({ message: `Heard: ${result.transcript}`, tone: 'success' });
       }
       await loadThread();
+      if (isOperator && canSwitchModel) void loadOperatorMetadata();
       setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
     } catch (err) {
       toast.show({
@@ -242,38 +311,112 @@ export default function DirectMessageThreadScreen() {
 
   useEffect(() => () => {
     void cancelVoiceNote();
+    void stopVoicePlayback();
   }, []);
+
+  const handleCancelTask = async (taskId: string) => {
+    setCardBusyId(`task:${taskId}`);
+    try {
+      await operatorApi.cancelTask(taskId, 'Cancelled from Hallyu AI Chat');
+      toast.show({ message: 'Task cancelled', tone: 'default' });
+      await loadOperatorMetadata();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Cancel failed', tone: 'danger' });
+    } finally {
+      setCardBusyId(null);
+    }
+  };
+
+  const handleRetryTask = async (taskId: string) => {
+    setCardBusyId(`task:${taskId}`);
+    try {
+      await operatorApi.retryTask(taskId);
+      toast.show({ message: 'Task re-queued for execution', tone: 'success' });
+      await loadOperatorMetadata();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Retry failed', tone: 'danger' });
+    } finally {
+      setCardBusyId(null);
+    }
+  };
+
+  const handleDecideApproval = async (approvalId: string, decision: 'approved' | 'rejected', note?: string) => {
+    setCardBusyId(`approval:${approvalId}`);
+    try {
+      await operatorApi.decideApproval(approvalId, decision, note);
+      haptic.success();
+      toast.show({
+        message: decision === 'approved' ? 'Approved & queued execution' : 'Approval rejected',
+        tone: 'success',
+      });
+      await loadOperatorMetadata();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Decision failed', tone: 'danger' });
+    } finally {
+      setCardBusyId(null);
+    }
+  };
+
+  const latestRelevantTask = useMemo(() => {
+    if (!isOperator || liveTasks.length === 0) return null;
+    const head = liveTasks[0];
+    const stage = describeTaskStage(head);
+    if (stage.active || stage.failed || pendingApprovals.length > 0) return head;
+    return null;
+  }, [isOperator, liveTasks, pendingApprovals]);
 
   return (
     <Screen
       header={
         <TopBar
           mode="stack"
-          title={peer?.displayName ?? `@${cleanHandle}`}
+          title={peer?.displayName ?? (isOperator ? 'Hallyu AI · Nari' : `@${cleanHandle}`)}
           subtitle={
             isOperator
               ? activeModel
                 ? `Nari · ${activeModel.label} (${activeModel.model_id})`
-                : 'Nari · AI Staff Operator'
+                : 'Nari · Hallyu AI Intelligence'
               : undefined
           }
           right={
             isOperator ? (
-              <Pressable
-                onPress={() => {
-                  haptic.select();
-                  void openModelSelector();
-                }}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Nari model and provider settings"
-                style={styles.modelHeaderBadge}
-              >
-                <Ionicons name="sparkles" size={13} color={colors.accent} />
-                <Text variant="caption" style={{ color: colors.accent, fontWeight: '700', fontSize: 12 }}>
-                  {activeModel?.label ?? 'Model'}
-                </Text>
-              </Pressable>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Pressable
+                  onPress={() => void openHistoryDrawer()}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Search conversation history"
+                  style={styles.headerIconBtn}
+                >
+                  <Ionicons name="search-outline" size={16} color={colors.textPrimary} />
+                </Pressable>
+                {canSwitchModel ? (
+                  <Pressable
+                    onPress={() => router.push('/operator')}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open Hallyu AI Operator Workspace"
+                    style={styles.headerIconBtn}
+                  >
+                    <Ionicons name="terminal-outline" size={16} color={colors.textPrimary} />
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  onPress={() => {
+                    haptic.select();
+                    void openModelSelector();
+                  }}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Nari model and provider settings"
+                  style={styles.modelHeaderBadge}
+                >
+                  <Ionicons name="sparkles" size={13} color={colors.accent} />
+                  <Text variant="caption" style={{ color: colors.accent, fontWeight: '700', fontSize: 12 }}>
+                    {activeModel?.label ?? 'Model'}
+                  </Text>
+                </Pressable>
+              </View>
             ) : peer ? (
               <Pressable onPress={() => router.push(`/user/${peer.handle}`)} hitSlop={8} accessibilityRole="link">
                 <Avatar uri={peer.avatarUrl} name={peer.displayName} size="sm" />
@@ -294,13 +437,50 @@ export default function DirectMessageThreadScreen() {
           keyExtractor={(m) => m.id}
           contentContainerStyle={{ padding: space.margin, gap: space.x3 }}
           onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+          ListFooterComponent={
+            isOperator && (latestRelevantTask || pendingApprovals.length > 0) ? (
+              <View style={{ gap: space.x2, marginTop: space.x2 }}>
+                {latestRelevantTask ? (
+                  <TaskProgressCard
+                    task={latestRelevantTask}
+                    onCancel={(id) => void handleCancelTask(id)}
+                    onRetry={(id) => void handleRetryTask(id)}
+                    busy={cardBusyId === `task:${latestRelevantTask.id}`}
+                  />
+                ) : null}
+                {pendingApprovals.slice(0, 2).map((app) => (
+                  <ApprovalCard
+                    key={app.id}
+                    approval={app}
+                    onDecide={(id, decision, note) => void handleDecideApproval(id, decision, note)}
+                    busy={cardBusyId === `approval:${app.id}`}
+                  />
+                ))}
+              </View>
+            ) : null
+          }
           ListEmptyComponent={
+            loading ? (
+              <View style={{ alignItems: 'center', paddingVertical: space.x12 }}>
+                <ActivityIndicator color={colors.accent} />
+              </View>
+            ) : loadError ? (
+              <ErrorState
+                kind={loadError.kind}
+                title="Could not load conversation"
+                body={loadError.message}
+                onRetry={() => {
+                  setLoading(true);
+                  void loadThread();
+                }}
+              />
+            ) : (
             <View style={{ alignItems: 'center', paddingVertical: space.x8, gap: space.x3 }}>
               <Avatar uri={peer?.avatarUrl} name={peer?.displayName ?? cleanHandle} size="xl" />
-              <Text variant="titleSmall">{peer?.displayName ?? `@${cleanHandle}`}</Text>
+              <Text variant="titleSmall">{peer?.displayName ?? (isOperator ? 'Hallyu AI · Nari' : `@${cleanHandle}`)}</Text>
               <Text variant="caption" tone="secondary" align="center" style={{ maxWidth: 320 }}>
                 {isOperator
-                  ? 'Nari is Hallyu’s official AI staff operator. Ask for K-drama recommendations, fandom pulse, or executive operations.'
+                  ? 'Nari is Hallyu’s AI companion and operations guide. Ask for K-drama recommendations, verified industry news, or executive operations.'
                   : 'Send a message or tap the film icon to share a drama recommendation.'}
               </Text>
               {isOperator ? (
@@ -326,6 +506,7 @@ export default function DirectMessageThreadScreen() {
                 </View>
               ) : null}
             </View>
+            )
           }
           renderItem={({ item: m }) => {
             const mine = m.senderId === me.id;
@@ -380,16 +561,22 @@ export default function DirectMessageThreadScreen() {
 
                 <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
                   {!mine && isOperator ? (
-                    <Markdown source={m.body} />
+                    <>
+                      <Markdown source={m.body} />
+                      <CitationsAndLinksCard text={m.body} />
+                    </>
                   ) : (
                     <Text variant="body" style={{ color: mine ? colors.onAccent : colors.textPrimary }}>
                       {m.body}
                     </Text>
                   )}
                 </View>
-                <Text variant="caption" tone="tertiary" style={{ fontSize: 10, marginHorizontal: 4 }}>
-                  {timeAgo(m.createdAt)}
-                </Text>
+                <View style={styles.msgFooterRow}>
+                  <Text variant="caption" tone="tertiary" style={{ fontSize: 10, marginHorizontal: 4 }}>
+                    {timeAgo(m.createdAt)}
+                  </Text>
+                  {!mine && isOperator ? <VoiceReplyButton text={m.body} /> : null}
+                </View>
               </View>
             );
           }}
@@ -427,7 +614,7 @@ export default function DirectMessageThreadScreen() {
           <View style={styles.waitBanner}>
             <Ionicons name="time-outline" size={14} color={colors.warm} />
             <Text variant="caption" tone="secondary" style={{ flex: 1 }}>
-              Waiting for Nari’s background worker to reply. Your message is saved in the queue.
+              Your message is saved in Nari’s queue and awaiting worker response.
             </Text>
             <Pressable onPress={() => void loadThread()} accessibilityRole="button" accessibilityLabel="Refresh Nari replies">
               <Text variant="caption" tone="accent">
@@ -435,9 +622,9 @@ export default function DirectMessageThreadScreen() {
               </Text>
             </Pressable>
             {canSwitchModel ? (
-              <Pressable onPress={() => router.push('/admin')} accessibilityRole="button" accessibilityLabel="Open Operator Control Centre">
+              <Pressable onPress={() => router.push('/operator')} accessibilityRole="button" accessibilityLabel="Open Operator Workspace">
                 <Text variant="caption" tone="secondary" style={{ marginLeft: 8 }}>
-                  Console
+                  Workspace
                 </Text>
               </Pressable>
             ) : null}
@@ -495,114 +682,35 @@ export default function DirectMessageThreadScreen() {
       </KeyboardAvoidingView>
 
       {isOperator ? (
-        <Sheet
-          visible={modelSheetOpen}
-          onClose={() => setModelSheetOpen(false)}
-          title="Nari Intelligence & Model"
-          subtitle={
-            canSwitchModel
-              ? 'Select active model provider for Nari operations'
-              : 'Active model and provider specifications'
-          }
-        >
-          <View style={{ gap: space.x3, paddingBottom: insets.bottom + space.x4 }}>
-            <View style={styles.providerNotice}>
-              <Ionicons name="shield-checkmark-outline" size={16} color={colors.accent} />
-              <Text variant="caption" tone="secondary" style={{ flex: 1 }}>
-                Zero cross-provider fallback: Nari preserves provider-isolated credit accounting. Active model changes apply to all subsequent turns.
-              </Text>
-            </View>
-
-            {modelLoading ? (
-              <Text variant="body" tone="secondary" align="center" style={{ paddingVertical: space.x4 }}>
-                Loading provider options...
-              </Text>
-            ) : (
-              availableModels.map((opt) => {
-                const isActiveProvider = activeModel?.provider === opt.provider;
-                return (
-                  <View key={opt.provider} style={styles.providerCard}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.x2 }}>
-                        <Ionicons
-                          name={isActiveProvider ? 'radio-button-on' : 'radio-button-off'}
-                          size={18}
-                          color={isActiveProvider ? colors.accent : colors.textTertiary}
-                        />
-                        <Text variant="titleSmall" style={{ fontWeight: '700' }}>
-                          {opt.label}
-                        </Text>
-                      </View>
-                      <View
-                        style={[
-                          styles.healthChip,
-                          {
-                            backgroundColor:
-                              opt.health === 'healthy' || opt.health === 'ok'
-                                ? 'rgba(52, 211, 153, 0.12)'
-                                : 'rgba(251, 191, 36, 0.12)',
-                          },
-                        ]}
-                      >
-                        <Text
-                          variant="caption"
-                          style={{
-                            color:
-                              opt.health === 'healthy' || opt.health === 'ok' ? colors.success : colors.warning,
-                            fontSize: 11,
-                            fontWeight: '600',
-                          }}
-                        >
-                          {opt.health.toUpperCase()}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <Text variant="caption" tone="tertiary">
-                      Available routes:
-                    </Text>
-
-                    <View style={{ gap: space.x2 }}>
-                      {opt.models.map((mod) => {
-                        const isCurrent = isActiveProvider && activeModel?.model_id === mod;
-                        return (
-                          <Pressable
-                            key={mod}
-                            disabled={!canSwitchModel || modelSwitching}
-                            onPress={() => handleSelectModel(opt.provider, mod)}
-                            style={[styles.modelRow, isCurrent && styles.modelRowSelected]}
-                          >
-                            <View style={{ flex: 1 }}>
-                              <Text variant="body" style={{ fontWeight: isCurrent ? '700' : '500' }}>
-                                {mod}
-                              </Text>
-                              <Text variant="caption" tone="secondary">
-                                {opt.provider === 'coarena'
-                                  ? 'Coarena verified gateway'
-                                  : 'APINEX direct inference route'}
-                              </Text>
-                            </View>
-                            {isCurrent ? (
-                              <View style={styles.activeTag}>
-                                <Text variant="caption" style={{ color: colors.accent, fontWeight: '700' }}>
-                                  ACTIVE
-                                </Text>
-                              </View>
-                            ) : canSwitchModel ? (
-                              <Text variant="caption" tone="secondary">
-                                Tap to switch
-                              </Text>
-                            ) : null}
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-                );
-              })
-            )}
-          </View>
-        </Sheet>
+        <>
+          <AiModelSelectorSheet
+            visible={modelSheetOpen}
+            onClose={() => setModelSheetOpen(false)}
+            loading={modelLoading}
+            switching={modelSwitching}
+            canSwitchModel={canSwitchModel}
+            activeModel={activeModel}
+            availableModels={availableModels}
+            onSelect={(p, m) => void handleSelectModel(p, m)}
+          />
+          <AiHistorySheet
+            visible={historySheetOpen}
+            onClose={() => setHistorySheetOpen(false)}
+            messages={messages}
+            onJumpToMessage={(index) => {
+              try {
+                listRef.current?.scrollToIndex({ index, animated: true });
+              } catch {
+                // fallback if not yet measured
+              }
+            }}
+            isAdmin={canSwitchModel}
+            conversations={operatorSessions}
+            onOpenOperator={(convId) =>
+              router.push(convId ? (`/operator?conversationId=${convId}` as never) : ('/operator' as never))
+            }
+          />
+        </>
       ) : null}
 
       <DramaPickerSheet
@@ -647,6 +755,11 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderSubtle,
     borderBottomLeftRadius: 4,
+  },
+  msgFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   attachPreview: {
     flexDirection: 'row',
@@ -697,57 +810,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  headerIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   modelHeaderBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: space.x2,
     paddingVertical: 4,
-    borderRadius: radius.full,
+    borderRadius: radius.sm,
     backgroundColor: 'rgba(225, 29, 72, 0.12)',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(225, 29, 72, 0.3)',
-  },
-  providerNotice: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: space.x2,
-    backgroundColor: colors.surface2,
-    padding: space.x3,
-    borderRadius: radius.md,
-  },
-  providerCard: {
-    backgroundColor: colors.surface1,
-    padding: space.x3,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    gap: space.x2,
-  },
-  healthChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: radius.sm,
-  },
-  modelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: space.x2,
-    borderRadius: radius.sm,
-    backgroundColor: colors.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-  },
-  modelRowSelected: {
-    borderColor: colors.accent,
-    backgroundColor: 'rgba(225, 29, 72, 0.08)',
-  },
-  activeTag: {
-    backgroundColor: 'rgba(225, 29, 72, 0.18)',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: radius.full,
   },
   starterGrid: {
     width: '100%',

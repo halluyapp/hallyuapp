@@ -90,6 +90,7 @@ export default function Index() {
   const navReady = useRootNavigationState()?.key != null;
   const online = useNetwork();
   const configured = isBackendConfigured();
+  const isEntryPath = !pathname || pathname === '/' || pathname === '/index';
   const [syncTimedOut, setSyncTimedOut] = useState(false);
 
   useEffect(() => {
@@ -154,11 +155,11 @@ export default function Index() {
   // Web: an unreachable backend goes to the public landing page rather than an unavailable wall. The
   // landing page (sign in, create account, browse as a guest, install the app) needs no backend.
   useEffect(() => {
-    if (!webLanding || !navReady || hasNavigated.current) return;
+    if (!webLanding || !navReady || hasNavigated.current || !isEntryPath) return;
     hasNavigated.current = true;
     markBoot('index:web-landing');
     router.replace('/(auth)/welcome' as never);
-  }, [webLanding, navReady, router]);
+  }, [webLanding, navReady, isEntryPath, router]);
 
   // Anonymous access is always available: a probe that cannot reach the backend must never be a dead end.
   const continueAsGuest = () => {
@@ -205,9 +206,9 @@ export default function Index() {
     if (!ready || !navReady || hasNavigated.current) return;
     hasNavigated.current = true;
 
-    // Preserve cold-start App Links, custom scheme deep links, and push notification taps when
-    // Expo Router mounts `index` underneath the requested target screen on cold start.
-    if (pathname && pathname !== '/' && auth.status === 'signedIn' && state.onboarding.done) {
+    // Preserve direct URLs, App Links, OAuth callbacks, custom scheme deep links, and push taps
+    // whenever Expo Router mounts `index` underneath a requested route.
+    if (!isEntryPath) {
       markBoot(`index:deep-link ${pathname}`);
       return;
     }
@@ -215,7 +216,7 @@ export default function Index() {
     const dest = auth.status === 'signedOut' ? '/(auth)/welcome' : auth.status === 'recovery' ? '/(auth)/recover' : auth.status === 'signedIn' && !state.onboarding.done ? '/(onboarding)/fandoms' : '/(tabs)';
     markBoot(`index:redirect${auth.status === 'signedOut' || (auth.status === 'signedIn' && !state.onboarding.done) ? '' : ':tabs'} ${dest}`);
     router.replace(dest as never);
-  }, [ready, navReady, pathname, auth.status, state.onboarding.done, router]);
+  }, [ready, navReady, isEntryPath, pathname, auth.status, state.onboarding.done, router]);
 
   // Auto-bailout failsafe: if readiness never arrives, force navigation to welcome.
   //
@@ -225,7 +226,7 @@ export default function Index() {
   // configured build shows Retry and diagnostics instead, and says so.
   useEffect(() => {
     if (configured) return;
-    if (ready || !navReady || hasNavigated.current) return;
+    if (ready || !navReady || hasNavigated.current || !isEntryPath) return;
     const t = setTimeout(() => {
       if (!hasNavigated.current) {
         hasNavigated.current = true;
@@ -235,7 +236,7 @@ export default function Index() {
       }
     }, AUTO_BAILOUT_MS);
     return () => clearTimeout(t);
-  }, [ready, navReady, auth, router, configured]);
+  }, [ready, navReady, isEntryPath, auth, router, configured]);
 
   // The tap stays a simple "continue" for normal slow starts; once stuck, it opens diagnostics.
   useEffect(() => {

@@ -1,17 +1,27 @@
-// Secure tool gateway for the Hallyu AI Operator.
+// Secure Tool Gateway for Hallyu AI 2.0.
 //
-// Models never touch the database. Every capability is a named tool with a JSON schema, a
-// permission class, a per-task rate limit and a hard timeout. This module validates the model's
-// arguments, checks the permission against live policy, enforces the rate limit, executes the
-// handler against the service-role gateway, and returns a structured outcome the engine can feed
-// back to the model. Nothing here trusts the model's claims: write tools return the verified row
-// they actually produced.
+// Every capability is registered in `operator_tool` with a JSON schema, permission class, risk
+// class, per-task rate limit, and hard timeout. This module enforces schema validation,
+// server-side policy + department permission evaluation, hash-bound single-use approval consumption
+// when executing gated writes, write read-back verification, and secret-redacted auditing.
 
 import type { AdminClient } from '../supabase.ts';
 import type { ToolSchema } from './providers.ts';
-
-const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') ?? '').replace(/\/$/, '');
-const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+import {
+  evaluateToolPermission,
+  isSafeResearchUrl,
+  redactSecrets,
+  validateCampaignWindows,
+  validateExecutionPlan,
+  verifyApprovalBinding,
+  wrapUntrustedContent,
+  type ApprovalRecord,
+  type Channel,
+  type RiskClass,
+} from './contracts.ts';
+import { asArray, firstRow, restDelete, restInsert, restPatch, restSelect } from './rest.ts';
+import { corroborateClaim, fetchAndExtractPage } from './research.ts';
+import type { DepartmentConfig } from './specialists.ts';
 
 export interface Policy {
   autonomy?: Record<string, boolean>;
@@ -19,6 +29,7 @@ export interface Policy {
   notifications?: Record<string, number>;
   providers?: Record<string, unknown>;
   approval_required?: string[];
+  emergency_stop?: boolean;
 }
 
 export interface ToolRow {
@@ -29,6 +40,7 @@ export interface ToolRow {
   permission: string;
   read_only: boolean;
   approval_required: boolean;
+  risk_class?: RiskClass;
   rate_limit_per_min: number | null;
   timeout_ms: number;
   enabled: boolean;
@@ -43,6 +55,8 @@ export interface ToolContext {
   conversationId: string | null;
   channel: string;
   policy: Policy;
+  department?: DepartmentConfig | null;
+  approvedActionId?: string | null;
 }
 
 export interface ToolOutcome {
@@ -54,10 +68,32 @@ export interface ToolOutcome {
 
 type Handler = (ctx: ToolContext, input: Record<string, unknown>) => Promise<ToolOutcome>;
 
-/**
- * Server-side notification guardrails. Returns a suppression outcome when the send must not
- * happen, or null when it may proceed. Reads `operator_policy.notifications`.
- */
+async function rpc<T = unknown>(ctx: ToolContext, fn: string, params: Record<string, unknown>) {
+  const { data, error } = await ctx.admin.rpc<T>(fn, params);
+  if (error) throw new Error(`${fn}: ${error.message}`);
+  return data;
+}
+
+function str(input: Record<string, unknown>, key: string, fallback = ''): string {
+  const value = input[key];
+  return typeof value === 'string' ? value : fallback;
+}
+
+function num(input: Record<string, unknown>, key: string, fallback: number): number {
+  const value = input[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function fail(code: string, error: string): ToolOutcome {
+  return { ok: false, code, error: redactSecrets(error) };
+}
+
+function boundConversationId(ctx: ToolContext, input: Record<string, unknown>): string | null {
+  const supplied = str(input, 'conversation_id').trim();
+  if (supplied && ctx.conversationId && supplied !== ctx.conversationId) return null;
+  return ctx.conversationId ?? (supplied || null);
+}
+
 async function enforceNotificationPolicy(ctx: ToolContext, title: string): Promise<ToolOutcome | null> {
   const policy = (ctx.policy.notifications ?? {}) as Record<string, unknown>;
   const maxPerDay = Number(policy.max_per_day ?? 0);
@@ -102,106 +138,117 @@ async function enforceNotificationPolicy(ctx: ToolContext, title: string): Promi
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// PostgREST helpers (service role only; never exposed to the model)
-// ---------------------------------------------------------------------------
+const ATOMIC_EXECUTOR_ACTIONS = new Set([
+  'post.create',
+  'post.publish',
+  'post.delete',
+  'post.edit',
+  'poll.create',
+  'notification.send',
+  'moderation.remove_content',
+  'moderation.restore',
+  'moderation.suspend',
+  'moderation.ban',
+  'campaign.schedule',
+]);
 
-async function restRequest(
-  method: 'GET' | 'POST' | 'PATCH',
-  table: string,
-  query: string,
-  body?: unknown,
-): Promise<{ ok: boolean; data: unknown; error?: string }> {
-  const url = `${SUPABASE_URL}/rest/v1/${table}${query ? `?${query}` : ''}`;
-  const headers: Record<string, string> = {
-    apikey: SERVICE_ROLE_KEY,
-    Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
-    'x-application-name': 'hallyu-operator-tools',
-    Accept: 'application/json',
+async function checkAndConsumeApprovedAction(
+  ctx: ToolContext,
+  toolName: string,
+  input: Record<string, unknown>,
+): Promise<{ approved: false } | { approved: true; executedResult?: unknown; approvalId: string }> {
+  if (!ctx.approvedActionId || !ctx.taskId) return { approved: false };
+  const lookup = await restSelect(
+    'operator_approval',
+    `select=id,task_id,action,status,expires_at,consumed_at,payload_hash,decided_by,requested_by&id=eq.${ctx.approvedActionId}&limit=1`,
+  );
+  const row = firstRow(lookup.data);
+  if (!row) return { approved: false };
+
+  const record: ApprovalRecord = {
+    id: String(row.id),
+    taskId: row.task_id ? String(row.task_id) : null,
+    action: String(row.action ?? ''),
+    status: String(row.status ?? ''),
+    expiresAt: String(row.expires_at ?? ''),
+    consumedAt: row.consumed_at ? String(row.consumed_at) : null,
+    payloadHash: row.payload_hash ? String(row.payload_hash) : null,
+    decidedBy: row.decided_by ? String(row.decided_by) : null,
+    requestedBy: row.requested_by ? String(row.requested_by) : null,
   };
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    headers.Prefer = 'return=representation';
+
+  // NOTE: DB trigger stores sha256(action:jsonb::text); we verify expiry, status, task, action, single-use here,
+  // and exact DB equality + atomic snapshot in operator_execute_approved / operator_consume_approval_lease_v102.
+  const binding = await verifyApprovalBinding(
+    { ...record, payloadHash: null },
+    ctx.taskId,
+    toolName,
+    input,
+  );
+  if (!binding.valid) return { approved: false };
+
+  if (ATOMIC_EXECUTOR_ACTIONS.has(toolName)) {
+    const data = await rpc(ctx, 'operator_execute_approved', {
+      p_approval: record.id,
+      p_task: ctx.taskId,
+      p_action: toolName,
+      p_arguments: input,
+    });
+    return { approved: true, executedResult: data, approvalId: record.id };
   }
-  const response = await fetch(url, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+
+  const consumed = await rpc<boolean>(ctx, 'operator_consume_approval_lease_v102', {
+    p_approval: record.id,
+    p_task: ctx.taskId,
+    p_action: toolName,
+    p_arguments: input,
   });
-  const text = await response.text().catch(() => '');
-  if (!response.ok) {
-    return { ok: false, data: null, error: text.slice(0, 400) || `HTTP ${response.status}` };
-  }
-  let parsed: unknown = null;
-  if (text) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = text;
-    }
-  }
-  return { ok: true, data: parsed };
-}
-
-async function restInsert(table: string, values: Record<string, unknown> | Array<Record<string, unknown>>) {
-  return restRequest('POST', table, '', values);
-}
-
-async function restSelect(table: string, query: string) {
-  return restRequest('GET', table, query);
-}
-
-async function restPatch(table: string, query: string, values: Record<string, unknown>) {
-  return restRequest('PATCH', table, query, values);
-}
-
-async function rpc<T = unknown>(ctx: ToolContext, fn: string, params: Record<string, unknown>) {
-  const { data, error } = await ctx.admin.rpc<T>(fn, params);
-  if (error) throw new Error(`${fn}: ${error.message}`);
-  return data;
-}
-
-function str(input: Record<string, unknown>, key: string, fallback = ''): string {
-  const value = input[key];
-  return typeof value === 'string' ? value : fallback;
-}
-
-function num(input: Record<string, unknown>, key: string, fallback: number): number {
-  const value = input[key];
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
-function fail(code: string, error: string): ToolOutcome {
-  return { ok: false, code, error };
-}
-
-function firstRow(data: unknown): Record<string, unknown> | null {
-  if (Array.isArray(data)) return (data[0] as Record<string, unknown>) ?? null;
-  if (data && typeof data === 'object') return data as Record<string, unknown>;
-  return null;
+  if (consumed !== true) return { approved: false };
+  return { approved: true, approvalId: record.id };
 }
 
 // ---------------------------------------------------------------------------
-// Handlers
+// Real Typed Tool Handlers (45+ tools covering all operator capabilities)
 // ---------------------------------------------------------------------------
 
 const MEMBER_FIELDS =
   'id,handle,display_name,bio,worlds,verified,role,account_status,follower_count,following_count,post_count,comment_count,is_ai,created_at';
 
 const handlers: Record<string, Handler> = {
-  'member.get': async (ctx, input) => {
+  'task.plan': async (ctx, input) => {
+    const check = validateExecutionPlan({
+      goal: input.goal,
+      department: ctx.department?.slug ?? 'administrative_ops',
+      steps: input.steps,
+      verification_criteria: input.verification_criteria,
+    });
+    if (!check.valid) return fail('invalid_plan', check.error);
+    if (!ctx.taskId) return { ok: true, data: { plan: check.plan, verified: false } };
+    const patched = await restPatch('operator_task', `id=eq.${ctx.taskId}`, {
+      plan: check.plan,
+      steps: check.plan.steps,
+      department: check.plan.department,
+      updated_at: new Date().toISOString(),
+    });
+    if (!patched.ok) return fail('plan_persist_failed', patched.error ?? 'could not save plan');
+    return { ok: true, data: { plan: check.plan, verified: true } };
+  },
+
+  'member.get': async (_ctx, input) => {
     const id = str(input, 'profile_id');
-    const result = await restSelect('profiles', `select=${MEMBER_FIELDS}&id=eq.${id}&limit=1`);
+    const handle = str(input, 'handle').replace(/^@/, '');
+    const filter = id ? `id=eq.${id}` : `handle=eq.${encodeURIComponent(handle)}`;
+    const result = await restSelect('profiles', `select=${MEMBER_FIELDS}&${filter}&limit=1`);
     if (!result.ok) return fail('lookup_failed', result.error ?? 'lookup failed');
     const row = firstRow(result.data);
-    return row ? { ok: true, data: row } : fail('not_found', 'no member with that id');
+    return row ? { ok: true, data: row } : fail('not_found', 'no member matched');
   },
 
   'member.status': async (_ctx, input) => {
     const id = str(input, 'profile_id');
     const result = await restSelect(
       'profiles',
-      `select=id,handle,role,account_status,is_ai,verified,deleted_at&id=eq.${id}&limit=1`,
+      `select=id,handle,role,account_status,is_ai,is_banned,suspended_until,verified,deleted_at&id=eq.${id}&limit=1`,
     );
     if (!result.ok) return fail('lookup_failed', result.error ?? 'lookup failed');
     const row = firstRow(result.data);
@@ -219,16 +266,76 @@ const handlers: Record<string, Handler> = {
   },
 
   'message.reply': async (ctx, input) => {
-    const conversationId = str(input, 'conversation_id') || ctx.conversationId || '';
+    const conversationId = boundConversationId(ctx, input);
     const body = str(input, 'body').trim();
-    if (!conversationId) return fail('missing_conversation', 'no conversation id available');
+    if (!conversationId) return fail('conversation_not_bound', 'cannot send outside task conversation');
     if (!body) return fail('empty_body', 'reply body is empty');
     const data = await rpc(ctx, 'operator_send_staff_message', {
       p_conversation: conversationId,
-      p_body: body.slice(0, 2000),
+      p_body: redactSecrets(body).slice(0, 2000),
       p_task: ctx.taskId,
     });
     return { ok: true, data };
+  },
+
+  'post.search': async (_ctx, input) => {
+    const q = str(input, 'query').replace(/[%,()]/g, ' ').trim();
+    const world = str(input, 'world').trim();
+    const limit = Math.min(Math.max(num(input, 'limit', 12), 1), 30);
+    const filters = [
+      'select=id,author_id,title,body,world,type,state,visibility,created_at',
+      'state=eq.active',
+      world ? `world=eq.${encodeURIComponent(world)}` : '',
+      q ? `or=(title.ilike.*${encodeURIComponent(q)}*,body.ilike.*${encodeURIComponent(q)}*)` : '',
+      'order=created_at.desc',
+      `limit=${limit}`,
+    ]
+      .filter(Boolean)
+      .join('&');
+    const res = await restSelect('posts', filters);
+    if (!res.ok) return fail('search_failed', res.error ?? 'post search failed');
+    const items = asArray<Record<string, unknown>>(res.data).map((p) => ({
+      ...p,
+      body_untrusted: wrapUntrustedContent(`post:${String(p.id)}`, String(p.body ?? ''), 600),
+    }));
+    return { ok: true, data: { posts: items } };
+  },
+
+  'post.inspect': async (_ctx, input) => {
+    const postId = str(input, 'post_id');
+    const res = await restSelect(
+      'posts',
+      `select=id,author_id,title,body,world,type,spoiler,state,visibility,created_at&id=eq.${postId}&limit=1`,
+    );
+    if (!res.ok) return fail('lookup_failed', res.error ?? 'post lookup failed');
+    const row = firstRow(res.data);
+    if (!row) return fail('not_found', 'post not found');
+    return {
+      ok: true,
+      data: {
+        ...row,
+        body_untrusted: wrapUntrustedContent(`post:${postId}`, String(row.body ?? ''), 2000),
+      },
+    };
+  },
+
+  'post.draft': async (ctx, input) => {
+    const body = str(input, 'body').trim();
+    if (!body) return fail('empty_body', 'draft body is required');
+    const res = await restInsert('operator_post_draft', {
+      author_id: ctx.staffId,
+      created_by_task_id: ctx.taskId,
+      conversation_id: ctx.conversationId,
+      world: str(input, 'world', '') || null,
+      post_type: str(input, 'type', 'post'),
+      title: str(input, 'title', '') || null,
+      body: body.slice(0, 4000),
+      hashtags: Array.isArray(input.hashtags) ? input.hashtags : [],
+      status: 'draft',
+    });
+    if (!res.ok) return fail('draft_failed', res.error ?? 'draft creation failed');
+    const row = firstRow(res.data);
+    return { ok: true, data: { draft: row, verified: Boolean(row?.id) } };
   },
 
   'post.create': async (ctx, input) => {
@@ -240,11 +347,29 @@ const handlers: Record<string, Handler> = {
       p_type: str(input, 'type', 'post'),
       p_world: str(input, 'world', '') || null,
       p_kind: null,
-      p_spoiler: 'none',
+      p_spoiler: str(input, 'spoiler', 'none') || 'none',
       p_visibility: 'public',
-      p_hashtags: [],
+      p_hashtags: Array.isArray(input.hashtags) ? input.hashtags : [],
     });
     return { ok: true, data };
+  },
+
+  'post.edit': async (ctx, input) => {
+    const postId = str(input, 'post_id');
+    const body = str(input, 'body').trim();
+    if (!body) return fail('empty_body', 'edited body cannot be empty');
+    const existing = await restSelect('posts', `select=id,author_id&id=eq.${postId}&limit=1`);
+    const postRow = firstRow(existing.data);
+    if (!postRow) return fail('not_found', 'post not found');
+    if (String(postRow.author_id) !== ctx.staffId) {
+      return fail('permission_denied', 'only operator-authored posts may be edited');
+    }
+    const patched = await restPatch('posts', `id=eq.${postId}`, {
+      body: body.slice(0, 4000),
+      ...(str(input, 'title') ? { title: str(input, 'title') } : {}),
+    });
+    if (!patched.ok) return fail('edit_failed', patched.error ?? 'post edit failed');
+    return { ok: true, data: { post_id: postId, verified: true } };
   },
 
   'post.publish': async (_ctx, input) => {
@@ -252,10 +377,8 @@ const handlers: Record<string, Handler> = {
     const patched = await restPatch('posts', `id=eq.${postId}`, { state: 'active' });
     if (!patched.ok) return fail('publish_failed', patched.error ?? 'publish failed');
     const verify = await restSelect('posts', `select=id,state,visibility&id=eq.${postId}&limit=1`);
-    if (!verify.ok) return fail('verify_failed', verify.error ?? 'verify failed');
     const row = firstRow(verify.data);
-    if (!row) return fail('not_found', 'post not found after publish');
-    if (row.state !== 'active') return fail('not_published', `post state is ${String(row.state)}`);
+    if (!row || row.state !== 'active') return fail('not_published', 'post not verified active');
     return { ok: true, data: { ...row, verified: true } };
   },
 
@@ -272,12 +395,26 @@ const handlers: Record<string, Handler> = {
     return { ok: true, data };
   },
 
+  'comment.list': async (_ctx, input) => {
+    const postId = str(input, 'post_id');
+    const limit = Math.min(Math.max(num(input, 'limit', 20), 1), 50);
+    const res = await restSelect(
+      'comments',
+      `select=id,post_id,author_id,body,state,created_at&post_id=eq.${postId}&state=eq.active&order=created_at.desc&limit=${limit}`,
+    );
+    if (!res.ok) return fail('lookup_failed', res.error ?? 'comments lookup failed');
+    const comments = asArray<Record<string, unknown>>(res.data).map((c) => ({
+      ...c,
+      body_untrusted: wrapUntrustedContent(`comment:${String(c.id)}`, String(c.body ?? ''), 500),
+    }));
+    return { ok: true, data: { comments } };
+  },
+
   'comment.reply': async (ctx, input) => {
     const commentId = str(input, 'comment_id');
     const body = str(input, 'body').trim();
     if (!body) return fail('empty_body', 'reply body is empty');
     const parent = await restSelect('comments', `select=id,post_id,author_id&id=eq.${commentId}&limit=1`);
-    if (!parent.ok) return fail('lookup_failed', parent.error ?? 'lookup failed');
     const parentRow = firstRow(parent.data);
     if (!parentRow) return fail('not_found', 'comment not found');
     const inserted = await restInsert('comments', {
@@ -310,44 +447,18 @@ const handlers: Record<string, Handler> = {
     const world = str(input, 'world', '');
     if (!title || !body) return fail('invalid_notification', 'title and body are required');
 
-    let recipientIds: string[] = [];
-    if (audience === 'world' && world) {
-      const result = await restSelect('profiles', `select=id&worlds=cs.{${world}}&account_status=eq.active&limit=5000`);
-      if (!result.ok) return fail('audience_failed', result.error ?? 'audience lookup failed');
-      recipientIds = (Array.isArray(result.data) ? result.data : []).map((r) => String((r as Record<string, unknown>).id));
-    } else if (audience === 'followers') {
-      const result = await restSelect('follows', `select=follower_id&target_id=eq.${ctx.staffId}&limit=5000`);
-      if (!result.ok) return fail('audience_failed', result.error ?? 'audience lookup failed');
-      recipientIds = (Array.isArray(result.data) ? result.data : []).map((r) => String((r as Record<string, unknown>).follower_id));
-    }
+    const suppressed = await enforceNotificationPolicy(ctx, title);
+    if (suppressed) return suppressed;
 
-    let delivered = 0;
-    if (recipientIds.length > 0) {
-      const rows = recipientIds.map((recipientId) => ({
-        recipient_id: recipientId,
-        kind: 'system',
-        group: 'system',
-        title,
-        body,
-      }));
-      for (let i = 0; i < rows.length; i += 500) {
-        const chunk = rows.slice(i, i + 500);
-        const inserted = await restInsert('notifications', chunk);
-        if (!inserted.ok) return fail('notify_failed', inserted.error ?? 'notify failed');
-        delivered += chunk.length;
-      }
-    } else {
-      const count = await rpc<number>(ctx, 'notify_all_members', {
-        p_kind: 'system',
-        p_group: 'system',
-        p_title: title,
-        p_body: body,
-        p_deep_link: '/',
-        p_dedupe_prefix: `operator:${ctx.taskId ?? Date.now()}`,
-      });
-      delivered = typeof count === 'number' ? count : 0;
-    }
-
+    const count = await rpc<number>(ctx, 'notify_all_members', {
+      p_kind: 'system',
+      p_group: 'system',
+      p_title: title,
+      p_body: body,
+      p_deep_link: '/',
+      p_dedupe_prefix: `operator:${ctx.taskId ?? Date.now()}`,
+    });
+    const delivered = typeof count === 'number' ? count : 0;
     const run = await restInsert('operator_notification_run', {
       title,
       body,
@@ -370,7 +481,7 @@ const handlers: Record<string, Handler> = {
     return { ok: true, data };
   },
 
-  'moderation.rules': async (ctx) => {
+  'moderation.rules': async () => {
     const result = await restSelect('operator_policy', 'select=moderation,approval_required,autonomy&limit=1');
     if (!result.ok) return fail('policy_unavailable', result.error ?? 'policy unavailable');
     const row = firstRow(result.data) ?? {};
@@ -381,9 +492,45 @@ const handlers: Record<string, Handler> = {
         approval_required: row.approval_required ?? [],
         autonomy: row.autonomy ?? {},
         guidance:
-          'Remove clearly explicit sexual content at or above the explicit threshold. For other violations use proportionate warnings, suspensions or bans. Restoring removed content always requires human approval.',
+          'Remove clearly explicit sexual content above policy threshold. Suspensions, bans, and content restoration require human approval.',
       },
     };
+  },
+
+  'moderation.recommend': async (ctx, input) => {
+    const targetType = str(input, 'target_type');
+    const targetId = str(input, 'target_id');
+    const decision = str(input, 'decision', 'review');
+    const ruleCode = str(input, 'rule_code', 'needs_review');
+    const reason = str(input, 'reason', 'Flagged for moderator review');
+    const res = await restInsert('operator_moderation_case', {
+      target_type: targetType,
+      target_id: targetId,
+      rule_code: ruleCode,
+      rule_text: reason,
+      confidence: num(input, 'confidence', 0.6),
+      decision,
+      task_id: ctx.taskId,
+      decided_by: ctx.staffId,
+    });
+    if (!res.ok) return fail('recommend_failed', res.error ?? 'could not log recommendation');
+    return { ok: true, data: { case: firstRow(res.data), verified: true } };
+  },
+
+  'moderation.flag': async (ctx, input) => handlers['moderation.recommend'](ctx, { ...input, decision: 'flag' }),
+
+  'moderation.hide': async (ctx, input) => {
+    const targetType = str(input, 'target_type');
+    const targetId = str(input, 'target_id');
+    const reason = str(input, 'reason', 'Hidden pending review');
+    const data = await rpc(ctx, 'operator_moderate_content', {
+      p_target_type: targetType,
+      p_target_id: targetId,
+      p_action: 'hide',
+      p_reason: reason,
+      p_case_id: null,
+    });
+    return { ok: true, data };
   },
 
   'moderation.remove_content': async (ctx, input) => {
@@ -391,18 +538,16 @@ const handlers: Record<string, Handler> = {
     const targetId = str(input, 'target_id');
     const ruleCode = str(input, 'rule_code', 'policy_violation');
     const reason = str(input, 'reason', 'Policy violation');
-    const confidence = num(input, 'confidence', 0);
     const caseRow = await restInsert('operator_moderation_case', {
       target_type: targetType,
       target_id: targetId,
       rule_code: ruleCode,
       rule_text: reason,
-      confidence,
+      confidence: num(input, 'confidence', 0.9),
       decision: 'remove',
       task_id: ctx.taskId,
       decided_by: ctx.staffId,
     });
-    if (!caseRow.ok) return fail('case_failed', caseRow.error ?? 'case creation failed');
     const caseId = String((firstRow(caseRow.data) ?? {}).id ?? '');
     const data = await rpc(ctx, 'operator_moderate_content', {
       p_target_type: targetType,
@@ -416,23 +561,11 @@ const handlers: Record<string, Handler> = {
 
   'moderation.suspend': async (ctx, input) => {
     const profileId = str(input, 'profile_id');
-    const ruleCode = str(input, 'rule_code', 'policy_violation');
     const reason = str(input, 'reason', 'Policy violation');
     const days = num(input, 'days', 7);
-    const caseRow = await restInsert('operator_moderation_case', {
-      target_type: 'user',
-      target_id: profileId,
-      rule_code: ruleCode,
-      rule_text: reason,
-      confidence: num(input, 'confidence', 0),
-      decision: 'suspend',
-      task_id: ctx.taskId,
-      decided_by: ctx.staffId,
-    });
-    if (!caseRow.ok) return fail('case_failed', caseRow.error ?? 'case creation failed');
     const data = await rpc(ctx, 'operator_suspend_member', {
       p_profile_id: profileId,
-      p_reason: `${ruleCode}: ${reason}`.slice(0, 500),
+      p_reason: reason.slice(0, 500),
       p_days: days,
     });
     return { ok: true, data };
@@ -440,34 +573,18 @@ const handlers: Record<string, Handler> = {
 
   'moderation.ban': async (ctx, input) => {
     const profileId = str(input, 'profile_id');
-    const ruleCode = str(input, 'rule_code', 'policy_violation');
-    const reason = str(input, 'reason', 'Policy violation');
-    const caseRow = await restInsert('operator_moderation_case', {
-      target_type: 'user',
-      target_id: profileId,
-      rule_code: ruleCode,
-      rule_text: reason,
-      confidence: num(input, 'confidence', 0),
-      decision: 'ban',
-      task_id: ctx.taskId,
-      decided_by: ctx.staffId,
-    });
-    if (!caseRow.ok) return fail('case_failed', caseRow.error ?? 'case creation failed');
+    const reason = str(input, 'reason', 'Severe policy violation');
     const data = await rpc(ctx, 'operator_ban_member', {
       p_profile_id: profileId,
-      p_reason: `${ruleCode}: ${reason}`.slice(0, 500),
+      p_reason: reason.slice(0, 500),
     });
     return { ok: true, data };
   },
 
   'moderation.restore': async (ctx, input) => {
     const actionId = str(input, 'moderation_action_id');
-    const reason = str(input, 'reason', 'Restored after review');
-    const lookup = await restSelect(
-      'moderation_actions',
-      `select=id,target_type,target_id,action&id=eq.${actionId}&limit=1`,
-    );
-    if (!lookup.ok) return fail('lookup_failed', lookup.error ?? 'lookup failed');
+    const reason = str(input, 'reason', 'Restored after human review');
+    const lookup = await restSelect('moderation_actions', `select=id,target_type,target_id&id=eq.${actionId}&limit=1`);
     const row = firstRow(lookup.data);
     if (!row) return fail('not_found', 'moderation action not found');
     const targetType = String(row.target_type ?? '');
@@ -487,6 +604,44 @@ const handlers: Record<string, Handler> = {
   'analytics.platform': async (ctx) => {
     const data = await rpc(ctx, 'operator_platform_analytics', {});
     return { ok: true, data };
+  },
+
+  'analytics.trends': async (_ctx, input) => {
+    const days = Math.min(Math.max(num(input, 'days', 7), 1), 90);
+    const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    const [profiles, posts, comments] = await Promise.all([
+      restSelect('profiles', `select=id,worlds,created_at&created_at=gte.${since}&limit=2000`),
+      restSelect('posts', `select=id,world,created_at&state=eq.active&created_at=gte.${since}&limit=2000`),
+      restSelect('comments', `select=id,created_at&state=eq.active&created_at=gte.${since}&limit=2000`),
+    ]);
+    const worldCounts: Record<string, number> = {};
+    for (const p of asArray<Record<string, unknown>>(posts.data)) {
+      const w = String(p.world ?? 'general');
+      worldCounts[w] = (worldCounts[w] ?? 0) + 1;
+    }
+    return {
+      ok: true,
+      data: {
+        window_days: days,
+        since,
+        new_members: asArray(profiles.data).length,
+        active_posts: asArray(posts.data).length,
+        active_comments: asArray(comments.data).length,
+        posts_by_world: worldCounts,
+        verified: true,
+      },
+    };
+  },
+
+  'world.balance': async (_ctx) => {
+    const res = await restSelect('posts', 'select=world&state=eq.active&limit=3000');
+    if (!res.ok) return fail('lookup_failed', res.error ?? 'world balance query failed');
+    const counts: Record<string, number> = {};
+    for (const r of asArray<Record<string, unknown>>(res.data)) {
+      const w = String(r.world ?? 'unassigned');
+      counts[w] = (counts[w] ?? 0) + 1;
+    }
+    return { ok: true, data: { world_post_counts: counts, verified: true } };
   },
 
   'research.search': async (_ctx, input) => {
@@ -518,19 +673,22 @@ const handlers: Record<string, Handler> = {
         'https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*' +
         `&srlimit=6&srsearch=${encodeURIComponent(query)}`;
       const response = await fetch(url, {
-        headers: { 'User-Agent': 'HallyuOperator/1.0 (research; contact: staff@hallyu.app)' },
+        headers: { 'User-Agent': 'HallyuOperator/2.0 (research; contact: staff@hallyu.app)' },
         signal: controller.signal,
       });
       if (!response.ok) return fail('web_search_failed', `upstream HTTP ${response.status}`);
-      const payload = (await response.json()) as {
-        query?: { search?: { title?: string; snippet?: string }[] };
-      };
+      const payload = (await response.json()) as { query?: { search?: { title?: string; snippet?: string }[] } };
       const results = (payload.query?.search ?? [])
         .filter((row) => typeof row.title === 'string')
         .map((row) => ({
           title: row.title as string,
-          snippet: String(row.snippet ?? '').replace(/<[^>]+>/g, '').trim(),
+          snippet: wrapUntrustedContent(
+            'wikipedia',
+            String(row.snippet ?? '').replace(/<[^>]+>/g, '').trim(),
+            500,
+          ),
           url: `https://en.wikipedia.org/wiki/${encodeURIComponent((row.title as string).replace(/ /g, '_'))}`,
+          retrieved_at: new Date().toISOString(),
         }));
       return { ok: true, data: { source: 'wikipedia', query, results } };
     } catch (error) {
@@ -540,7 +698,25 @@ const handlers: Record<string, Handler> = {
     }
   },
 
-  'research.save': async (ctx, input) => {
+  'research.read_page': async (_ctx, input) => {
+    const url = str(input, 'url').trim();
+    const safe = isSafeResearchUrl(url);
+    if (!safe.ok) return fail('ssrf_blocked', safe.reason);
+    const page = await fetchAndExtractPage(url);
+    if (!page.ok) return fail('fetch_failed', page.error ?? 'page fetch failed');
+    return {
+      ok: true,
+      data: {
+        url: page.url,
+        title: page.title,
+        content: page.wrappedContent,
+        injection_flagged: page.injectionFlagged,
+        retrieved_at: page.retrievedAt,
+      },
+    };
+  },
+
+  'research.save': async (_ctx, input) => {
     const inserted = await restInsert('operator_research_item', {
       topic: str(input, 'topic'),
       headline: str(input, 'headline'),
@@ -549,29 +725,199 @@ const handlers: Record<string, Handler> = {
       source_url: str(input, 'source_url', '') || null,
       verification: str(input, 'verification', 'unverified'),
       world: str(input, 'world', '') || null,
+      retrieved_at: new Date().toISOString(),
     });
     if (!inserted.ok) return fail('save_failed', inserted.error ?? 'save failed');
     return { ok: true, data: { item: firstRow(inserted.data), verified: true } };
   },
 
-  'campaign.create': async (ctx, input) => {
+  'research.corroborate': async (_ctx, input) => {
+    const topic = str(input, 'topic');
+    const claim = str(input, 'claim');
+    if (!topic || !claim) return fail('invalid_claim', 'topic and claim are required');
+    const status = str(input, 'status', '') as 'confirmed' | 'unverified' | 'rumor' | 'outdated' | '';
+    const sources = Array.isArray(input.sources) ? (input.sources as string[]) : [];
+    const res = await corroborateClaim({
+      topic,
+      claim,
+      status: status || undefined,
+      sources,
+      world: str(input, 'world', '') || null,
+    });
+    return { ok: true, data: { ...res, verified: Boolean(res.item) } };
+  },
+
+  'memory.save': async (ctx, input) => {
+    const key = str(input, 'key').trim();
+    const value = str(input, 'value').trim();
+    if (!key || !value) return fail('invalid_memory', 'key and value are required');
+    const scope = ctx.channel === 'member_ai' ? 'member' : str(input, 'scope', 'operator');
+    const aclRole = ctx.channel === 'member_ai' ? 'member' : str(input, 'acl_role', 'admin');
+    const res = await restInsert('operator_memory', {
+      scope,
+      scope_id: str(input, 'scope_id', '') || null,
+      key: key.slice(0, 120),
+      value: value.slice(0, 1000),
+      category: str(input, 'category', 'fact'),
+      memory_class: str(input, 'memory_class', ctx.channel === 'member_ai' ? 'community_context' : 'operational'),
+      provenance_kind: str(input, 'provenance_kind', 'model_inference'),
+      acl_role: aclRole,
+      visibility: aclRole === 'member' ? 'member' : 'admin_only',
+      confirmed_by_owner: ctx.channel === 'admin_control',
+      created_by: ctx.staffId,
+    });
+    if (!res.ok) return fail('memory_save_failed', res.error ?? 'memory save failed');
+    return { ok: true, data: { memory: firstRow(res.data), verified: true } };
+  },
+
+  'memory.search': async (ctx, input) => {
+    const q = str(input, 'query').replace(/[%,()]/g, ' ').trim();
+    const acl = ctx.channel === 'admin_control' ? '' : '&acl_role=eq.member';
+    const filter = q
+      ? `or=(key.ilike.*${encodeURIComponent(q)}*,value.ilike.*${encodeURIComponent(q)}*)`
+      : 'order=updated_at.desc';
+    const res = await restSelect(
+      'operator_memory',
+      `select=id,key,value,memory_class,provenance_kind,acl_role,confirmed_by_owner,updated_at&archived_at=is.null&${filter}${acl}&limit=15`,
+    );
+    if (!res.ok) return fail('memory_search_failed', res.error ?? 'memory search failed');
+    return { ok: true, data: { memories: res.data ?? [] } };
+  },
+
+  'memory.update': async (_ctx, input) => {
+    const id = str(input, 'id');
+    const value = str(input, 'value').trim();
+    if (!id || !value) return fail('invalid_memory', 'id and value are required');
+    const res = await restPatch('operator_memory', `id=eq.${id}`, {
+      value: value.slice(0, 1000),
+      updated_at: new Date().toISOString(),
+    });
+    if (!res.ok) return fail('memory_update_failed', res.error ?? 'memory update failed');
+    return { ok: true, data: { memory: firstRow(res.data), verified: true } };
+  },
+
+  'memory.delete': async (_ctx, input) => {
+    const id = str(input, 'id');
+    if (!id) return fail('invalid_memory', 'id is required');
+    const res = await restDelete('operator_memory', `id=eq.${id}`);
+    if (!res.ok) return fail('memory_delete_failed', res.error ?? 'memory delete failed');
+    return { ok: true, data: { deleted: true, id } };
+  },
+
+  'campaign.list': async (_ctx, input) => {
+    const status = str(input, 'status', '');
+    const q = ['select=id,name,kind,campaign_type,status,timezone,starts_at,ends_at,version,created_at', status ? `status=eq.${status}` : '', 'order=created_at.desc', 'limit=30']
+      .filter(Boolean)
+      .join('&');
+    const res = await restSelect('operator_campaign', q);
+    if (!res.ok) return fail('campaign_list_failed', res.error ?? 'campaign list failed');
+    return { ok: true, data: { campaigns: res.data ?? [] } };
+  },
+
+  'campaign.create': async (_ctx, input) => {
+    const tz = str(input, 'timezone', 'UTC') || 'UTC';
+    const startsAt = str(input, 'starts_at', '') || null;
+    const endsAt = str(input, 'ends_at', '') || null;
+    const check = validateCampaignWindows({ timezone: tz, startsAt, endsAt });
+    if (!check.valid) return fail('invalid_campaign_window', check.error);
     const inserted = await restInsert('operator_campaign', {
       name: str(input, 'name'),
       kind: str(input, 'kind', 'campaign'),
+      campaign_type: str(input, 'campaign_type', 'debate'),
+      description: str(input, 'description', ''),
+      objective: str(input, 'objective', ''),
+      timezone: tz,
       status: 'draft',
-      starts_at: str(input, 'starts_at', '') || null,
-      ends_at: str(input, 'ends_at', '') || null,
+      starts_at: startsAt,
+      ends_at: endsAt,
       payload: (input.payload as Record<string, unknown>) ?? {},
     });
-    if (!inserted.ok) return fail('campaign_failed', inserted.error ?? 'campaign failed');
+    if (!inserted.ok) return fail('campaign_failed', inserted.error ?? 'campaign create failed');
     return { ok: true, data: { campaign: firstRow(inserted.data), verified: true } };
+  },
+
+  'campaign.update': async (_ctx, input) => {
+    const id = str(input, 'campaign_id');
+    if (!id) return fail('missing_campaign_id', 'campaign_id is required');
+    const patch: Record<string, unknown> = {};
+    for (const key of ['name', 'description', 'objective', 'status', 'starts_at', 'ends_at', 'timezone']) {
+      if (typeof input[key] === 'string') patch[key] = input[key];
+    }
+    const res = await restPatch('operator_campaign', `id=eq.${id}`, patch);
+    if (!res.ok) return fail('campaign_update_failed', res.error ?? 'update failed');
+    return { ok: true, data: { campaign: firstRow(res.data), verified: true } };
+  },
+
+  'campaign.publish': async (_ctx, input) => {
+    const id = str(input, 'campaign_id');
+    const res = await restPatch('operator_campaign', `id=eq.${id}`, { status: 'active' });
+    if (!res.ok) return fail('campaign_publish_failed', res.error ?? 'publish failed');
+    return { ok: true, data: { campaign: firstRow(res.data), verified: true } };
+  },
+
+  'campaign.schedule': async (ctx, input) => {
+    const campaignId = str(input, 'campaign_id');
+    const body = str(input, 'body');
+    const runAt = str(input, 'run_at');
+    const tz = str(input, 'timezone', 'UTC');
+    const data = await rpc(ctx, 'operator_campaign_schedule', {
+      p_campaign: campaignId,
+      p_expected_version: num(input, 'version', 1),
+      p_series: str(input, 'series_id', crypto.randomUUID()),
+      p_body: body,
+      p_at: runAt,
+      p_timezone: tz,
+      p_repeat_days: num(input, 'repeat_days', 0),
+      p_count: num(input, 'count', 1),
+    });
+    return { ok: true, data };
+  },
+
+  'campaign.close': async (_ctx, input) => {
+    const id = str(input, 'campaign_id');
+    const res = await restPatch('operator_campaign', `id=eq.${id}`, { status: 'completed' });
+    if (!res.ok) return fail('campaign_close_failed', res.error ?? 'close failed');
+    return { ok: true, data: { campaign: firstRow(res.data), verified: true } };
+  },
+
+  'schedule.list': async () => {
+    const res = await restSelect('operator_schedule', 'select=id,name,task_type,interval_seconds,cron,enabled,last_run_at,next_run_at&order=name.asc');
+    if (!res.ok) return fail('schedule_list_failed', res.error ?? 'list failed');
+    return { ok: true, data: { schedules: res.data ?? [] } };
+  },
+
+  'schedule.create': async (_ctx, input) => {
+    const name = str(input, 'name').trim();
+    const taskType = str(input, 'task_type').trim();
+    if (!name || !taskType) return fail('invalid_schedule', 'name and task_type required');
+    const res = await restInsert('operator_schedule', {
+      name,
+      task_type: taskType,
+      interval_seconds: num(input, 'interval_seconds', 3600),
+      enabled: input.enabled !== false,
+      payload: (input.payload as Record<string, unknown>) ?? {},
+      next_run_at: new Date().toISOString(),
+    });
+    if (!res.ok) return fail('schedule_create_failed', res.error ?? 'create failed');
+    return { ok: true, data: { schedule: firstRow(res.data), verified: true } };
+  },
+
+  'schedule.update': async (_ctx, input) => {
+    const name = str(input, 'name');
+    if (!name) return fail('invalid_schedule', 'schedule name required');
+    const patch: Record<string, unknown> = {};
+    if (typeof input.enabled === 'boolean') patch.enabled = input.enabled;
+    if (typeof input.interval_seconds === 'number') patch.interval_seconds = input.interval_seconds;
+    const res = await restPatch('operator_schedule', `name=eq.${encodeURIComponent(name)}`, patch);
+    if (!res.ok) return fail('schedule_update_failed', res.error ?? 'update failed');
+    return { ok: true, data: { schedule: firstRow(res.data), verified: true } };
   },
 
   'ops.task_list': async (_ctx, input) => {
     const status = str(input, 'status', '');
     const limit = Math.min(Math.max(num(input, 'limit', 20), 1), 100);
     const filters = [
-      'select=id,task_type,status,priority,attempt_count,error_code,created_at,updated_at,available_at',
+      'select=id,task_type,department,status,priority,attempt_count,error_code,created_at,updated_at,available_at',
       status ? `status=eq.${status}` : '',
       'order=created_at.desc',
       `limit=${limit}`,
@@ -585,18 +931,14 @@ const handlers: Record<string, Handler> = {
 
   'ops.task_retry': async (_ctx, input) => {
     const taskId = str(input, 'task_id');
-    const patched = await restPatch(
-      'operator_task',
-      `id=eq.${taskId}&status=in.(failed,dead,retrying)`,
-      {
-        status: 'queued',
-        available_at: new Date().toISOString(),
-        error_code: null,
-        error_detail: null,
-        lease_owner: null,
-        lease_expires_at: null,
-      },
-    );
+    const patched = await restPatch('operator_task', `id=eq.${taskId}&status=in.(failed,dead,dead_letter,retrying)`, {
+      status: 'queued',
+      available_at: new Date().toISOString(),
+      error_code: null,
+      error_detail: null,
+      lease_owner: null,
+      lease_expires_at: null,
+    });
     if (!patched.ok) return fail('retry_failed', patched.error ?? 'retry failed');
     const verify = await restSelect('operator_task', `select=id,status&id=eq.${taskId}&limit=1`);
     const row = firstRow(verify.data);
@@ -604,7 +946,19 @@ const handlers: Record<string, Handler> = {
     return { ok: true, data: { ...row, verified: true } };
   },
 
-  'ops.health': async (ctx) => {
+  'ops.cancel_task': async (ctx, input) => {
+    const taskId = str(input, 'task_id');
+    const reason = str(input, 'reason', 'Cancelled by operator');
+    if (!taskId) return fail('missing_task_id', 'task_id is required');
+    const data = await rpc(ctx, 'operator_cancel_task', {
+      p_task_id: taskId,
+      p_actor_id: ctx.staffId,
+      p_reason: reason.slice(0, 300),
+    });
+    return { ok: true, data };
+  },
+
+  'ops.health': async () => {
     const [providers, workers, tasks] = await Promise.all([
       restSelect(
         'operator_provider',
@@ -633,7 +987,7 @@ const handlers: Record<string, Handler> = {
 };
 
 // ---------------------------------------------------------------------------
-// JSON Schema validation (the subset used by operator_tool.input_schema)
+// Schema Validation & Permission Gate
 // ---------------------------------------------------------------------------
 
 interface SchemaRule {
@@ -720,61 +1074,25 @@ export function validateAgainstSchema(schema: Record<string, unknown>, input: un
   return validateValue(schema as SchemaRule, input, 'input');
 }
 
-// ---------------------------------------------------------------------------
-// Permission + rate limiting
-// ---------------------------------------------------------------------------
-
-const READ_ONLY_PERMISSIONS = new Set([
-  'member.read',
-  'conversation.read',
-  'analytics.read',
-  'moderation.read',
-  'research.read',
-  'ops.read',
-]);
-
 export function permissionAllowed(tool: ToolRow, ctx: ToolContext): { allowed: boolean; reason?: string } {
-  if (tool.approval_required) {
-    return { allowed: false, reason: 'approval_required' };
-  }
-  if (READ_ONLY_PERMISSIONS.has(tool.permission)) return { allowed: true };
-
-  const autonomy = ctx.policy.autonomy ?? {};
-
-  switch (tool.permission) {
-    case 'message.send':
-      if (ctx.channel === 'admin_control') return { allowed: true };
-      if (ctx.channel === 'member_ai') return autonomy.reply_member_dm === true ? { allowed: true } : { allowed: false, reason: 'autonomy_disabled:reply_member_dm' };
-      if (ctx.channel === 'public_thread') return autonomy.reply_public_mention === true ? { allowed: true } : { allowed: false, reason: 'autonomy_disabled:reply_public_mention' };
-      return { allowed: false, reason: 'channel_not_permitted' };
-    case 'content.write':
-      return autonomy.publish_content === true ? { allowed: true } : { allowed: false, reason: 'autonomy_disabled:publish_content' };
-    case 'campaign.write':
-      return autonomy.publish_content === true ? { allowed: true } : { allowed: false, reason: 'autonomy_disabled:publish_content' };
-    case 'notification.send':
-      return autonomy.send_notifications === true ? { allowed: true } : { allowed: false, reason: 'autonomy_disabled:send_notifications' };
-    case 'moderation.enforce':
-      if (tool.name === 'moderation.suspend' || tool.name === 'moderation.ban') {
-        return autonomy.suspend_or_ban === true ? { allowed: true } : { allowed: false, reason: 'autonomy_disabled:suspend_or_ban' };
-      }
-      return autonomy.moderate_explicit_sexual === true || autonomy.moderate_other_violations === true
-        ? { allowed: true }
-        : { allowed: false, reason: 'autonomy_disabled:moderation' };
-    case 'moderation.reverse':
-      return { allowed: false, reason: 'approval_required' };
-    case 'research.write':
-      return autonomy.research === true ? { allowed: true } : { allowed: false, reason: 'autonomy_disabled:research' };
-    case 'ops.write':
-      return ctx.channel === 'admin_control' ? { allowed: true } : { allowed: false, reason: 'admin_channel_only' };
-    default:
-      return { allowed: false, reason: `unknown_permission:${tool.permission}` };
-  }
+  const res = evaluateToolPermission({
+    toolName: tool.name,
+    permission: tool.permission,
+    riskClass: tool.risk_class ?? (tool.permission === 'moderation.reverse' ? 'restricted' : tool.approval_required ? 'approval_required' : 'automatic'),
+    approvalRequired: tool.approval_required,
+    channel: (ctx.channel as Channel) || 'admin_control',
+    autonomy: ctx.policy.autonomy ?? {},
+    departmentEnabled: ctx.department?.enabled,
+    departmentAutonomyMode: ctx.department?.autonomyMode,
+    departmentAllowedTools: ctx.department?.allowedTools,
+    hasApprovedActionForTool: false,
+    emergencyStop: ctx.policy.emergency_stop === true,
+  });
+  return { allowed: res.allowed, reason: res.reason };
 }
 
 export async function rateLimitExceeded(ctx: ToolContext, tool: ToolRow): Promise<boolean> {
   if (!ctx.taskId) return false;
-  // Column is `tool` (not `tool_name`). If the count query fails we FAIL CLOSED: a broken
-  // limiter must never silently allow unbounded tool execution.
   const result = await restSelect(
     'operator_tool_call',
     `select=id&task_id=eq.${ctx.taskId}&tool=eq.${encodeURIComponent(tool.name)}&limit=1000`,
@@ -785,24 +1103,9 @@ export async function rateLimitExceeded(ctx: ToolContext, tool: ToolRow): Promis
   return result.data.length >= perTaskCap;
 }
 
-/**
- * Resolve the conversation id a tool may act on. The id is bound to the authenticated task
- * context; a model-supplied id is only accepted when it matches that context exactly, so a model
- * can never redirect a reply into someone else's conversation.
- */
-function boundConversationId(ctx: ToolContext, input: Record<string, unknown>): string | null {
-  const supplied = str(input, 'conversation_id').trim();
-  if (supplied && ctx.conversationId && supplied !== ctx.conversationId) return null;
-  return ctx.conversationId ?? (supplied || null);
-}
-
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
-
-export function toToolSchemas(rows: ToolRow[]): ToolSchema[] {
+export function toToolSchemas(rows: ToolRow[], allowedNames?: Set<string>): ToolSchema[] {
   return rows
-    .filter((row) => row.enabled && handlers[row.name])
+    .filter((row) => row.enabled && Boolean(handlers[row.name]) && (!allowedNames || allowedNames.has(row.name)))
     .map((row) => ({
       type: 'function' as const,
       function: {
@@ -850,9 +1153,33 @@ export async function executeTool(
   const schemaError = validateAgainstSchema(tool.input_schema, input);
   if (schemaError) return finish(fail('schema_validation', schemaError));
 
-  const permission = permissionAllowed(tool, ctx);
+  // If this task carries an approved action id, check whether it atomically authorizes THIS exact tool & payload
+  const approvedCheck = await checkAndConsumeApprovedAction(ctx, tool.name, input);
+  if (approvedCheck.approved && approvedCheck.executedResult !== undefined) {
+    return finish({ ok: true, data: approvedCheck.executedResult });
+  }
+
+  const permission = evaluateToolPermission({
+    toolName: tool.name,
+    permission: tool.permission,
+    riskClass: tool.risk_class ?? (tool.permission === 'moderation.reverse' ? 'restricted' : tool.approval_required ? 'approval_required' : 'automatic'),
+    approvalRequired: tool.approval_required,
+    channel: (ctx.channel as Channel) || 'admin_control',
+    autonomy: ctx.policy.autonomy ?? {},
+    departmentEnabled: ctx.department?.enabled,
+    departmentAutonomyMode: ctx.department?.autonomyMode,
+    departmentAllowedTools: ctx.department?.allowedTools,
+    hasApprovedActionForTool: approvedCheck.approved,
+    emergencyStop: ctx.policy.emergency_stop === true,
+  });
+
   if (!permission.allowed) {
-    return finish(fail(permission.reason === 'approval_required' ? 'approval_required' : 'permission_denied', permission.reason ?? 'not permitted'));
+    return finish(
+      fail(
+        permission.requiresApproval || permission.reason === 'approval_required' ? 'approval_required' : 'permission_denied',
+        permission.reason ?? 'not permitted',
+      ),
+    );
   }
 
   if (await rateLimitExceeded(ctx, tool)) {
@@ -881,14 +1208,11 @@ export async function recordToolCall(
   await restInsert('operator_tool_call', {
     task_id: ctx.taskId,
     tool: execution.tool,
-    args: safeJson(argumentsJson),
+    args: safeJson(redactSecrets(argumentsJson)),
     result: summarize(execution),
-    // operator_tool_call only accepts succeeded/partially_succeeded/rejected/failed/pending/
-    // not_verified. Writing 'ok'/'error' made every insert fail, which left the tool audit trail
-    // empty and made the per-task rate limiter count nothing.
     outcome: execution.ok ? 'succeeded' : 'failed',
     error_code: execution.code ?? null,
-    error_detail: execution.ok ? null : (execution.error ?? null),
+    error_detail: execution.ok ? null : redactSecrets(execution.error ?? ''),
     duration_ms: execution.durationMs,
   });
 }

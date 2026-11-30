@@ -12,6 +12,7 @@ import { TextField } from '../../components/ui/TextField';
 import { useToast } from '../../components/ui/Toast';
 import { TopBar } from '../../components/ui/TopBar';
 import { colors, radius, space } from '../../constants/theme';
+import { reportError } from '../../lib/analytics';
 import {
   fetchStaffOverview,
   fetchSupportTickets,
@@ -78,6 +79,7 @@ export default function ModerationStudioScreen() {
   const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
   const [grantHandle, setGrantHandle] = useState('');
   const [quotaMb, setQuotaMb] = useState(2048);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -94,13 +96,24 @@ export default function ModerationStudioScreen() {
     }
     setLoading(true);
     setError(null);
+    setTicketsError(null);
     try {
-      const [next, nextTickets] = await Promise.all([
+      const [staffRes, ticketsRes] = await Promise.allSettled([
         fetchStaffOverview(),
-        fetchSupportTickets('all').catch(() => []),
+        fetchSupportTickets('all'),
       ]);
-      setData(next);
-      setTickets(nextTickets);
+      if (staffRes.status === 'rejected') {
+        throw staffRes.reason;
+      }
+      setData(staffRes.value);
+      if (ticketsRes.status === 'fulfilled') {
+        setTickets(ticketsRes.value);
+      } else {
+        reportError('moderation.loadTickets', ticketsRes.reason);
+        setTicketsError(
+          ticketsRes.reason instanceof Error ? ticketsRes.reason.message : 'Could not load support tickets.',
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load Admin Studio');
     } finally {
@@ -426,7 +439,13 @@ export default function ModerationStudioScreen() {
               </View>
             </>
           ) : tab === 'support' ? (
-            tickets.length === 0 ? (
+            ticketsError ? (
+              <ErrorState
+                title="Could not load support tickets"
+                body={ticketsError}
+                onRetry={() => void load()}
+              />
+            ) : tickets.length === 0 ? (
               <EmptyState
                 icon="checkmark-done-circle-outline"
                 title="Zero open bug reports"

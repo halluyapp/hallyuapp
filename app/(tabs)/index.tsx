@@ -30,6 +30,7 @@ import { Text } from '../../components/ui/Text';
 import { LiveIndicator, TopBar, Wordmark } from '../../components/ui/TopBar';
 import { WebAppInstallBanner } from '../../components/web/WebAppInstallBanner';
 import { colors, fonts, radius, sizes, space } from '../../constants/theme';
+import { reportError } from '../../lib/analytics';
 import { fetchConversations, fetchHallyuEvents, type HallyuLiveEvent, subscribeDirectMessages } from '../../lib/api/features';
 import { fetchHomeDiscovery } from '../../lib/api/homeDiscovery';
 import { useAuth } from '../../lib/auth';
@@ -222,7 +223,9 @@ function Home() {
             setUnreadDmCount(list.reduce((sum, c) => sum + c.unreadCount, 0));
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          reportError('home.unreadDm', err);
+        });
     };
     syncUnread();
     const unsub = subscribeDirectMessages(state.profile.id, () => syncUnread());
@@ -280,7 +283,10 @@ function Home() {
 
   const onRefresh = useCallback(async () => {
     if (!(await pull())) return;
-    const list = await fetchHallyuEvents(universe).catch(() => []);
+    const list = await fetchHallyuEvents(universe).catch((err) => {
+      reportError('home.events', err);
+      return [] as HallyuLiveEvent[];
+    });
     if (list.length > 0) setFeaturedEvent(list[0]!);
     const fresh = getState();
     adoptFeed(tab === 'forYou' ? forYou(fresh) : following(fresh));

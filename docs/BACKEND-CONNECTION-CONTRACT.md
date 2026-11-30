@@ -1,8 +1,9 @@
 # Hallyu backend — client connection contract
 
-This is the contract the app will code against in the next phase. Nothing here is connected yet: the
-keys are placeholders and the repository contains no credential. The point is that the client can be
-written against this document without changing the backend.
+This is the contract the Hallyu client codes against (`lib/api/*`, `lib/auth.tsx`, and
+`constants/keys.ts`). Live deployments configure `EXPO_PUBLIC_SUPABASE_URL`,
+`EXPO_PUBLIC_SUPABASE_ANON_KEY`, and optionally `EXPO_PUBLIC_RORK_APP_KEY` /
+`EXPO_PUBLIC_RORK_AUTH_URL` via build environment variables (`.env.local` in dev).
 
 ## 1. Connection values
 
@@ -17,18 +18,27 @@ written against this document without changing the backend.
 
 `.gitignore` blocks `.env` and `.env.local`; the placeholder template is `supabase/env.example`.
 
-## 2. Authentication expectations
+## 2. Authentication & Read/Write Contract
 
-1. The member signs in with Google or Apple through **Rork Auth** (`POST {RORK_AUTH_URL}/oauth/…`
-   with `app_key`). Rork returns an access token whose `sub` is the Supabase user id.
-2. The client passes that token to PostgREST as `Authorization: Bearer …`, either with
-   `createClient(url, anonKey, { accessToken: async () => token })` or by refreshing it on
-   `lib/auth.tsx`'s session hooks.
-3. Email + password remains available through Supabase's own auth endpoints for local sign-up.
-4. Every `auth.users` insert creates a `profiles` row and a `user_preferences` row in the database —
-   the client never inserts a profile itself.
-5. Session renewal belongs in `lib/auth.tsx` (the file that exists today for the device-local build);
-   the backend exposes no session endpoint of its own.
+1. **Dual Auth (Google PKCE + Supabase GoTrue Email/Password & OAuth)**:
+   - When `EXPO_PUBLIC_RORK_APP_KEY` is configured, Google sign-in runs through **Rork Auth**
+     (`POST {RORK_AUTH_URL}/oauth/…`) and stores tokens in `expo-secure-store`.
+   - When Rork is not configured (standard web/preview or standalone builds), Google OAuth routes
+     through **Supabase GoTrue** (`supabase.auth.signInWithOAuth` / PKCE code exchange on
+     `/auth/callback`).
+   - Email + password sign-up, sign-in, password reset, and email verification run natively via
+     **Supabase GoTrue** (`supabase.auth.signUp` / `signInWithPassword` / `resetPasswordForEmail`).
+   - Both paths pass the active member JWT via `Authorization: Bearer …` (`getBackendAccessToken()`
+     in `lib/api/client.ts`) and provision/reconcile `public.profiles` + `public.user_preferences`
+     idempotently via `register_member` (`lib/auth.tsx` + `lib/provisioning.ts`).
+2. **Error Honesty & Optimistic Rollback (`lib/api/errors.ts`)**:
+   - Required server reads (`fetchHallyuEvents`, `fetchConversations`, `fetchDirectMessages`,
+     `fetchFollowRequests`, `fetchCommunityDetail`, `fetchSupportTickets`, `fetchTitleRatingSummary`)
+     throw typed `BackendReadError` (`'signed_out' | 'offline' | 'api_error' | 'malformed'`) so UI
+     screens distinguish genuine empty states (`[]`) from failures and render retryable `ErrorState` /
+     `InlineNotice` views.
+   - Optimistic writes (`sendDirectMessage`, `PollBlock` votes, `DramaHub` quick ratings) snapshot
+     prior state and roll back on rejected/malformed backend responses when signed in.
 
 ## 3. Tables the client reads and writes
 
@@ -112,11 +122,12 @@ writable by any client — migration 31 adds guards that reject a direct counter
 ## 5. Storage rules
 
 - Bucket `media`, **private** (`public = false`), 100 MB hard ceiling, images and MP4/MOV only.
-- Key layout: `u/<user-id>/…` (uploads, writable only by that member), `avatars/…` and `catalog/…`
-  (readable by anyone, including anonymous visitors).
-- The client uploads with the anon key under `u/<auth.uid()>/…`, then inserts a `post_media` row with
-  that `storage_path`. Reads are authenticated (or a signed URL); nothing is world-readable by
-  accident.
+  - Key layout: `u/<user-id>/…` (uploads, writable by that member), `avatars/…` and `catalog/…`
+    (public-read catalog/avatar assets or signed reads via `signedUrls()`).
+  - The client uploads under `u/<auth.uid()>/…`, registers lifecycle via `begin_media_upload` /
+    `complete_media_upload` / `fail_media_upload`, and inserts `post_media` rows using that path.
+- Bucket `app-releases`, **public** (`public = true`), read-only for anonymous/authenticated clients
+  for Universal APK updates (`get_latest_app_release`), writable only by service role.
 
 ## 6. Required GitHub secrets
 

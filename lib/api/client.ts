@@ -2,11 +2,10 @@
  * Backend connection layer — one typed Supabase client for the whole app (§6.1 of
  * docs/RORK-CLOUD-CONNECTION-PROMPT.md).
  *
- * When the build carries a backend connection (constants/keys.ts `backendConfigured`), accounts
- * are Google sessions brokered by Rork Auth (lib/rorkAuth.ts): the Rork access token is presented
- * to Supabase as the Bearer credential via the client's `accessToken` option, so Row Level
- * Security resolves the signed-in member on every query. There is deliberately no email/password
- * path against the backend — lib/auth.tsx reports that honestly.
+ * When the build carries a backend connection (constants/keys.ts `backendConfigured`), members
+ * authenticate via either Rork Auth (Google PKCE in lib/rorkAuth.ts) or Supabase GoTrue
+ * (`supabaseAuth` for email/password & Google OAuth). The active Bearer token is supplied to
+ * PostgREST via `accessToken`, so Row Level Security resolves the signed-in member on every query.
  *
  * Health follows the exact pattern of lib/catalog.ts's CatalogHealth store: a module-level
  * snapshot, a subscribe function, and a `useSyncExternalStore` hook (lib/hooks.ts
@@ -34,6 +33,11 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'unavailable' | 'off
 /** The private media bucket (migration 17). Signed URLs are how post media renders. */
 export const mediaBucket = MEDIA_BUCKET;
 
+let currentToken: string | null = null;
+let tokenGeneration = 0;
+let rorkTokenRefresher: (() => Promise<string | null>) | null = null;
+let refreshPromise: Promise<string | null> | null = null;
+
 const client: SupabaseClient | null =
   backendConfigured && SUPABASE_URL && SUPABASE_ANON_KEY
     ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -43,9 +47,8 @@ const client: SupabaseClient | null =
           autoRefreshToken: true,
           detectSessionInUrl: false,
         },
-        // Rork Auth owns the session: every PostgREST call carries the member's Rork JWT as the
-        // Bearer credential so Row Level Security resolves the same member the app is signed in
-        // as (there is no separate Supabase Auth session). When signed out, requests run anon.
+        // Both Rork Auth and Supabase GoTrue hand their active access token to `setBackendAccessToken`,
+        // so PostgREST carries the active member's Bearer credential (or anon when signed out).
         accessToken: async () => ensureBackendSessionToken(),
         global: {
           // Only idempotent reads are retried after a 401. Replaying an RPC or mutation could duplicate
@@ -95,9 +98,6 @@ export function isBackendConfigured(): boolean {
 // access token here so server paths that do not go through supabase-js (the Rork OAuth exchange,
 // future signed fetches) present the same credential.
 
-let currentToken: string | null = null;
-let tokenGeneration = 0;
-
 /** Called by lib/auth.tsx on every session change. */
 export function setBackendAccessToken(token: string | null): void {
   // Clearing an already-empty token still invalidates an in-flight refresh during logout.
@@ -135,16 +135,13 @@ export function getBackendAccessToken(): string | null {
   return tokenUsable(currentToken) ? currentToken : null;
 }
 
-/** Wired once by lib/auth.tsx: recovers a lapsed token via the Rork refresh flow. */
-let rorkTokenRefresher: (() => Promise<string | null>) | null = null;
-let refreshPromise: Promise<string | null> | null = null;
-
+/** Wired once by lib/auth.tsx: recovers a lapsed token via the Rork or GoTrue refresh flow. */
 export function setBackendTokenRefresher(fn: (() => Promise<string | null>) | null): void {
   rorkTokenRefresher = fn;
 }
 
 async function refreshBackendSessionToken(force = false): Promise<string | null> {
-  if (!supabase || !rorkTokenRefresher) return null;
+  if (!backendConfigured || !rorkTokenRefresher) return null;
   if (!force && tokenUsable(currentToken)) return currentToken;
   if (refreshPromise) return refreshPromise;
 
@@ -165,14 +162,13 @@ async function refreshBackendSessionToken(force = false): Promise<string | null>
 }
 
 /**
- * Returns a currently valid Rork token, refreshing expired/missing tokens exactly once across all
- * simultaneous callers. Supabase Auth is deliberately not consulted: this application uses Rork
- * identity, not a Supabase Auth session.
+ * Returns a currently valid Rork or GoTrue token, refreshing expired/missing tokens exactly once
+ * across all simultaneous callers.
  */
 export async function ensureBackendSessionToken(): Promise<string | null> {
   const usable = getBackendAccessToken();
   if (usable) return usable;
-  if (!supabase) return null;
+  if (!backendConfigured) return null;
   return refreshBackendSessionToken();
 }
 

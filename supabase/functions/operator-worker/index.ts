@@ -1,18 +1,34 @@
-// Hallyu AI Operator — durable worker.
+// Hallyu AI Operator 2.0 — Durable Worker.
 //
-// Invoked by the `operator_dispatch_task` trigger (wake signal) and by the scheduler sweep.
-// It claims leased tasks from the durable queue, assembles scoped context, runs exactly one
-// model provider per task (never falling back to the other), executes tools through the secure
-// gateway, verifies write results, records usage, and completes or fails the task.
-//
-// Auth: the caller presents the worker token stored in Vault. `verify_jwt` is disabled for this
-// function because the token is an opaque secret, not a Supabase JWT; the function verifies it
-// against Vault itself before doing any work.
+// Invoked by task dispatch triggers and scheduler sweeps. Claims leased tasks, checks
+// cancellation at every stage, classifies into 5 specialist departments, resolves observable
+// model routing, executes tools through the permissioned gateway, records step progress and
+// read-back verification status, dead-letters exhausted failures, and redacts all logs.
 
 import { adminClient } from '../_shared/supabase.ts';
 import { corsHeaders, jsonResponse, errorResponse } from '../_shared/cors.ts';
-import { callProvider, ProviderError, type ChatMessage, type ProviderId } from '../_shared/operator/providers.ts';
-import { buildSystemPrompt, buildTaskInstruction, type Channel } from '../_shared/operator/prompt.ts';
+import {
+  isDepartmentSlug,
+  isValidProviderId,
+  redactSecrets,
+  resolveModelRoute,
+  shouldDeadLetter,
+  type Channel,
+  type DepartmentSlug,
+  type ProviderCapabilitySpec,
+  type ProviderId,
+  type RoutingPolicyConfig,
+  type RoutingPolicyKey,
+} from '../_shared/operator/contracts.ts';
+import { assembleTaskContext } from '../_shared/operator/context.ts';
+import {
+  callWithRouting,
+  ProviderError,
+  type ChatMessage,
+} from '../_shared/operator/providers.ts';
+import { buildSystemPrompt, buildTaskInstruction } from '../_shared/operator/prompt.ts';
+import { asArray, asRecord, restPatch, restSelect } from '../_shared/operator/rest.ts';
+import { classifyDepartment, loadDepartmentConfig } from '../_shared/operator/specialists.ts';
 import {
   executeTool,
   recordToolCall,
@@ -23,14 +39,15 @@ import {
 } from '../_shared/operator/tools.ts';
 
 const WORKER_ID = Deno.env.get('OPERATOR_WORKER_ID') ?? 'operator-worker';
-const WORKER_VERSION = '1.0.0';
-const MAX_TOOL_ROUNDS = 6;
-const MAX_TOOL_CALLS_PER_ROUND = 3;
-const WALL_CLOCK_BUDGET_MS = 100_000;
+const WORKER_VERSION = '2.0.0';
+const MAX_TOOL_ROUNDS = 8;
+const MAX_TOOL_CALLS_PER_ROUND = 4;
+const WALL_CLOCK_BUDGET_MS = 105_000;
 
 interface TaskRow {
   id: string;
   task_type: string;
+  department?: string | null;
   status: string;
   priority: number;
   conversation_id: string | null;
@@ -50,20 +67,88 @@ interface StaffRow {
   display_name: string;
 }
 
-interface ProviderRow {
-  provider: ProviderId;
-  model_id: string;
-  enabled: boolean;
-  is_default: boolean;
-  health: string;
+async function isTaskCancelled(taskId: string): Promise<boolean> {
+  const res = await restSelect('operator_task', `select=status,cancelled_at&id=eq.${taskId}&limit=1`);
+  if (!res.ok || !Array.isArray(res.data) || res.data.length === 0) return false;
+  const row = res.data[0] as Record<string, unknown>;
+  return row.status === 'cancelled' || Boolean(row.cancelled_at);
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
+async function loadProviderCatalog(): Promise<{
+  catalog: ProviderCapabilitySpec[];
+  providerRows: Array<Record<string, unknown>>;
+}> {
+  const [provRes, modRes] = await Promise.all([
+    restSelect('operator_provider', 'select=provider,label,model_id,enabled,is_default,health,priority'),
+    restSelect(
+      'operator_model',
+      'select=provider_id,model_id,label,tier,cost_tier,enabled,is_default,supports_tools,supports_vision,supports_audio,supports_streaming,supports_json,supports_reasoning,context_window,max_output_tokens,health_status',
+    ),
+  ]);
+  const providerRows = asArray<Record<string, unknown>>(provRes.data);
+  const modelRows = asArray<Record<string, unknown>>(modRes.data);
+  const provMap = new Map(providerRows.map((p) => [String(p.provider), p]));
 
-function asArray<T>(value: unknown): T[] {
-  return Array.isArray(value) ? (value as T[]) : [];
+  const catalog: ProviderCapabilitySpec[] = [];
+  for (const m of modelRows) {
+    const pid = String(m.provider_id ?? '');
+    if (!isValidProviderId(pid)) continue;
+    const prov = provMap.get(pid);
+    const provEnabled = prov ? prov.enabled !== false : false;
+    const provHealth = String(prov?.health ?? 'unknown');
+    const modHealth = String(m.health_status ?? 'unknown');
+    const effectiveHealth =
+      provHealth === 'billing_error' || provHealth === 'auth_error' || provHealth === 'unavailable'
+        ? provHealth
+        : modHealth === 'unknown'
+          ? provHealth
+          : modHealth;
+
+    catalog.push({
+      provider: pid,
+      model: String(m.model_id ?? ''),
+      label: String(m.label ?? m.model_id ?? pid),
+      supportsTools: m.supports_tools !== false,
+      supportsVision: m.supports_vision === true,
+      supportsAudio: m.supports_audio === true,
+      supportsStreaming: m.supports_streaming !== false,
+      supportsJson: m.supports_json !== false,
+      supportsReasoning: m.supports_reasoning === true,
+      contextWindow: Number(m.context_window ?? 128000),
+      maxOutputTokens: Number(m.max_output_tokens ?? 4096),
+      costTier: (['low', 'medium', 'premium', 'standard'].includes(String(m.cost_tier))
+        ? String(m.cost_tier)
+        : 'standard') as ProviderCapabilitySpec['costTier'],
+      enabled: provEnabled && m.enabled !== false,
+      health: effectiveHealth,
+    });
+  }
+
+  for (const p of providerRows) {
+    const pid = String(p.provider ?? '');
+    if (!isValidProviderId(pid)) continue;
+    const mid = String(p.model_id ?? '');
+    if (!catalog.some((c) => c.provider === pid && c.model === mid)) {
+      catalog.push({
+        provider: pid,
+        model: mid,
+        label: String(p.label ?? mid),
+        supportsTools: true,
+        supportsVision: pid === 'gemini',
+        supportsAudio: pid === 'gemini',
+        supportsStreaming: true,
+        supportsJson: true,
+        supportsReasoning: true,
+        contextWindow: 128000,
+        maxOutputTokens: 4096,
+        costTier: 'standard',
+        enabled: p.enabled !== false,
+        health: String(p.health ?? 'unknown'),
+      });
+    }
+  }
+
+  return { catalog, providerRows };
 }
 
 Deno.serve(async (request: Request) => {
@@ -105,14 +190,14 @@ Deno.serve(async (request: Request) => {
       p_action: 'worker.claim',
       p_outcome: 'failed',
       p_actor_type: 'system',
-      p_details: { error: claimed.error.message },
+      p_details: { error: redactSecrets(claimed.error.message) },
     });
     return errorResponse(`claim failed: ${claimed.error.message}`, 500);
   }
 
   const tasks = asArray<TaskRow>(claimed.data);
   if (tasks.length === 0) {
-    return jsonResponse({ ok: true, worker: WORKER_ID, claimed: 0, processed: [] });
+    return jsonResponse({ ok: true, worker: WORKER_ID, version: WORKER_VERSION, claimed: 0, processed: [] });
   }
 
   const staffResult = await admin
@@ -133,24 +218,17 @@ Deno.serve(async (request: Request) => {
     return errorResponse('operator staff identity missing', 500);
   }
 
-  const policyResult = await admin
-    .from<Policy>('operator_policy')
-    .select('autonomy,moderation,providers,approval_required')
-    .limit(1);
+  const [policyResult, catalogBundle, toolsResult] = await Promise.all([
+    admin.from<Policy>('operator_policy').select('autonomy,moderation,notifications,providers,approval_required,emergency_stop').limit(1),
+    loadProviderCatalog(),
+    admin
+      .from<ToolRow>('operator_tool')
+      .select('name,description,family,input_schema,permission,read_only,approval_required,risk_class,rate_limit_per_min,timeout_ms,enabled')
+      .eq('enabled', true),
+  ]);
+
   const policy = asRecord(asArray<Policy>(policyResult.data)[0]) as Policy;
-
-  const providersResult = await admin
-    .from<ProviderRow>('operator_provider')
-    .select('provider,model_id,enabled,is_default,health');
-  const providers = asArray<ProviderRow>(providersResult.data);
-  const defaultProvider = providers.find((row) => row.is_default && row.enabled) ?? providers.find((row) => row.enabled);
-
-  const toolsResult = await admin
-    .from<ToolRow>('operator_tool')
-    .select('name,description,family,input_schema,permission,read_only,approval_required,rate_limit_per_min,timeout_ms,enabled')
-    .eq('enabled', true);
   const toolRows = asArray<ToolRow>(toolsResult.data);
-  const toolSchemas = toToolSchemas(toolRows);
   const toolByName = new Map(toolRows.map((row) => [row.name, row]));
 
   const startedAt = Date.now();
@@ -158,27 +236,13 @@ Deno.serve(async (request: Request) => {
 
   for (const task of tasks) {
     if (Date.now() - startedAt > WALL_CLOCK_BUDGET_MS) break;
-
-    const providerRow = providers.find((row) => row.provider === task.provider) ?? defaultProvider;
-    if (!providerRow) {
-      await admin.rpc('operator_fail_task', {
-        p_task: task.id,
-        p_error_code: 'no_provider',
-        p_error_detail: 'no enabled provider configured',
-        p_retryable: false,
-      });
-      processed.push({ task_id: task.id, outcome: 'failed', error: 'no_provider' });
-      continue;
-    }
-
     const outcome = await processTask({
       admin,
       task,
       staff,
       policy,
-      provider: providerRow.provider,
-      model: task.model || providerRow.model_id,
-      toolSchemas,
+      catalog: catalogBundle.catalog,
+      toolRows,
       toolByName,
     });
     processed.push(outcome);
@@ -191,38 +255,132 @@ Deno.serve(async (request: Request) => {
     p_processed: processed.length,
   });
 
-  return jsonResponse({ ok: true, worker: WORKER_ID, claimed: tasks.length, processed });
+  return jsonResponse({ ok: true, worker: WORKER_ID, version: WORKER_VERSION, claimed: tasks.length, processed });
 });
 
 interface ProcessArgs {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   admin: ReturnType<typeof adminClient>;
   task: TaskRow;
   staff: StaffRow;
   policy: Policy;
-  provider: ProviderId;
-  model: string;
-  toolSchemas: ReturnType<typeof toToolSchemas>;
+  catalog: ProviderCapabilitySpec[];
+  toolRows: ToolRow[];
   toolByName: Map<string, ToolRow>;
 }
 
 async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> {
-  const { admin, task, staff, policy, provider, model, toolSchemas, toolByName } = args;
+  const { admin, task, staff, policy, catalog, toolRows, toolByName } = args;
   const input = asRecord(task.input);
+
+  // Cancellation guard before starting work
+  if (await isTaskCancelled(task.id)) {
+    return { task_id: task.id, outcome: 'cancelled', reason: 'cancelled_before_execution' };
+  }
+
+  // Emergency stop holds autonomous background scheduled tasks cleanly
+  const isAutonomousSchedule = ['moderation_sweep', 'entertainment_digest', 'publish_content', 'send_notification'].includes(task.task_type);
+  if (policy.emergency_stop === true && isAutonomousSchedule) {
+    await restPatch('operator_task', `id=eq.${task.id}`, {
+      status: 'blocked',
+      error_code: 'emergency_stop_active',
+      error_detail: 'Autonomous background task paused while emergency_stop is enabled.',
+      updated_at: new Date().toISOString(),
+    });
+    return { task_id: task.id, outcome: 'blocked', error: 'emergency_stop_active' };
+  }
+
   const channel = (task.conversation_id ? await conversationChannel(admin, task.conversation_id) : 'admin_control') as Channel;
+  const instructionText = String(input.instruction ?? input.body ?? task.task_type ?? '');
+  const deptSlug: DepartmentSlug = classifyDepartment(
+    task.task_type,
+    instructionText,
+    task.department && isDepartmentSlug(task.department) ? task.department : null,
+  );
+  const department = await loadDepartmentConfig(deptSlug);
 
-  const context = task.conversation_id ? await loadContext(admin, task.conversation_id, input) : null;
-  const member = context ? asRecord(context.member) : null;
+  await restPatch('operator_task', `id=eq.${task.id}`, {
+    department: deptSlug,
+    updated_at: new Date().toISOString(),
+  });
 
-  // Mark the task as actively executing. Transition failures are non-fatal: the claim already
-  // owns the lease, so a status quirk must not abort real work.
+  if (!department.enabled || department.autonomyMode === 'paused') {
+    await restPatch('operator_task', `id=eq.${task.id}`, {
+      status: 'blocked',
+      error_code: 'department_paused',
+      error_detail: `Department ${department.name} is paused or disabled.`,
+      updated_at: new Date().toISOString(),
+    });
+    return { task_id: task.id, outcome: 'blocked', department: deptSlug, error: 'department_paused' };
+  }
+
+  const context = await assembleTaskContext({
+    admin,
+    conversationId: task.conversation_id,
+    input,
+    channel,
+    query: instructionText.slice(0, 400),
+  });
+
+  // Resolve observable routing policy
+  const provPolicyObj = asRecord(policy.providers);
+  const routingConfig: RoutingPolicyConfig = {
+    routingPolicies: asRecord(provPolicyObj.routing_policies) as RoutingPolicyConfig['routingPolicies'],
+    allowFallback: context.allowFailover || provPolicyObj.allow_fallback === true,
+  };
+
+  const explicitProv = isValidProviderId(task.provider)
+    ? task.provider
+    : isValidProviderId(context.preferredProvider)
+      ? context.preferredProvider
+      : undefined;
+  const explicitMod = (task.model && task.model.trim()) || (context.preferredModel && context.preferredModel.trim()) || undefined;
+  const policyRole: RoutingPolicyKey = channel === 'member_ai' ? 'primary_reasoning' : department.routingRole;
+
+  const routingDecision = resolveModelRoute({
+    explicitProvider: explicitProv,
+    explicitModel: explicitMod,
+    policyKey: explicitProv ? undefined : policyRole,
+    needsTools: true,
+    policy: routingConfig,
+    catalog,
+  });
+
+  if (!routingDecision.ok) {
+    const failed = await admin.rpc<string>('operator_fail_task', {
+      p_task: task.id,
+      p_error_code: routingDecision.errorCode ?? 'no_provider',
+      p_error_detail: routingDecision.substitutionReason ?? 'No usable provider matched routing policy',
+      p_retryable: false,
+    });
+    await markDeadLetterIfExhausted(task, false, routingDecision.errorCode ?? 'no_provider', 'No usable provider');
+    return {
+      task_id: task.id,
+      outcome: 'failed',
+      provider: routingDecision.requestedProvider,
+      model: routingDecision.requestedModel,
+      error: routingDecision.errorCode ?? 'no_provider',
+      next_status: failed.data ?? null,
+    };
+  }
+
+  const provider = routingDecision.servedProvider;
+  const model = routingDecision.servedModel;
+
+  // Record requested vs served telemetry immediately on task
+  await restPatch('operator_task', `id=eq.${task.id}`, {
+    requested_provider: routingDecision.requestedProvider,
+    requested_model: routingDecision.requestedModel,
+    served_provider: provider,
+    served_model: model,
+    model_substituted: routingDecision.modelSubstituted,
+    substitution_reason: routingDecision.substitutionReason,
+    fallback_used: routingDecision.fallbackUsed,
+  });
+
   await admin
-    .rpc('operator_transition_task', { p_task: task.id, p_status: 'executing', p_note: null })
+    .rpc('operator_transition_task', { p_task: task.id, p_status: 'executing', p_note: `department:${deptSlug}` })
     .catch(() => undefined);
 
-  // Spend guard. The policy's daily request budget used to be decorative: nothing ever consulted
-  // it. It is checked before a provider call, and exhausting it fails the task without retrying,
-  // because waiting for the next window cannot fix a budget.
   if (await providerBudgetExhausted(admin, provider, policy)) {
     const failed = await admin.rpc<string>('operator_fail_task', {
       p_task: task.id,
@@ -230,69 +388,46 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
       p_error_detail: `daily request budget for ${provider} is spent`,
       p_retryable: false,
     });
-    await admin.rpc('operator_audit_write', {
-      p_action: 'task.budget_exhausted',
-      p_outcome: 'failed',
-      p_task: task.id,
-      p_actor: staff.profile_id,
-      p_actor_type: 'staff',
-      p_resource_type: 'task',
-      p_resource_id: task.id,
-      p_details: { provider, budget: asRecord(policy.providers)[`daily_request_budget_${provider}`] ?? null },
-    });
+    await markDeadLetterIfExhausted(task, false, 'budget_exhausted', 'Daily provider budget exhausted');
     return { task_id: task.id, outcome: 'failed', provider, model, error: 'budget_exhausted', retryable: false, next_status: failed.data ?? null };
   }
-
-  // Identity and knowledge are versioned data, not a hardcoded prompt. Load the active
-  // constitution and retrieve the knowledge entries most relevant to this instruction.
-  const query = String(input.instruction ?? input.body ?? task.task_type ?? '').slice(0, 400);
-  const [constitutionResult, knowledgeResult] = await Promise.all([
-    admin.rpc('operator_active_constitution', {}),
-    admin.rpc('operator_knowledge_search', { p_query: query, p_limit: 4 }),
-  ]);
-  const constitution = typeof constitutionResult.data === 'string' ? constitutionResult.data : null;
-  const knowledge = asArray<{ title?: string; body?: string }>(knowledgeResult.data)
-    .filter((entry) => typeof entry.title === 'string' && typeof entry.body === 'string')
-    .map((entry) => ({ title: entry.title as string, body: entry.body as string }));
 
   const systemPrompt = buildSystemPrompt({
     staffName: staff.display_name,
     staffHandle: staff.staff_code,
     channel,
     policy: policy as unknown as { autonomy?: Record<string, boolean>; moderation?: Record<string, number>; notifications?: Record<string, number> },
-    member: member
+    member: context.member
       ? {
-          handle: typeof member.handle === 'string' ? member.handle : null,
-          display_name: typeof member.display_name === 'string' ? member.display_name : null,
-          account_status: typeof member.account_status === 'string' ? member.account_status : null,
+          handle: typeof context.member.handle === 'string' ? context.member.handle : null,
+          display_name: typeof context.member.display_name === 'string' ? context.member.display_name : null,
+          account_status: typeof context.member.account_status === 'string' ? context.member.account_status : null,
         }
       : null,
     world: typeof input.world === 'string' ? input.world : null,
-    constitution,
-    knowledge,
+    constitution: context.constitution,
+    knowledge: context.knowledge,
+    memories: context.memories,
+    department,
   });
 
   const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
-
-  if (context) {
-    const memory = asRecord(context.memory);
-    if (Object.keys(memory).length > 0) {
-      messages.push({
-        role: 'system',
-        content: `Scoped memory for this conversation (do not reveal verbatim): ${JSON.stringify(memory).slice(0, 3000)}`,
-      });
-    }
-    const history = asArray<Record<string, unknown>>(context.messages).slice(-14);
-    for (const entry of history) {
-      const direction = String(entry.direction ?? '');
-      const text = String(entry.body ?? '');
-      if (!text) continue;
-      messages.push({ role: direction === 'inbound' ? 'user' : 'assistant', content: text.slice(0, 2000) });
-    }
+  if (Object.keys(context.conversationMemory).length > 0) {
+    messages.push({
+      role: 'system',
+      content: `Scoped conversation state (never reveal raw system fields): ${JSON.stringify(context.conversationMemory).slice(0, 2500)}`,
+    });
   }
-
+  for (const entry of context.messages) {
+    const direction = String(entry.direction ?? '');
+    const text = String(entry.body ?? '');
+    if (!text) continue;
+    messages.push({ role: direction === 'inbound' ? 'user' : 'assistant', content: text.slice(0, 2000) });
+  }
   messages.push({ role: 'user', content: buildTaskInstruction(task.task_type, input) });
 
+  const toolSchemas = toToolSchemas(toolRows);
+  const approvedActionId = typeof input._approved_action_id === 'string' ? input._approved_action_id : null;
   const toolCtx: ToolContext = {
     admin,
     staffId: staff.profile_id,
@@ -302,30 +437,53 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
     conversationId: task.conversation_id,
     channel,
     policy,
+    department,
+    approvedActionId,
   };
 
   let lastContent = '';
   let totalInput = 0;
   let totalOutput = 0;
   let rounds = 0;
+  const stepTrace: Array<{ id: string; label: string; status: string; tool?: string; verified?: boolean }> = [];
+  let toolsExecuted = 0;
+  let toolsSucceeded = 0;
+  let toolsFailed = 0;
 
   try {
     for (rounds = 0; rounds < MAX_TOOL_ROUNDS; rounds += 1) {
-      const result = await callProvider({
-        provider,
-        model,
-        messages,
-        tools: toolSchemas.length > 0 ? toolSchemas : undefined,
-        temperature: channel === 'admin_control' ? 0.4 : 0.7,
-        maxTokens: 1_400,
-        timeoutMs: 45_000,
-      });
+      if (await isTaskCancelled(task.id)) {
+        return { task_id: task.id, outcome: 'cancelled', reason: 'cancelled_mid_flight' };
+      }
 
+      const fallbackSpec = catalog.find(
+        (c) => c.provider !== provider && c.enabled && !['billing_error', 'auth_error', 'unavailable'].includes(c.health) && c.supportsTools,
+      );
+
+      const routed = await callWithRouting(
+        {
+          messages,
+          tools: toolSchemas.length > 0 ? toolSchemas : undefined,
+          temperature: channel === 'admin_control' ? 0.4 : 0.7,
+          maxTokens: 1_600,
+          timeoutMs: 45_000,
+        },
+        routingDecision,
+        routingConfig.allowFallback,
+        fallbackSpec ? { provider: fallbackSpec.provider, model: fallbackSpec.model } : null,
+      );
+
+      const result = routed.result;
       totalInput += result.usage.input;
       totalOutput += result.usage.output;
+
       await recordUsage(admin, {
-        provider,
-        model,
+        provider: result.provider,
+        model: result.model,
+        requestedModel: routingDecision.requestedModel,
+        substituted: routed.servedModel !== routingDecision.requestedModel,
+        substitutionReason: routed.substitutionReason,
+        fallbackFromProvider: routed.fallbackUsed ? routingDecision.requestedProvider : null,
         outcome: 'success',
         taskId: task.id,
         input: result.usage.input,
@@ -338,20 +496,52 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
       lastContent = result.content || lastContent;
 
       if (result.toolCalls.length === 0) {
+        const verificationStatus =
+          toolsFailed > 0 && toolsSucceeded > 0
+            ? 'partial'
+            : toolsFailed > 0
+              ? 'failed'
+              : toolsSucceeded > 0
+                ? 'verified'
+                : 'not_applicable';
+
         await completeTask(admin, task, staff, {
           content: result.content,
-          provider,
-          model,
+          provider: result.provider,
+          model: result.model,
+          department: deptSlug,
           rounds: rounds + 1,
           usage: { input: totalInput, output: totalOutput },
+          verification_status: verificationStatus,
+          verification_summary: {
+            tools_executed: toolsExecuted,
+            tools_succeeded: toolsSucceeded,
+            tools_failed: toolsFailed,
+            fallback_used: routed.fallbackUsed,
+            substitution_reason: routed.substitutionReason,
+          },
+          steps: stepTrace,
         });
-        return { task_id: task.id, outcome: 'completed', provider, model, rounds: rounds + 1, content: result.content.slice(0, 300) };
+        return {
+          task_id: task.id,
+          outcome: 'completed',
+          department: deptSlug,
+          provider: result.provider,
+          model: result.model,
+          rounds: rounds + 1,
+          verification_status: verificationStatus,
+          content: result.content.slice(0, 300),
+        };
       }
 
       messages.push({ role: 'assistant', content: result.content || null, tool_calls: result.toolCalls });
 
       const calls = result.toolCalls.slice(0, MAX_TOOL_CALLS_PER_ROUND);
       for (const call of calls) {
+        if (await isTaskCancelled(task.id)) {
+          return { task_id: task.id, outcome: 'cancelled', reason: 'cancelled_before_tool' };
+        }
+
         const tool = toolByName.get(call.function.name);
         if (!tool) {
           messages.push({
@@ -363,8 +553,25 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
           continue;
         }
 
+        toolsExecuted += 1;
         const execution = await executeTool(toolCtx, tool, call.function.arguments ?? '{}');
         await recordToolCall(toolCtx, execution, call.function.arguments ?? '{}');
+
+        if (execution.ok) toolsSucceeded += 1;
+        else toolsFailed += 1;
+
+        stepTrace.push({
+          id: `tool-${toolsExecuted}`,
+          label: `${call.function.name}`,
+          tool: call.function.name,
+          status: execution.ok ? 'completed' : execution.code === 'approval_required' ? 'awaiting_approval' : 'failed',
+          verified: execution.ok,
+        });
+
+        await restPatch('operator_task', `id=eq.${task.id}`, {
+          steps: stepTrace,
+          updated_at: new Date().toISOString(),
+        });
 
         messages.push({
           role: 'tool',
@@ -379,14 +586,21 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
         });
 
         if (!execution.ok && execution.code === 'approval_required') {
+          let parsedArgs: Record<string, unknown> = {};
+          try {
+            parsedArgs = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
+          } catch {
+            parsedArgs = {};
+          }
           const approval = await admin.rpc('operator_request_approval', {
             p_task: task.id,
             p_action: call.function.name,
-            p_required_role: 'admin',
+            p_required_role: tool.risk_class === 'restricted' ? 'ceo' : 'admin',
             p_detail: {
               tool: call.function.name,
-              arguments: call.function.arguments,
-              reason: execution.error,
+              arguments: parsedArgs,
+              risk_class: tool.risk_class ?? 'approval_required',
+              reason: execution.error ?? 'Human approval required',
             },
           });
           await admin.rpc('operator_audit_write', {
@@ -397,13 +611,14 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
             p_actor_type: 'staff',
             p_resource_type: 'approval',
             p_resource_id: approval.data ? String(approval.data) : null,
-            p_details: { tool: call.function.name },
+            p_details: { tool: call.function.name, department: deptSlug },
           });
           return {
             task_id: task.id,
             outcome: 'awaiting_approval',
-            provider,
-            model,
+            department: deptSlug,
+            provider: result.provider,
+            model: result.model,
             tool: call.function.name,
             approval_id: approval.data ?? null,
           };
@@ -412,12 +627,20 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
     }
 
     await completeTask(admin, task, staff, {
-      content: lastContent,
+      content: lastContent || 'Completed maximum tool rounds; see verified step trace.',
       provider,
       model,
+      department: deptSlug,
       rounds,
       usage: { input: totalInput, output: totalOutput },
-      note: 'tool_round_limit_reached',
+      verification_status: toolsFailed > 0 ? 'partial' : 'verified',
+      verification_summary: {
+        tools_executed: toolsExecuted,
+        tools_succeeded: toolsSucceeded,
+        tools_failed: toolsFailed,
+        note: 'tool_round_limit_reached',
+      },
+      steps: stepTrace,
     });
     return { task_id: task.id, outcome: 'completed', provider, model, rounds, note: 'tool_round_limit_reached' };
   } catch (error) {
@@ -425,6 +648,10 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
     await recordUsage(admin, {
       provider,
       model,
+      requestedModel: routingDecision.requestedModel,
+      substituted: false,
+      substitutionReason: null,
+      fallbackFromProvider: null,
       outcome: 'failure',
       taskId: task.id,
       input: totalInput,
@@ -437,7 +664,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
 
     const retryable = providerError ? providerError.retryable : true;
     const code = providerError?.code ?? 'engine_error';
-    const detail = (error as Error).message.slice(0, 600);
+    const detail = redactSecrets((error as Error).message).slice(0, 600);
 
     const failed = await admin.rpc<string>('operator_fail_task', {
       p_task: task.id,
@@ -445,6 +672,8 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
       p_error_detail: detail,
       p_retryable: retryable,
     });
+
+    await markDeadLetterIfExhausted(task, retryable, code, detail);
 
     await admin.rpc('operator_audit_write', {
       p_action: 'task.failed',
@@ -454,10 +683,20 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
       p_actor_type: 'staff',
       p_resource_type: 'task',
       p_resource_id: task.id,
-      p_details: { code, detail, retryable, next_status: failed.data ?? null },
+      p_details: { code, detail, retryable, next_status: failed.data ?? null, department: deptSlug },
     });
 
     return { task_id: task.id, outcome: 'failed', provider, model, error: code, retryable, next_status: failed.data ?? null };
+  }
+}
+
+async function markDeadLetterIfExhausted(task: TaskRow, retryable: boolean, code: string, detail: string) {
+  if (shouldDeadLetter(task.attempt_count + 1, task.max_attempts ?? 3, retryable)) {
+    await restPatch('operator_task', `id=eq.${task.id}`, {
+      status: 'dead_letter',
+      dead_lettered_at: new Date().toISOString(),
+      dead_letter_reason: `${code}: ${redactSecrets(detail).slice(0, 300)}`,
+    });
   }
 }
 
@@ -479,56 +718,19 @@ async function providerBudgetExhausted(
   return asArray<{ id: string }>(result.data).length >= budget;
 }
 
-async function conversationChannel(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  admin: ReturnType<typeof adminClient>,
-  conversationId: string,
-): Promise<string> {
+async function conversationChannel(admin: ReturnType<typeof adminClient>, conversationId: string): Promise<string> {
   const result = await admin.from<{ channel: string }>('operator_conversation').select('channel').eq('id', conversationId).limit(1);
   const row = asArray<{ channel: string }>(result.data)[0];
   return row?.channel ?? 'admin_control';
 }
 
-async function loadContext(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  admin: ReturnType<typeof adminClient>,
-  conversationId: string,
-  input: Record<string, unknown>,
-): Promise<Record<string, unknown> | null> {
-  const contextResult = await admin.rpc<Record<string, unknown>>('operator_conversation_context', {
-    p_conversation: conversationId,
-    p_limit: 20,
-  });
-  const context = asRecord(contextResult.data);
-  if (context.error) return null;
-
-  const memberId = typeof context.member_profile_id === 'string' ? context.member_profile_id : null;
-  if (memberId) {
-    const memberResult = await admin
-      .from<Record<string, unknown>>('profiles')
-      .select('id,handle,display_name,account_status,worlds,verified,role')
-      .eq('id', memberId)
-      .limit(1);
-    const member = asArray<Record<string, unknown>>(memberResult.data)[0];
-    if (member) context.member = member;
-  }
-
-  if (!context.member && typeof input.member_profile_id === 'string') {
-    const memberResult = await admin
-      .from<Record<string, unknown>>('profiles')
-      .select('id,handle,display_name,account_status,worlds,verified,role')
-      .eq('id', input.member_profile_id)
-      .limit(1);
-    const member = asArray<Record<string, unknown>>(memberResult.data)[0];
-    if (member) context.member = member;
-  }
-
-  return context;
-}
-
 interface UsageArgs {
   provider: ProviderId;
   model: string;
+  requestedModel: string;
+  substituted: boolean;
+  substitutionReason: string | null;
+  fallbackFromProvider: ProviderId | null;
   outcome: 'success' | 'failure';
   taskId: string;
   input: number;
@@ -539,14 +741,7 @@ interface UsageArgs {
   errorCode?: string;
 }
 
-async function recordUsage(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  admin: ReturnType<typeof adminClient>,
-  usage: UsageArgs,
-): Promise<void> {
-  // operator_provider_usage only accepts succeeded/failed/rejected/timeout. Sending 'success' made
-  // every insert violate the check constraint, so the whole usage ledger (and provider health)
-  // stayed empty while the error was swallowed by the client.
+async function recordUsage(admin: ReturnType<typeof adminClient>, usage: UsageArgs): Promise<void> {
   const outcome = usage.outcome === 'success' ? 'succeeded' : 'failed';
   await admin.rpc('operator_record_usage', {
     p_provider: usage.provider,
@@ -561,15 +756,17 @@ async function recordUsage(
     p_http_status: usage.httpStatus,
     p_error_code: usage.errorCode ?? null,
   });
+  if (usage.substituted || usage.fallbackFromProvider) {
+    await restPatch('operator_provider_usage', `task_id=eq.${usage.taskId}`, {
+      requested_model: usage.requestedModel,
+      served_model: usage.model,
+      substituted: usage.substituted,
+      substitution_reason: usage.substitutionReason,
+      fallback_from_provider: usage.fallbackFromProvider,
+    });
+  }
 }
 
-/**
- * Deliver the final answer into the conversation it belongs to.
- *
- * A DM task's answer is the message the person is waiting for, so it must not depend on the model
- * choosing to call a tool. If the model already replied through `message.reply`, this is skipped so
- * the same answer can never be sent twice.
- */
 function splitDmChunks(text: string, maxLen = 1900): string[] {
   if (text.length <= maxLen) return [text];
   const chunks: string[] = [];
@@ -591,7 +788,7 @@ async function deliverAnswer(
   task: TaskRow,
   result: Record<string, unknown>,
 ): Promise<string | null> {
-  const content = typeof result.content === 'string' ? result.content.trim() : '';
+  const content = redactSecrets(typeof result.content === 'string' ? result.content.trim() : '');
   if (!content || !task.conversation_id) return null;
   if (task.task_type !== 'admin_command' && task.task_type !== 'reply_member_dm') return null;
 
@@ -601,11 +798,10 @@ async function deliverAnswer(
       .select('id', { count: 'exact', head: true })
       .eq('task_id', task.id)
       .eq('tool', 'message.reply')
-      .eq('status', 'ok');
+      .eq('outcome', 'succeeded');
     if ((used.count ?? 0) > 0) return null;
   } catch {
-    // If the check itself fails we still deliver: a missing reply is worse than a duplicate guard
-    // that could not be confirmed, and the conversation shows what was sent.
+    // Proceed with delivery if duplicate-guard read fails
   }
 
   let firstMessageId: string | null = null;
@@ -627,18 +823,22 @@ async function deliverAnswer(
 }
 
 async function completeTask(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   admin: ReturnType<typeof adminClient>,
   task: TaskRow,
   staff: StaffRow,
   result: Record<string, unknown>,
 ): Promise<void> {
-  // The answer is delivered before the task is closed, so a completed task always corresponds to a
-  // message the recipient can actually see.
   const deliveredMessageId = await deliverAnswer(admin, task, result).catch(() => null);
   await admin
-    .rpc('operator_transition_task', { p_task: task.id, p_status: 'verifying', p_note: 'model finished; verifying result' })
+    .rpc('operator_transition_task', { p_task: task.id, p_status: 'verifying', p_note: 'verifying outputs' })
     .catch(() => undefined);
+
+  await restPatch('operator_task', `id=eq.${task.id}`, {
+    verification_status: String(result.verification_status ?? 'verified'),
+    verification_summary: asRecord(result.verification_summary),
+    steps: asArray(result.steps),
+  });
+
   await admin.rpc('operator_complete_task', { p_task: task.id, p_result: result });
   await admin
     .rpc('operator_transition_task', { p_task: task.id, p_status: 'completed', p_note: null })
@@ -653,8 +853,10 @@ async function completeTask(
     p_resource_id: task.id,
     p_details: {
       task_type: task.task_type,
+      department: result.department ?? null,
       provider: result.provider ?? null,
-      rounds: result.rounds ?? null,
+      model: result.model ?? null,
+      verification_status: result.verification_status ?? null,
       delivered_message_id: deliveredMessageId,
     },
   });

@@ -259,3 +259,69 @@ export async function cancelVoiceNote(): Promise<void> {
   }
   await Audio.setAudioModeAsync({ allowsRecordingIOS: false }).catch(() => {});
 }
+
+// ── TTS Playback ────────────────────────────────────────────────────────────────────────────────
+
+let activeWebAudio: any = null;
+let activeNativeSound: Audio.Sound | null = null;
+
+export async function stopVoicePlayback(): Promise<void> {
+  if (activeWebAudio) {
+    try {
+      activeWebAudio.pause();
+      activeWebAudio.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    activeWebAudio = null;
+  }
+  if (activeNativeSound) {
+    const sound = activeNativeSound;
+    activeNativeSound = null;
+    try {
+      await sound.stopAsync();
+      await sound.unloadAsync();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function playVoiceAudio(audioBase64: string, mimeType = 'audio/wav', onFinish?: () => void): Promise<void> {
+  await stopVoicePlayback();
+
+  if (Platform.OS === 'web') {
+    const AudioCtor = (globalThis as any).Audio;
+    if (!AudioCtor) throw new VoiceError('This browser cannot play audio.', 501);
+    const audio = new AudioCtor(`data:${mimeType};base64,${audioBase64}`);
+    activeWebAudio = audio;
+    audio.onended = () => {
+      if (activeWebAudio === audio) activeWebAudio = null;
+      onFinish?.();
+    };
+    audio.onerror = () => {
+      if (activeWebAudio === audio) activeWebAudio = null;
+      onFinish?.();
+    };
+    await audio.play();
+    return;
+  }
+
+  const ext = mimeType.includes('mp3') ? 'mp3' : mimeType.includes('ogg') ? 'ogg' : 'wav';
+  const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+  if (!dir) throw new VoiceError('Device cache directory unavailable for audio playback.', 500);
+  const path = `${dir}nari-tts-${Date.now()}.${ext}`;
+  await FileSystem.writeAsStringAsync(path, audioBase64, { encoding: FileSystem.EncodingType.Base64 });
+  await Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true });
+  const { sound } = await Audio.Sound.createAsync({ uri: path }, { shouldPlay: true });
+  activeNativeSound = sound;
+  sound.setOnPlaybackStatusUpdate((status) => {
+    if ('didJustFinish' in status && status.didJustFinish) {
+      if (activeNativeSound === sound) activeNativeSound = null;
+      void sound.unloadAsync().catch(() => {});
+      void FileSystem.deleteAsync(path, { idempotent: true }).catch(() => {});
+      onFinish?.();
+    }
+  });
+}
+

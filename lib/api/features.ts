@@ -19,6 +19,7 @@ import type {
   User,
 } from '../model';
 import { ensureBackendSessionToken, supabase } from './client';
+import { BackendReadError, classifyReadError } from './errors';
 import { serverTitleToDrama, type ServerTitleRow } from './feed';
 import { signedUrls } from './media';
 import { isUuid, resolveTitleUuid } from './social';
@@ -104,7 +105,7 @@ export interface TitleRatingSummary {
 }
 
 export async function fetchTitleRatingSummary(dramaId: string, userId?: string): Promise<TitleRatingSummary> {
-  if (!supabase) return { myScore: null, communityRating: null, ratingCount: 0 };
+  if (!supabase) throw new BackendReadError('offline', 'Title ratings require a backend connection.');
   const titleId = await resolveTitleUuid(dramaId);
   if (!titleId) return { myScore: null, communityRating: null, ratingCount: 0 };
 
@@ -113,8 +114,13 @@ export async function fetchTitleRatingSummary(dramaId: string, userId?: string):
     supabase.from('title_ratings').select('score', { count: 'exact', head: true }).eq('title_id', titleId),
     userId && isUuid(userId)
       ? supabase.from('title_ratings').select('score').eq('title_id', titleId).eq('user_id', userId).maybeSingle()
-      : Promise.resolve({ data: null }),
+      : Promise.resolve({ data: null, error: null }),
   ]);
+
+  const firstError = titleRes.error ?? countRes.error ?? mineRes.error;
+  if (firstError) {
+    throw new BackendReadError(classifyReadError(firstError), firstError.message || 'Could not load title ratings.');
+  }
 
   const row = titleRes.data as { community_rating?: number | null; vote_average?: number | null } | null;
   const mine = mineRes.data as { score?: number | string | null } | null;
@@ -189,9 +195,19 @@ function toDirectMessage(raw: RawDirectMessage): DirectMessage {
 }
 
 export async function fetchConversations(): Promise<ConversationSummary[]> {
-  if (!supabase || !(await ensureBackendSessionToken())) return [];
+  if (!supabase) {
+    throw new BackendReadError('offline', 'Messages require a backend connection.');
+  }
+  if (!(await ensureBackendSessionToken())) {
+    throw new BackendReadError('signed_out', 'Sign in to view your direct messages.');
+  }
   const { data, error } = await supabase.rpc('list_conversations', { p_limit: 50 });
-  if (error || !Array.isArray(data)) return [];
+  if (error) {
+    throw new BackendReadError(classifyReadError(error), error.message || 'Could not load conversations.');
+  }
+  if (!Array.isArray(data)) {
+    throw new BackendReadError('malformed', 'Conversations response had an unexpected format.');
+  }
   const rows = data as RawConversation[];
   const avatarPaths = rows.map((r) => r.avatar_path).filter((p): p is string => Boolean(p));
   let avatars = new Map<string, string>();
@@ -225,12 +241,22 @@ export async function fetchConversations(): Promise<ConversationSummary[]> {
 }
 
 export async function fetchDirectMessages(peerHandle: string): Promise<DirectMessage[]> {
-  if (!supabase || !(await ensureBackendSessionToken())) return [];
+  if (!supabase) {
+    throw new BackendReadError('offline', 'Messages require a backend connection.');
+  }
+  if (!(await ensureBackendSessionToken())) {
+    throw new BackendReadError('signed_out', 'Sign in to view this conversation.');
+  }
   const { data, error } = await supabase.rpc('list_direct_messages', {
     p_peer_handle: peerHandle,
     p_limit: 80,
   });
-  if (error || !Array.isArray(data)) return [];
+  if (error) {
+    throw new BackendReadError(classifyReadError(error), error.message || 'Could not load messages.');
+  }
+  if (!Array.isArray(data)) {
+    throw new BackendReadError('malformed', 'Conversation response had an unexpected format.');
+  }
   return (data as RawDirectMessage[]).map(toDirectMessage);
 }
 
@@ -238,7 +264,7 @@ export async function sendDirectMessage(
   recipientHandle: string,
   body: string,
   options?: { sharedDramaId?: string; sharedPostId?: string },
-): Promise<DirectMessage | null> {
+): Promise<DirectMessage> {
   if (!supabase || !(await ensureBackendSessionToken())) {
     throw new Error('Sign in to send messages');
   }
@@ -249,14 +275,20 @@ export async function sendDirectMessage(
     p_shared_post_id: isUuid(options?.sharedPostId) ? options!.sharedPostId! : null,
   });
   if (error) throw new Error(error.message);
-  return data ? toDirectMessage(data as RawDirectMessage) : null;
+  if (!data || typeof data !== 'object') {
+    throw new BackendReadError('malformed', 'Message delivery could not be confirmed.');
+  }
+  return toDirectMessage(data as RawDirectMessage);
 }
 
 export async function markConversationReadOnServer(peerHandle: string): Promise<void> {
   if (!supabase || !(await ensureBackendSessionToken())) return;
-  await supabase.rpc('mark_conversation_read', {
+  const { error } = await supabase.rpc('mark_conversation_read', {
     p_peer_handle: peerHandle.trim().replace(/^@/, ''),
   });
+  if (error && __DEV__) {
+    console.warn('[dm] mark_conversation_read failed:', error.message);
+  }
 }
 
 let dmChannelSeq = 0;
@@ -599,12 +631,22 @@ export async function recordPostShare(postId: string, channel = 'copy_link'): Pr
 }
 
 export async function fetchVideoAccessStatus(): Promise<VideoAccessStatus> {
-  if (!supabase || !(await ensureBackendSessionToken())) {
+  if (!supabase) {
+    throw new BackendReadError('offline', 'Cannot reach server to check creator video access.');
+  }
+  if (!(await ensureBackendSessionToken())) {
     return { allowed: false, role: 'guest', status: 'signed_out', monthlyBudget: 0, usedThisMonth: 0 };
   }
   const { data, error } = await supabase.rpc('my_video_access_status');
   if (error || !data) {
     const fallback = await supabase.rpc('video_access');
+    if (fallback.error) {
+      throw new BackendReadError(
+        classifyReadError(fallback.error),
+        fallback.error.message,
+        fallback.error.code,
+      );
+    }
     return {
       allowed: Boolean(fallback.data),
       role: 'member',
@@ -812,11 +854,27 @@ export async function fetchFollowRequests(): Promise<{
   incoming: IncomingFollowRequest[];
   outgoingIds: string[];
 }> {
-  if (!supabase || !(await ensureBackendSessionToken())) return { incoming: [], outgoingIds: [] };
+  if (!supabase) {
+    throw new BackendReadError('offline', 'Follow requests require a backend connection.');
+  }
+  if (!(await ensureBackendSessionToken())) {
+    throw new BackendReadError('signed_out', 'Sign in to check follow requests.');
+  }
   const { data, error } = await supabase.rpc('list_follow_requests');
-  if (error || !data) return { incoming: [], outgoingIds: [] };
-  const raw = data as { incoming?: Record<string, unknown>[]; outgoing_ids?: string[] };
-  const incomingRaw = Array.isArray(raw.incoming) ? raw.incoming : [];
+  if (error) {
+    throw new BackendReadError(classifyReadError(error), error.message || 'Could not load follow requests.');
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new BackendReadError('malformed', 'Follow requests response had an unexpected format.');
+  }
+  const raw = data as { incoming?: unknown; outgoing_ids?: unknown };
+  if (
+    (raw.incoming !== undefined && !Array.isArray(raw.incoming)) ||
+    (raw.outgoing_ids !== undefined && !Array.isArray(raw.outgoing_ids))
+  ) {
+    throw new BackendReadError('malformed', 'Follow requests payload had an unexpected field type.');
+  }
+  const incomingRaw = Array.isArray(raw.incoming) ? (raw.incoming as Record<string, unknown>[]) : [];
   const paths = incomingRaw
     .map((r) => r.avatar_path)
     .filter((p): p is string => typeof p === 'string' && p.length > 0);
@@ -892,11 +950,19 @@ export async function createCommunityRoom(input: {
 }
 
 export async function fetchCommunityDetail(communityId: string): Promise<LiveCommunityDetail | null> {
-  if (!supabase || !isUuid(communityId)) return null;
+  if (!isUuid(communityId)) return null;
+  if (!supabase) {
+    throw new BackendReadError('offline', 'Community details require a backend connection.');
+  }
   const { data, error } = await supabase.rpc('get_community_detail', { p_community_id: communityId });
-  if (error || !data) return null;
+  if (error) {
+    throw new BackendReadError(classifyReadError(error), error.message || 'Could not load community room.');
+  }
+  if (!data || typeof data !== 'object') {
+    throw new BackendReadError('malformed', 'Community room response had an unexpected format.');
+  }
   const raw = data as {
-    community?: Record<string, unknown>;
+    community?: Record<string, unknown> | null;
     is_member?: boolean;
     my_role?: string | null;
   };
@@ -952,12 +1018,19 @@ export interface HallyuLiveEvent {
 }
 
 export async function fetchHallyuEvents(world?: FandomId | 'all'): Promise<HallyuLiveEvent[]> {
-  if (!supabase) return [];
+  if (!supabase) {
+    throw new BackendReadError('offline', 'Live events require a backend connection.');
+  }
   const { data, error } = await supabase.rpc('list_hallyu_events', {
     p_world: world && world !== 'all' ? world : null,
     p_limit: 24,
   });
-  if (error || !Array.isArray(data)) return [];
+  if (error) {
+    throw new BackendReadError(classifyReadError(error), error.message || 'Could not load live events.');
+  }
+  if (!Array.isArray(data)) {
+    throw new BackendReadError('malformed', 'Live events response had an unexpected format.');
+  }
   return (data as Record<string, unknown>[]).map((bundle) => {
     const ev = (bundle.event ?? {}) as Record<string, unknown>;
     const host = (bundle.host ?? null) as Record<string, unknown> | null;
@@ -1116,13 +1189,23 @@ export async function submitSupportTicket(input: {
 }
 
 export async function fetchSupportTickets(status?: string): Promise<SupportTicketRecord[]> {
-  if (!supabase || !(await ensureBackendSessionToken())) return [];
+  if (!supabase) {
+    throw new BackendReadError('offline', 'Support tickets require a backend connection.');
+  }
+  if (!(await ensureBackendSessionToken())) {
+    throw new BackendReadError('signed_out', 'Sign in to view support tickets.');
+  }
   const cleanStatus = !status || status === 'all' ? null : status;
   const { data, error } = await supabase.rpc('list_support_tickets', {
     p_status: cleanStatus,
     p_limit: 50,
   });
-  if (error || !Array.isArray(data)) return [];
+  if (error) {
+    throw new BackendReadError(classifyReadError(error), error.message || 'Could not load support tickets.');
+  }
+  if (!Array.isArray(data)) {
+    throw new BackendReadError('malformed', 'Support tickets response had an unexpected format.');
+  }
   return (data as Record<string, unknown>[]).map((bundle) => {
     const t = (bundle.ticket ?? {}) as Record<string, unknown>;
     const rep = (bundle.reporter ?? null) as Record<string, unknown> | null;

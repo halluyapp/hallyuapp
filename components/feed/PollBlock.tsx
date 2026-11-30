@@ -24,15 +24,20 @@ export function PollBlock({ postId, poll }: { postId: string; poll: PostPoll }) 
   const castVote = async (index: number) => {
     if (voting || isClosed) return;
     haptic.light();
+    const prevPoll = poll;
     dispatch({ type: 'votePoll', postId, optionIndex: index });
     if (!hasSession()) return;
     setVoting(true);
     try {
       const synced = await votePollOnServer(postId, index);
-      if (synced) {
-        dispatch({ type: 'votePoll', postId, optionIndex: index, serverPoll: synced });
+      if (!synced) {
+        dispatch({ type: 'votePoll', postId, optionIndex: prevPoll.myVote ?? -1, serverPoll: prevPoll });
+        toast.show({ message: 'Could not sync poll vote right now', tone: 'danger' });
+        return;
       }
+      dispatch({ type: 'votePoll', postId, optionIndex: index, serverPoll: synced });
     } catch {
+      dispatch({ type: 'votePoll', postId, optionIndex: prevPoll.myVote ?? -1, serverPoll: prevPoll });
       toast.show({ message: 'Could not sync poll vote right now', tone: 'danger' });
     } finally {
       setVoting(false);

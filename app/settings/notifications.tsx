@@ -135,7 +135,7 @@ export default function NotificationSettings() {
       }
       return;
     }
-    const nextPerm = await ensureNotificationPermission();
+    const nextPerm = await ensureNotificationPermission({ allowRePrompt: true });
     setPerm(nextPerm);
     if (nextPerm === 'granted' && auth.status === 'signedIn') {
       await registerDevicePushToken(true);

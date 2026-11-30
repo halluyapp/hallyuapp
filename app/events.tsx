@@ -10,12 +10,13 @@ import { IconButton } from '../components/ui/IconButton';
 import { Backdrop } from '../components/ui/Poster';
 import { Screen, ScrollScreen } from '../components/ui/Screen';
 import { Sheet } from '../components/ui/Sheet';
-import { EmptyState } from '../components/ui/States';
+import { EmptyState, ErrorState } from '../components/ui/States';
 import { Text } from '../components/ui/Text';
 import { TextField } from '../components/ui/TextField';
 import { useToast } from '../components/ui/Toast';
 import { TopBar } from '../components/ui/TopBar';
 import { colors, fonts, radius, space } from '../constants/theme';
+import { toUiErrorKind } from '../lib/api/errors';
 import {
   createHallyuEvent,
   fetchHallyuEvents,
@@ -64,6 +65,7 @@ export default function EventsScreen() {
   const [world, setWorld] = useState<FandomId | 'all'>('all');
   const [events, setEvents] = useState<HallyuLiveEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<{ kind: ReturnType<typeof toUiErrorKind>; message: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
 
@@ -83,6 +85,7 @@ export default function EventsScreen() {
 
   const loadEvents = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const list = await fetchHallyuEvents(world);
       const linked = list
@@ -92,6 +95,11 @@ export default function EventsScreen() {
         adoptDramas(linked);
       }
       setEvents(list);
+    } catch (err) {
+      setLoadError({
+        kind: toUiErrorKind(err),
+        message: err instanceof Error ? err.message : 'Unable to load live events right now.',
+      });
     } finally {
       setLoading(false);
     }
@@ -272,6 +280,13 @@ export default function EventsScreen() {
           <View style={{ paddingVertical: space.x10, alignItems: 'center' }}>
             <ActivityIndicator color={colors.accent} />
           </View>
+        ) : loadError ? (
+          <ErrorState
+            kind={loadError.kind}
+            title="Could not load live events"
+            body={loadError.message}
+            onRetry={() => void loadEvents()}
+          />
         ) : events.length === 0 ? (
           <EmptyState
             icon="sparkles-outline"

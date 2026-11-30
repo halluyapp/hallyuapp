@@ -207,7 +207,7 @@ function CreateTab({ rail, onPress, onLongPress }: { rail: boolean; onPress: () 
       accessibilityRole="button"
       accessibilityLabel="Create"
       accessibilityHint="Tap to choose what to post. Hold for a quick post."
-      style={[styles.item, rail ? styles.railItem : null]}
+      style={[styles.item, rail ? styles.railCreateItem : null]}
     >
       <Animated.View style={[styles.createLift, rail ? null : { transform: [{ translateY: -12 }, { scale: press }] }]}>
         <LinearGradient colors={[colors.accentGlow, colors.accent]} start={{ x: 0.3, y: 0 }} end={{ x: 0.7, y: 1 }} style={styles.create}>
@@ -244,7 +244,8 @@ const styles = StyleSheet.create({
   railItems: { alignItems: 'center', gap: space.x3 },
   railIndicator: { position: 'absolute', top: 2, width: 56, height: 32, borderRadius: radius.full, backgroundColor: colors.surface2 },
   item: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  railItem: { flex: 0, width: 64, height: 60, borderRadius: radius.md, justifyContent: 'flex-start', paddingVertical: 6 },
+  railItem: { flex: 0, width: 64, height: 52, borderRadius: radius.md, justifyContent: 'center', paddingVertical: 6 },
+  railCreateItem: { flex: 0, width: 64, minHeight: 78, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingVertical: 4 },
   flashPill: { ...StyleSheet.absoluteFillObject, borderRadius: radius.full, backgroundColor: colors.accent },
   avatarRing: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
   avatarRingOn: { borderColor: colors.accent },

@@ -19,6 +19,7 @@ const CHANNEL_LIVE_PULSE = 'live_pulse';
 export const LIVE_PULSE_NOTIFICATION_ID = 'hallyu-live-pulse-banner';
 const HORIZON_MS = 14 * 86_400_000;
 const SHOWN_NOTIFICATIONS_KEY = 'hallyu.shownNotificationIds.v1';
+const NOTIF_DECLINED_KEY = 'hallyu.notifications.osDeclined.v1';
 
 export interface PlannedReminder {
   id: string;
@@ -179,28 +180,74 @@ export async function presentServerNotificationBanner(input: {
 
 export type PermissionState = 'granted' | 'denied' | 'undetermined' | 'unsupported';
 
+async function isDeclinedPersisted(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(NOTIF_DECLINED_KEY)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+async function setDeclinedPersisted(declined: boolean): Promise<void> {
+  try {
+    if (declined) {
+      await AsyncStorage.setItem(NOTIF_DECLINED_KEY, '1');
+    } else {
+      await AsyncStorage.removeItem(NOTIF_DECLINED_KEY);
+    }
+  } catch {
+    // Non-fatal persistence failure
+  }
+}
+
 export async function notificationPermission(): Promise<PermissionState> {
   if (!remindersSupported) return 'unsupported';
   try {
     const p = await Notifications.getPermissionsAsync();
-    return p.granted ? 'granted' : p.canAskAgain ? 'undetermined' : 'denied';
+    if (p.granted) {
+      await setDeclinedPersisted(false);
+      return 'granted';
+    }
+    if (!p.canAskAgain) return 'denied';
+    if (await isDeclinedPersisted()) return 'denied';
+    return 'undetermined';
   } catch {
     return 'denied';
   }
 }
 
-/** Request OS notification permission explicitly in response to a user action and ensure Android channels exist. */
-export async function ensureNotificationPermission(): Promise<PermissionState> {
+/**
+ * Request OS notification permission in response to an explicit user action and ensure Android channels exist.
+ * On Android 13+, `canAskAgain` remains true after a user's first denial, so we persist prior denial
+ * in `NOTIF_DECLINED_KEY` and refuse repeated popups unless `allowRePrompt: true` (Settings tap).
+ */
+export async function ensureNotificationPermission(options?: {
+  allowRePrompt?: boolean;
+}): Promise<PermissionState> {
   if (!remindersSupported) return 'unsupported';
   try {
     await ensureAndroidNotificationChannels();
     const cur = await Notifications.getPermissionsAsync();
-    if (cur.granted) return 'granted';
-    if (!cur.canAskAgain) return 'denied';
+    if (cur.granted) {
+      await setDeclinedPersisted(false);
+      return 'granted';
+    }
+    if (!cur.canAskAgain) {
+      await setDeclinedPersisted(true);
+      return 'denied';
+    }
+    if (!options?.allowRePrompt && (await isDeclinedPersisted())) {
+      return 'denied';
+    }
     const req = await Notifications.requestPermissionsAsync({
       ios: { allowAlert: true, allowBadge: true, allowSound: true },
     });
-    return req.granted ? 'granted' : req.canAskAgain ? 'undetermined' : 'denied';
+    if (req.granted) {
+      await setDeclinedPersisted(false);
+      return 'granted';
+    }
+    await setDeclinedPersisted(true);
+    return 'denied';
   } catch {
     return 'denied';
   }

@@ -27,10 +27,62 @@ export type CallbackResult =
   | { ok: true; recovery: boolean; provider: 'email' | 'google'; closePopup?: boolean }
   | { ok: false; message: string };
 
+const SUPABASE_PENDING_KEY = 'hallyu.supabase.pending_oauth.v1';
+const SUPABASE_CALLBACK_CHANNEL = 'hallyu_supabase_auth_callback';
+const SUPABASE_CALLBACK_STORAGE = 'hallyu.supabase.auth_callback_url.v1';
+
+function detectSupabaseProvider(user: {
+  app_metadata?: Record<string, unknown>;
+  identities?: { provider?: string }[];
+} | null | undefined): 'email' | 'google' {
+  if (!user) return 'email';
+  if (user.app_metadata?.provider === 'google') return 'google';
+  if (Array.isArray(user.identities) && user.identities.some((i) => i?.provider === 'google')) return 'google';
+  return 'email';
+}
+
+function hasPendingSupabasePopupOAuth(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.opener || window.opener === window) return false;
+    const raw = window.localStorage?.getItem(SUPABASE_PENDING_KEY);
+    if (!raw) return false;
+    const at = Number(raw);
+    return Number.isFinite(at) && Date.now() - at < 10 * 60_000;
+  } catch {
+    return false;
+  }
+}
+
+function handoffSupabasePopupToOpener(url: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.opener?.postMessage({ type: 'supabase_auth_callback', url }, window.location?.origin || '*');
+  } catch {
+    // Ignore cross-origin opener restriction
+  }
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      const ch = new BroadcastChannel(SUPABASE_CALLBACK_CHANNEL);
+      ch.postMessage({ type: 'supabase_auth_callback', url });
+      ch.close();
+    }
+  } catch {
+    // Ignore
+  }
+  try {
+    window.localStorage?.setItem(SUPABASE_CALLBACK_STORAGE, JSON.stringify({ url, at: Date.now() }));
+  } catch {
+    // Ignore
+  }
+}
+
 /**
  * Consume the callback URL and establish the session (for either Google OAuth or Email sign-up/reset).
  */
-export async function consumeAuthCallback(url: string): Promise<CallbackResult> {
+export async function consumeAuthCallback(
+  url: string,
+  options: { allowPopupHandoff?: boolean } = {},
+): Promise<CallbackResult> {
   if (!supabaseAuth) return { ok: false, message: 'This build has no backend, so there is no session to restore.' };
   const parsed = parseAuthCallback(url);
   if (!parsed) return { ok: false, message: 'That link is not a Hallyu sign-in link.' };
@@ -65,7 +117,14 @@ export async function consumeAuthCallback(url: string): Promise<CallbackResult> 
     }
   }
 
-  // Handle Supabase GoTrue Email verification or Password recovery callback.
+  // If this callback landed inside a Supabase Google OAuth popup opened by our main tab,
+  // hand the raw PKCE callback URL back to the opener that owns the code verifier.
+  if (options.allowPopupHandoff !== false && !parsed.recovery && hasPendingSupabasePopupOAuth()) {
+    handoffSupabasePopupToOpener(url);
+    return { ok: true, recovery: false, provider: 'google', closePopup: true };
+  }
+
+  // Handle Supabase GoTrue OAuth, Email verification, or Password recovery callback.
   try {
     const { error } = parsed.code
       ? await supabaseAuth.auth.exchangeCodeForSession(parsed.code)
@@ -74,7 +133,8 @@ export async function consumeAuthCallback(url: string): Promise<CallbackResult> 
     const { data } = await supabaseAuth.auth.getSession();
     if (!data.session) return { ok: false, message: 'The link was accepted but no session was created. Sign in to continue or try Gmail login.' };
     setBackendAccessToken(data.session.access_token);
-    return { ok: true, recovery: Boolean(parsed.recovery), provider: 'email' };
+    const provider = detectSupabaseProvider(data.session.user as { app_metadata?: Record<string, unknown>; identities?: { provider?: string }[] });
+    return { ok: true, recovery: Boolean(parsed.recovery), provider };
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : 'The sign-in link could not be completed. Try Gmail login.' };
   }

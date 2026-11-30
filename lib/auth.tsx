@@ -1,21 +1,20 @@
 /**
- * Authentication — Google via Rork Auth, with an honest device-local fallback.
+ * Authentication — Dual real backend auth (Google OAuth + Email/Password), with an honest device-local fallback.
  *
- * When the build carries a backend connection (constants/keys.ts `backendConfigured`), sign-in is
- * Google-only through Rork Auth (lib/rorkAuth.ts): the Rork access token doubles as the Supabase
- * Bearer credential (lib/api/client.ts `accessToken` option) so Row Level Security resolves the
- * member on every query, and the idempotent `register_profile` RPC provisions the profile row on
- * first sign-in (migration 58) — the very first profile to register becomes the founder/CEO role.
- * Email-and-password simply does not exist here: those methods report it honestly instead of
- * pretending.
+ * When the build carries a backend connection (constants/keys.ts `backendConfigured`), Hallyu supports:
+ *   1. Google Sign-In through Rork Auth (lib/rorkAuth.ts) when configured, or Supabase GoTrue Google PKCE.
+ *   2. Email & Password sign-up / sign-in / password recovery through Supabase GoTrue (`supabaseAuth`).
+ * Both paths hand their Bearer token to PostgREST (`accessToken` in lib/api/client.ts) and call the
+ * idempotent `register_profile` RPC (migrations 58 & 61) keyed on `auth_sub` — the first registered
+ * profile receives the founder/CEO role.
  *
- * When the build has no backend, the provider falls back to the original device-local behaviour so
- * a local build still boots: an "account" is a profile in AsyncStorage, and the email-dependent
- * flows report the honest `NO_MAIL` error instead of pretending an email was sent.
+ * When the build has no backend (`!supabase`), the provider falls back to device-local storage in
+ * AsyncStorage and email flows report the honest `NO_MAIL` error instead of pretending an email was sent.
  *
- * Screens depend only on the AuthValue contract below, which both implementations keep intact.
+ * Screens depend only on the AuthValue contract below.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as WebBrowser from 'expo-web-browser';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { performVerifiedAccountDeletion } from './accountDeletion';
 import { reportError, track } from './analytics';
@@ -23,6 +22,7 @@ import { markBoot } from './boot';
 import { provisionWithRetry } from './provisioning';
 import { Platform } from 'react-native';
 import { getWebAppBaseUrl } from './links';
+import { consumeAuthCallback } from './api/authCallback';
 import { ensureBackendSessionToken, setBackendAccessToken, setBackendTokenRefresher, supabase, supabaseAuth } from './api/client';
 import * as RorkAuth from './rorkAuth';
 
@@ -96,6 +96,201 @@ function handleFrom(email?: string, name?: string): string {
       .replace(/[^a-z0-9_.]/g, '')
       .slice(0, 20) || 'member';
   return base;
+}
+
+const SUPABASE_PENDING_KEY = 'hallyu.supabase.pending_oauth.v1';
+const SUPABASE_CALLBACK_CHANNEL = 'hallyu_supabase_auth_callback';
+const SUPABASE_CALLBACK_STORAGE = 'hallyu.supabase.auth_callback_url.v1';
+
+function detectSupabaseProvider(user: {
+  app_metadata?: Record<string, unknown>;
+  identities?: { provider?: string }[];
+} | null | undefined): AuthProviderName {
+  if (!user) return 'email';
+  if (user.app_metadata?.provider === 'google') return 'google';
+  if (Array.isArray(user.identities) && user.identities.some((i) => i?.provider === 'google')) return 'google';
+  return 'email';
+}
+
+function supabaseIdentityFromUser(user: {
+  id: string;
+  email?: string;
+  user_metadata?: Record<string, unknown>;
+}): { identity: RorkAuth.RorkIdentity; preferredName?: string } {
+  const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const name =
+    (typeof meta.display_name === 'string' && meta.display_name) ||
+    (typeof meta.full_name === 'string' && meta.full_name) ||
+    (typeof meta.name === 'string' && meta.name) ||
+    undefined;
+  const picture =
+    (typeof meta.avatar_url === 'string' && meta.avatar_url) ||
+    (typeof meta.picture === 'string' && meta.picture) ||
+    undefined;
+  return {
+    identity: { sub: user.id, email: user.email ?? '', name, picture },
+    preferredName: name,
+  };
+}
+
+async function startSupabaseGoogleSignIn(): Promise<{ identity: RorkAuth.RorkIdentity; accessToken: string; preferredName?: string }> {
+  if (!supabaseAuth) {
+    throw new AuthError('unknown', 'Google sign-in is unavailable in this build. Try Gmail login.');
+  }
+  const redirectTo = authRedirectUrl();
+  const { data, error } = await supabaseAuth.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      skipBrowserRedirect: true,
+      queryParams: { prompt: 'select_account' },
+    },
+  });
+  if (error || !data?.url) {
+    throw new AuthError('unknown', `${error?.message ?? 'Could not start Google sign-in.'} Try Gmail login.`);
+  }
+
+  let callbackUrl: string | null = null;
+
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    try {
+      window.localStorage?.setItem(SUPABASE_PENDING_KEY, String(Date.now()));
+    } catch {
+      // Ignore storage failures
+    }
+    const popup = window.open(data.url, '_blank', 'width=500,height=650');
+    if (!popup) {
+      try {
+        window.localStorage?.removeItem(SUPABASE_PENDING_KEY);
+      } catch {
+        // Ignore
+      }
+      // Popup blocked (common on mobile browsers & strict iframes) — navigate in-tab cleanly.
+      window.location.assign(data.url);
+      return await new Promise<never>((_, reject) => {
+        setTimeout(() => {
+          reject(new AuthError('unknown', 'Google sign-in redirect did not leave this page. Allow popups or try Gmail login.'));
+        }, 8000);
+      });
+    }
+
+    try {
+      callbackUrl = await new Promise<string>((resolve, reject) => {
+        let settled = false;
+        let channel: BroadcastChannel | null = null;
+        const cleanup = () => {
+          window.removeEventListener('message', onMessage);
+          window.removeEventListener('storage', onStorage);
+          if (channel) {
+            try {
+              channel.close();
+            } catch {
+              // Ignore
+            }
+            channel = null;
+          }
+          clearInterval(poll);
+          clearTimeout(timeout);
+        };
+        const succeed = (url: string) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(url);
+        };
+        const fail = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        const onMessage = (event: MessageEvent) => {
+          if (window.location?.origin && event.origin !== window.location.origin) return;
+          if (event.data?.type === 'supabase_auth_callback' && typeof event.data.url === 'string') {
+            succeed(event.data.url);
+          }
+        };
+        const onStorage = (event: StorageEvent) => {
+          if (event.key !== SUPABASE_CALLBACK_STORAGE || !event.newValue) return;
+          try {
+            const parsed = JSON.parse(event.newValue) as { url?: unknown };
+            if (typeof parsed.url === 'string' && parsed.url) {
+              window.localStorage?.removeItem(SUPABASE_CALLBACK_STORAGE);
+              succeed(parsed.url);
+            }
+          } catch {
+            // Ignore
+          }
+        };
+        try {
+          if (typeof BroadcastChannel === 'function') {
+            channel = new BroadcastChannel(SUPABASE_CALLBACK_CHANNEL);
+            channel.onmessage = (event) => {
+              if (event.data?.type === 'supabase_auth_callback' && typeof event.data.url === 'string') {
+                succeed(event.data.url);
+              }
+            };
+          }
+        } catch {
+          // Ignore
+        }
+        const poll = setInterval(() => {
+          try {
+            const href = popup.location?.href;
+            if (href && window.location?.origin && href.startsWith(window.location.origin) && /\/auth\/callback/i.test(href)) {
+              try {
+                popup.close();
+              } catch {
+                // Ignore
+              }
+              succeed(href);
+              return;
+            }
+          } catch {
+            // Cross-origin while user is on accounts.google.com — expected.
+          }
+          if (popup.closed) {
+            fail(new Error('cancelled'));
+          }
+        }, 250);
+        const timeout = setTimeout(() => {
+          try {
+            popup.close();
+          } catch {
+            // Ignore
+          }
+          fail(new Error('Google sign-in timed out. Try Gmail login.'));
+        }, 120_000);
+        window.addEventListener('message', onMessage);
+        window.addEventListener('storage', onStorage);
+      });
+    } finally {
+      try {
+        window.localStorage?.removeItem(SUPABASE_PENDING_KEY);
+        window.localStorage?.removeItem(SUPABASE_CALLBACK_STORAGE);
+      } catch {
+        // Ignore
+      }
+    }
+  } else {
+    const res = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
+    if (res.type !== 'success' || !res.url) {
+      throw new AuthError('cancelled', 'cancelled');
+    }
+    callbackUrl = res.url;
+  }
+
+  const consumed = await consumeAuthCallback(callbackUrl, { allowPopupHandoff: false });
+  if (!consumed.ok) {
+    throw new AuthError('unknown', consumed.message);
+  }
+  const { data: sessionData } = await supabaseAuth.auth.getSession();
+  const session = sessionData.session;
+  if (!session?.access_token || !session.user?.id) {
+    throw new AuthError('unknown', 'Google sign-in did not establish an active session. Try Gmail login.');
+  }
+  const { identity, preferredName } = supabaseIdentityFromUser(session.user);
+  return { identity, accessToken: session.access_token, preferredName };
 }
 
 /** Deterministic id for the device-local account: the same email always maps to the same account. */
@@ -291,22 +486,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // 2. Check Supabase GoTrue session (Email/Password)
+      // 2. Check Supabase GoTrue session (Email/Password or Supabase Google OAuth)
       if (supabaseAuth) {
         const { data } = await supabaseAuth.auth.getSession();
         const session = data.session;
         if (session?.access_token && session.user?.id) {
           setBackendAccessToken(session.access_token);
-          const meta = (session.user.user_metadata ?? {}) as Record<string, unknown>;
-          const metaName =
-            (typeof meta.display_name === 'string' && meta.display_name) ||
-            (typeof meta.full_name === 'string' && meta.full_name) ||
-            undefined;
-          await completeBackendProvisioning(
-            { sub: session.user.id, email: session.user.email ?? '', name: metaName },
-            metaName,
-            'email',
-          );
+          const { identity, preferredName } = supabaseIdentityFromUser(session.user);
+          const provider = detectSupabaseProvider(session.user as { app_metadata?: Record<string, unknown>; identities?: { provider?: string }[] });
+          await completeBackendProvisioning(identity, preferredName, provider);
           return true;
         }
       }
@@ -326,13 +514,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const next = await RorkAuth.refreshAccessToken();
       if (next) return next.accessToken;
 
-      if (supabaseAuth) {
-        const { data } = await supabaseAuth.auth.refreshSession().catch(() => ({ data: { session: null } }));
+      const rorkStored = await RorkAuth.readStoredTokens();
+      if (supabaseAuth && !rorkStored) {
+        const { data, error } = await supabaseAuth.auth
+          .refreshSession()
+          .catch(() => ({ data: { session: null }, error: { message: 'network error' } }));
         if (data.session?.access_token) return data.session.access_token;
+
+        // Preserve signedIn state if a GoTrue session exists and failure was transient offline/network.
+        const current = await supabaseAuth.auth.getSession().catch(() => ({ data: { session: null } }));
+        const hasSupabaseSession = Boolean(current.data.session?.user?.id);
+        const transientOffline = Boolean(
+          error && /network|fetch|timeout|timed out|offline|failed to fetch/i.test(error.message ?? ''),
+        );
+        if (hasSupabaseSession && transientOffline) {
+          return null;
+        }
       }
 
-      const stored = await RorkAuth.readStoredTokens();
-      if (!stored) {
+      if (!rorkStored) {
         sessionGeneration.current += 1;
         setBackendAccessToken(null);
         setUser(null);
@@ -387,23 +587,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        // No Rork session — check Supabase GoTrue email session.
+        // No Rork session — check Supabase GoTrue session (Email/Password or Google OAuth).
         if (supabaseAuth) {
           const { data } = await supabaseAuth.auth.getSession();
           const session = data.session;
           if (session?.access_token && session.user?.id) {
             setBackendAccessToken(session.access_token);
-            const meta = (session.user.user_metadata ?? {}) as Record<string, unknown>;
-            const metaName =
-              (typeof meta.display_name === 'string' && meta.display_name) ||
-              (typeof meta.full_name === 'string' && meta.full_name) ||
-              undefined;
-            await completeBackendProvisioning(
-              { sub: session.user.id, email: session.user.email ?? '', name: metaName },
-              metaName,
-              'email',
-            );
-            markBoot('auth:email-session-restored');
+            const { identity, preferredName } = supabaseIdentityFromUser(session.user);
+            const provider = detectSupabaseProvider(session.user as { app_metadata?: Record<string, unknown>; identities?: { provider?: string }[] });
+            await completeBackendProvisioning(identity, preferredName, provider);
+            markBoot(provider === 'google' ? 'auth:google-session-restored' : 'auth:email-session-restored');
             return;
           }
         }
@@ -442,11 +635,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogle = useCallback(async (preferredName?: string) => {
     try {
-      const identity = await RorkAuth.startGoogleSignIn();
+      if (RorkAuth.rorkAuthConfigured()) {
+        const identity = await RorkAuth.startGoogleSignIn();
+        sessionGeneration.current += 1;
+        setBackendAccessToken((await RorkAuth.readStoredTokens())?.accessToken ?? null);
+        await AsyncStorage.removeItem(GUEST_KEY).catch(() => {});
+        await completeBackendProvisioning(identity, preferredName, 'google');
+        track('auth.signin', { provider: 'google' });
+        return;
+      }
+
+      const { identity, accessToken, preferredName: metaName } = await startSupabaseGoogleSignIn();
+      await RorkAuth.clearStoredTokens().catch(() => {});
       sessionGeneration.current += 1;
-      setBackendAccessToken((await RorkAuth.readStoredTokens())?.accessToken ?? null);
+      setBackendAccessToken(accessToken);
       await AsyncStorage.removeItem(GUEST_KEY).catch(() => {});
-      await completeBackendProvisioning(identity, preferredName, 'google');
+      await completeBackendProvisioning(identity, preferredName || metaName, 'google');
       track('auth.signin', { provider: 'google' });
     } catch (e) {
       throw authFailure(e, true);
@@ -479,11 +683,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const { data } = await supabaseAuth.auth.getSession();
         if (data.session?.access_token && data.session.user?.id) {
           setBackendAccessToken(data.session.access_token);
-          await completeBackendProvisioning(
-            { sub: data.session.user.id, email: data.session.user.email ?? '' },
-            undefined,
-            'email',
-          );
+          const { identity, preferredName } = supabaseIdentityFromUser(data.session.user);
+          const provider = detectSupabaseProvider(data.session.user as { app_metadata?: Record<string, unknown>; identities?: { provider?: string }[] });
+          await completeBackendProvisioning(identity, preferredName, provider);
           markBoot('auth:provision-retried');
           return;
         }

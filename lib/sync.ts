@@ -443,45 +443,57 @@ export interface AdoptionCallbacks {
   isStale?: () => boolean;
 }
 
+let publicAdoptInFlight: Promise<void> | null = null;
+let lastPublicAdoptAt = 0;
+
 /**
  * Hydrate public community content (latest feed, public collections, top voices, most discussed
  * dramas) for anonymous / guest sessions as well as signed-in sessions.
  */
 export async function adoptPublicState(cb: Pick<AdoptionCallbacks, 'getState' | 'apply' | 'addPosts'>): Promise<void> {
   if (!supabase) return;
-  adopting = true;
-  try {
-    const [feed, pulse, publicCols] = await Promise.all([
-      fetchFeed('latest', { limit: 25 }).catch(() => null),
-      fetchCommunityPulse(null, 16).catch(() => null),
-      fetchPublicCollections(24).catch(() => null),
-    ]);
+  if (publicAdoptInFlight) return publicAdoptInFlight;
+  if (Date.now() - lastPublicAdoptAt < 10_000) return;
 
-    if (feed?.items.length) cb.addPosts(feed.items);
+  let run: Promise<void> | null = null;
+  run = (async () => {
+    adopting = true;
+    try {
+      const feed = await fetchFeed('latest', { limit: 25 }).catch(() => null);
+      if (feed?.items.length) cb.addPosts(feed.items);
 
-    const current = cb.getState();
-    const authorIds = [...new Set(cb.getState().posts.slice(0, 80).map((p) => p.authorId))].filter((id) => id && !current.users[id]);
-    const postAuthors = authorIds.length ? await fetchProfiles(authorIds).catch(() => []) : [];
+      const publicCols = await fetchPublicCollections(24).catch(() => null);
+      const pulse = await fetchCommunityPulse(null, 8).catch(() => null);
 
-    const allUsers = [...postAuthors, ...(pulse?.topVoices ?? []), ...(publicCols?.owners ?? [])];
-    const allDramas = [...(pulse?.dramas ?? []), ...(publicCols?.dramas ?? [])];
-    const allCollections = publicCols?.collections ?? [];
-    const allCommunities = pulse?.communities ?? [];
+      const current = cb.getState();
+      const authorIds = [...new Set(cb.getState().posts.slice(0, 80).map((p) => p.authorId))].filter((id) => id && !current.users[id]);
+      const postAuthors = authorIds.length ? await fetchProfiles(authorIds).catch(() => []) : [];
 
-    if (allUsers.length || allDramas.length || allCollections.length || allCommunities.length) {
-      const latest = cb.getState();
-      cb.apply({
-        users: mergeUsers(latest.users, allUsers),
-        importedDramas: mergeDramas(latest.importedDramas, allDramas),
-        collections: mergeCollections(latest.collections, allCollections),
-        communities: mergeCommunities(latest.communities, allCommunities),
-      });
+      const allUsers = [...postAuthors, ...(pulse?.topVoices ?? []), ...(publicCols?.owners ?? [])];
+      const allDramas = [...(pulse?.dramas ?? []), ...(publicCols?.dramas ?? [])];
+      const allCollections = publicCols?.collections ?? [];
+      const allCommunities = pulse?.communities ?? [];
+
+      if (allUsers.length || allDramas.length || allCollections.length || allCommunities.length) {
+        const latest = cb.getState();
+        cb.apply({
+          users: mergeUsers(latest.users, allUsers),
+          importedDramas: mergeDramas(latest.importedDramas, allDramas),
+          collections: mergeCollections(latest.collections, allCollections),
+          communities: mergeCommunities(latest.communities, allCommunities),
+        });
+      }
+      lastPublicAdoptAt = Date.now();
+    } catch (e) {
+      reportError('sync.adoptPublic', e);
+    } finally {
+      adopting = false;
+      if (publicAdoptInFlight === run) publicAdoptInFlight = null;
     }
-  } catch (e) {
-    reportError('sync.adoptPublic', e);
-  } finally {
-    adopting = false;
-  }
+  })();
+
+  publicAdoptInFlight = run;
+  return run;
 }
 
 /**
@@ -836,25 +848,30 @@ export function subscribeBackendRealtime(
     .channel(channelName)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, (payload) => {
       const row = payload.new as { id?: string; state?: string } | undefined;
-      if (!row?.id) return;
-      if (payload.eventType === 'DELETE' || row.state === 'deleted') {
+      const oldRow = payload.old as { id?: string } | undefined;
+      const postId = row?.id ?? oldRow?.id;
+      if (!postId) return;
+      if (payload.eventType === 'DELETE' || row?.state === 'deleted') {
         const current = cb.getState();
-        if (current.posts.some((p) => p.id === row.id)) {
-          adoptLocal({ type: 'deletePost', id: row.id });
+        if (current.posts.some((p) => p.id === postId)) {
+          adoptLocal({ type: 'deletePost', id: postId });
         }
         return;
       }
-      void fetchPosts([row.id])
+      void fetchPosts([postId])
         .then(async (posts) => {
           if (!posts.length) return;
           cb.addPosts(posts);
           const authorId = posts[0]!.authorId;
           if (authorId && !cb.getState().users[authorId]) {
-            const profiles = await fetchProfiles([authorId]).catch(() => []);
+            const profiles = await fetchProfiles([authorId]).catch((e) => {
+              reportError('sync.realtime.profiles', e);
+              return [];
+            });
             if (profiles.length) cb.apply({ users: mergeUsers(cb.getState().users, profiles) });
           }
         })
-        .catch(() => {});
+        .catch((e) => reportError('sync.realtime.posts', e));
     })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'post_media' }, (payload) => {
       const row = payload.new as { post_id?: string } | undefined;
@@ -863,10 +880,20 @@ export function subscribeBackendRealtime(
         .then((posts) => {
           if (posts.length) cb.addPosts(posts);
         })
-        .catch(() => {});
+        .catch((e) => reportError('sync.realtime.postMedia', e));
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, (payload) => {
-      const row = payload.new as ServerComment | undefined;
+      const row = payload.new as (ServerComment & { state?: string }) | undefined;
+      const oldRow = payload.old as { id?: string } | undefined;
+      const commentId = row?.id ?? oldRow?.id;
+      if (!commentId) return;
+      if (payload.eventType === 'DELETE' || row?.state === 'deleted') {
+        const current = cb.getState();
+        if (current.comments.some((c) => c.id === commentId)) {
+          adoptLocal({ type: 'deleteComment', id: commentId });
+        }
+        return;
+      }
       if (!row?.id) return;
       const comment = toComment(row);
       const current = cb.getState();
@@ -878,7 +905,7 @@ export function subscribeBackendRealtime(
           .then((profiles) => {
             if (profiles.length) cb.apply({ users: mergeUsers(cb.getState().users, profiles) });
           })
-          .catch(() => {});
+          .catch((e) => reportError('sync.realtime.commentAuthor', e));
       }
     });
 
@@ -925,7 +952,7 @@ export function subscribeBackendRealtime(
                     users: mergeUsers(snap.users, [patched]),
                   });
                 })
-                .catch(() => {});
+                .catch((e) => reportError('sync.realtime.recognition', e));
             }
           }
         }

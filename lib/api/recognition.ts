@@ -16,6 +16,7 @@ import type {
   VerificationTier,
 } from '../model';
 import { ensureBackendSessionToken, supabase } from './client';
+import { BackendReadError, classifyReadError } from './errors';
 import { signedUrls } from './media';
 
 // ── Shared Normalizers ────────────────────────────────────────────────────────────────────────
@@ -151,11 +152,18 @@ function parseVerificationRequest(raw: Record<string, unknown>): VerificationReq
 // ── Member Recognition & Verification RPCs ────────────────────────────────────────────────────
 
 export async function fetchUserRecognition(userId?: string | null): Promise<UserRecognitionBundle | null> {
-  if (!supabase) return null;
+  if (!supabase) {
+    throw new BackendReadError('offline', 'Cannot reach server to load recognition.');
+  }
   const { data, error } = await supabase.rpc('get_user_recognition', {
     p_user_id: userId ?? undefined,
   });
-  if (error || !data || typeof data !== 'object') return null;
+  if (error) {
+    throw new BackendReadError(classifyReadError(error), error.message, error.code);
+  }
+  if (!data || typeof data !== 'object') {
+    throw new BackendReadError('malformed', 'Recognition response had an unexpected shape.');
+  }
   return parseRecognitionBundle(data as Record<string, unknown>);
 }
 

@@ -30,11 +30,13 @@ export default function AuthCallback() {
   const params = useLocalSearchParams<{ code?: string; access_token?: string; refresh_token?: string; error?: string; error_description?: string }>();
   const [phase, setPhase] = useState<Phase>('working');
   const [message, setMessage] = useState('Completing sign-in…');
-  const [url, setUrl] = useState<string | null>(null);
+  const [resolvedUrl, setResolvedUrl] = useState<{ ready: boolean; url: string | null }>({ ready: false, url: null });
   const ran = useRef(false);
 
   useEffect(() => {
+    let active = true;
     void linkingInitialUrl().then((initial) => {
+      if (!active) return;
       const webHref = typeof window !== 'undefined' && window.location?.href ? window.location.href : null;
       const fromParams = buildFromParams(params);
       const candidate =
@@ -43,8 +45,11 @@ export default function AuthCallback() {
           : initial && /^(hallyu|rork-[a-z0-9-]+|exp|https?):\/\//i.test(initial) && /[?#](code|access_token|error)=/i.test(initial)
             ? initial
             : fromParams;
-      setUrl(candidate);
+      setResolvedUrl({ ready: true, url: candidate });
     });
+    return () => {
+      active = false;
+    };
   }, [params]);
 
   const run = useCallback(
@@ -81,10 +86,10 @@ export default function AuthCallback() {
   );
 
   useEffect(() => {
-    if (ran.current || url === null) return;
+    if (ran.current || !resolvedUrl.ready) return;
     ran.current = true;
-    void run(url);
-  }, [run, url]);
+    void run(resolvedUrl.url);
+  }, [run, resolvedUrl]);
 
   if (phase === 'working') {
     return (
@@ -109,7 +114,7 @@ export default function AuthCallback() {
           {message}
         </Text>
         <View style={styles.actions}>
-          <Button label="Try again" onPress={() => void run(url)} accessibilityLabel="Retry completing sign-in" />
+          <Button label="Try again" onPress={() => void run(resolvedUrl.url)} accessibilityLabel="Retry completing sign-in" />
           <Button label="Sign in with email or Gmail" variant="secondary" onPress={() => router.replace('/(auth)/sign-in')} accessibilityLabel="Go to sign in" />
         </View>
       </View>

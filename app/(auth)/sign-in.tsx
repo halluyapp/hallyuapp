@@ -177,6 +177,7 @@ export default function SignIn() {
           <Button
             label="Continue as guest"
             variant="ghost"
+            block
             onPress={() => {
               auth.continueAsGuest();
               router.replace('/(tabs)');

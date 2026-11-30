@@ -6,12 +6,13 @@ import { Avatar } from '../../components/ui/Avatar';
 import { Button } from '../../components/ui/Button';
 import { Screen, useListPadding } from '../../components/ui/Screen';
 import { ListSkeleton } from '../../components/ui/Skeleton';
-import { EmptyState } from '../../components/ui/States';
+import { EmptyState, ErrorState } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { TextField } from '../../components/ui/TextField';
 import { TopBar } from '../../components/ui/TopBar';
 import { VerificationSeal } from '../../components/recognition/VerificationSeal';
 import { colors, fonts, radius, space } from '../../constants/theme';
+import { toUiErrorKind } from '../../lib/api/errors';
 import { fetchConversations, subscribeDirectMessages } from '../../lib/api/features';
 import { useAuth } from '../../lib/auth';
 import { timeAgo } from '../../lib/format';
@@ -25,6 +26,7 @@ export default function MessagesInboxScreen() {
   const padding = useListPadding(false);
   const [threads, setThreads] = useState<ConversationSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<{ kind: ReturnType<typeof toUiErrorKind>; message: string } | null>(null);
   const [query, setQuery] = useState('');
 
   // The executive's primary conversation with Hallyu AI lives here, in Direct Messages — not in
@@ -40,9 +42,15 @@ export default function MessagesInboxScreen() {
   );
 
   const reload = useCallback(async () => {
+    setError(null);
     try {
       const data = await fetchConversations();
       setThreads(data);
+    } catch (err) {
+      setError({
+        kind: toUiErrorKind(err),
+        message: err instanceof Error ? err.message : 'Unable to load your messages right now.',
+      });
     } finally {
       setLoading(false);
     }
@@ -218,6 +226,16 @@ export default function MessagesInboxScreen() {
         ListEmptyComponent={
           loading ? (
             <ListSkeleton rows={5} />
+          ) : error ? (
+            <ErrorState
+              kind={error.kind}
+              title="Could not load messages"
+              body={error.message}
+              onRetry={() => {
+                setLoading(true);
+                void reload();
+              }}
+            />
           ) : (
             <EmptyState
               icon="paper-plane-outline"

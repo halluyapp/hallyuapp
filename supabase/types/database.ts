@@ -1316,18 +1316,21 @@ export type Database = {
       mutes: {
         Row: {
           created_at: string;
+          id: string;
           muted_title_id: string | null;
           muted_user_id: string | null;
           user_id: string;
         };
         Insert: {
           created_at?: string;
+          id?: string;
           muted_title_id?: string | null;
           muted_user_id?: string | null;
           user_id: string;
         };
         Update: {
           created_at?: string;
+          id?: string;
           muted_title_id?: string | null;
           muted_user_id?: string | null;
           user_id?: string;
