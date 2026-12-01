@@ -4,6 +4,8 @@ import { AccessibilityInfo, Animated, Pressable, StyleProp, StyleSheet, View, Vi
 import { colors, motion, radius, space } from '../../constants/theme';
 import { compact } from '../../lib/format';
 import { haptic, useApp, useReduceMotion, useRequireMember } from '../../lib/hooks';
+import { useSeasonal } from '../../lib/seasonal';
+import { SnowBurst } from '../seasonal/SnowBurst';
 import { springs } from '../../lib/motion';
 import { ReactionCounts, ReactionKind, REACTIONS } from '../../lib/model';
 import { reactionTotal, topReactions } from '../../lib/selectors';
@@ -37,10 +39,13 @@ export function ReactionButton({ targetId, counts, isComment, compactMode, style
   const bloom = useRef(new Animated.Value(0)).current;
   const [bloomColor, setBloomColor] = useState<string>(colors.accent);
   const total = reactionTotal({ reactions: counts });
+  const { themeKey } = useSeasonal();
+  const [snowSeq, setSnowSeq] = useState(0);
 
   /** Scale pop + a soft colour bloom behind the glyph in the reaction's colour. Reduced motion → just the colour change. */
   const pop = (kind: ReactionKind | null) => {
     if (reduce || !kind) return;
+    if (themeKey === 'christmas') setSnowSeq((n) => n + 1);
     setBloomColor(REACTION_COLOR[kind]);
     scale.setValue(0.7);
     bloom.setValue(0);
@@ -86,6 +91,7 @@ export function ReactionButton({ targetId, counts, isComment, compactMode, style
           <Animated.View style={{ transform: [{ scale }] }}>
             <ReactionGlyph kind={mine ?? 'loved'} size={compactMode ? 16 : 20} active={!!mine} />
           </Animated.View>
+          {snowSeq > 0 ? <SnowBurst seq={snowSeq} radius={compactMode ? 20 : 26} /> : null}
         </View>
         {total > 0 ? (
           <Text variant={compactMode ? 'caption' : 'label'} style={{ color: mine ? REACTION_COLOR[mine] : colors.textSecondary }} numeric>

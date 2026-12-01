@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "ios": "expo run:ios",
-    "check": "npm run typecheck && npm run lint && npm run test:fandoms && npm run test:audit && npm run test:prerelease && npm run test:auth-repairs && npm run test:recognition && npm run test:upgrade && npm run test:sql && npm run test:db-types && npm run test:signatures && npm run test:apply && npm run test:backend-surface && npm run test:secrets && npm run test:tracker && npm run test:home-render && npm run test:engagement-feed && npm run test:book-diary && npm run test:timezone && npm run test:realtime && npm run test:vibe && npm run test:watch && npm run test:downloads && npm run test:release-retention && npm run test:storage-cleanup && npm run test:operator",
+    "check": "npm run typecheck && npm run lint && npm run test:fandoms && npm run test:audit && npm run test:prerelease && npm run test:auth-repairs && npm run test:stabilization && npm run test:recognition && npm run test:upgrade && npm run test:sql && npm run test:db-types && npm run test:signatures && npm run test:apply && npm run test:backend-surface && npm run test:secrets && npm run test:tracker && npm run test:home-render && npm run test:engagement-feed && npm run test:book-diary && npm run test:timezone && npm run test:realtime && npm run test:vibe && npm run test:watch && npm run test:downloads && npm run test:release-retention && npm run test:storage-cleanup && npm run test:operator",
     "test:recognition": "node --test scripts/test-recognition-and-admin.mjs",
     "test:prerelease": "node --test scripts/test-prerelease-regressions.mjs",
     "test:prerelease:live": "node scripts/verify-prerelease-live.mjs",
@@ -40,7 +40,8 @@
     "test:release-retention": "node --test scripts/test-release-retention.mjs",
     "test:storage-cleanup": "node --test scripts/test-storage-cleanup.mjs",
     "test:operator": "node scripts/verify-operator.mjs",
-    "test:auth-repairs": "node --test scripts/test-auth-repairs.mjs"
+    "test:auth-repairs": "node --test scripts/test-auth-repairs.mjs",
+    "test:stabilization": "node --test scripts/test-stabilization-repairs.mjs"
   },
   "dependencies": {
     "@expo/cli": "^0.18.31",
@@ -52,6 +53,7 @@
     "expo": "~51.0.28",
     "expo-application": "~5.9.1",
     "expo-av": "~14.0.7",
+    "expo-camera": "~15.0.16",
     "expo-clipboard": "~6.0.2",
     "expo-constants": "~16.0.2",
     "expo-crypto": "~13.0.2",

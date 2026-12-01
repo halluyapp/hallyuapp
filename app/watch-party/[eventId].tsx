@@ -19,7 +19,7 @@ import { Button } from '../../components/ui/Button';
 import { Chip } from '../../components/ui/Chip';
 import { Backdrop } from '../../components/ui/Poster';
 import { Screen } from '../../components/ui/Screen';
-import { ErrorState } from '../../components/ui/States';
+import { ErrorState, type ErrorKind } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { useToast } from '../../components/ui/Toast';
 import { TopBar } from '../../components/ui/TopBar';
@@ -34,6 +34,7 @@ import {
   type LiveRoomViewer,
   toggleEventRsvp,
 } from '../../lib/api/features';
+import { classifyReadError, toUiErrorKind } from '../../lib/api/errors';
 import { isUuid } from '../../lib/api/social';
 import { adoptDramas } from '../../lib/catalogSync';
 import { FANDOMS } from '../../lib/fandoms';
@@ -60,6 +61,7 @@ export default function WatchPartyRoomScreen() {
   const [event, setEvent] = useState<HallyuLiveEvent | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState<{ kind: ErrorKind; message: string } | null>(null);
   const [roomStatus, setRoomStatus] = useState<LiveRoomStatus>('connecting');
   const [viewers, setViewers] = useState<LiveRoomViewer[]>([]);
   const [messages, setMessages] = useState<LiveRoomChatMessage[]>([]);
@@ -76,10 +78,12 @@ export default function WatchPartyRoomScreen() {
   const loadEvent = useCallback(async () => {
     if (!eventId || !isUuid(eventId)) {
       setNotFound(true);
+      setLoadError(null);
       setLoading(false);
       return;
     }
     setLoading(true);
+    setLoadError(null);
     try {
       const all = await fetchHallyuEvents('all');
       const found = all.find((item) => item.id === eventId) ?? null;
@@ -90,8 +94,12 @@ export default function WatchPartyRoomScreen() {
         setEvent(found);
         setNotFound(false);
       }
-    } catch {
-      setNotFound(true);
+    } catch (err) {
+      setNotFound(false);
+      setLoadError({
+        kind: toUiErrorKind(classifyReadError(err)),
+        message: err instanceof Error ? err.message : 'Unable to connect right now.',
+      });
     } finally {
       setLoading(false);
     }
@@ -214,6 +222,19 @@ export default function WatchPartyRoomScreen() {
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
           <ActivityIndicator color={colors.accent} />
         </View>
+      </Screen>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <Screen header={<TopBar mode="stack" title="Watch Party" />}>
+        <ErrorState
+          kind={loadError.kind}
+          title="Could not load Watch Party"
+          body={loadError.message}
+          onRetry={() => void loadEvent()}
+        />
       </Screen>
     );
   }

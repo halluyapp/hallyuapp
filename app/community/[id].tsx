@@ -7,10 +7,12 @@ import { FeedAutoplay } from '../../components/media/FeedViewport';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { Segmented } from '../../components/ui/Segmented';
-import { EmptyState } from '../../components/ui/States';
+import { EmptyState, ErrorState } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { TopBar } from '../../components/ui/TopBar';
 import { colors, radius, space } from '../../constants/theme';
+import { reportError } from '../../lib/analytics';
+import { toUiErrorKind } from '../../lib/api/errors';
 import { fetchCommunityDetail, type LiveCommunityDetail } from '../../lib/api/features';
 import { fetchFeed, fetchProfiles } from '../../lib/api/feed';
 import { fandomById } from '../../lib/fandoms';
@@ -27,6 +29,7 @@ export default function CommunityRoomScreen() {
   const { state, dispatch } = useApp();
   const [detail, setDetail] = useState<LiveCommunityDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<{ kind: ReturnType<typeof toUiErrorKind>; message: string } | null>(null);
   const [tab, setTab] = useState<'latest' | 'media'>('latest');
 
   const localCommunity = useMemo(
@@ -37,21 +40,37 @@ export default function CommunityRoomScreen() {
   const load = useCallback(async () => {
     if (!id) return;
     setLoading(true);
+    setLoadError(null);
     try {
-      const [roomInfo, bundle] = await Promise.all([
+      const [roomRes, bundleRes] = await Promise.allSettled([
         fetchCommunityDetail(id),
-        fetchFeed('latest', { communityId: id, limit: 30 }).catch(() => null),
+        fetchFeed('latest', { communityId: id, limit: 30 }),
       ]);
+      const roomInfo = roomRes.status === 'fulfilled' ? roomRes.value : null;
+      const bundle = bundleRes.status === 'fulfilled' ? bundleRes.value : null;
+      if (roomRes.status === 'rejected') reportError('community.detail', roomRes.reason);
+      if (bundleRes.status === 'rejected') reportError('community.feed', bundleRes.reason);
+
       if (roomInfo) setDetail(roomInfo);
       if (bundle?.items.length) {
         for (const p of bundle.items) adoptLocal({ type: 'addPost', post: p });
         const authorIds = [...new Set(bundle.items.map((p) => p.authorId))];
-        const profiles = await fetchProfiles(authorIds).catch(() => []);
+        const profiles = await fetchProfiles(authorIds).catch((e) => {
+          reportError('community.profiles', e);
+          return [];
+        });
         if (profiles.length) {
           const users = { ...getState().users };
           for (const u of profiles) users[u.id] = { ...users[u.id], ...u };
           adoptLocal({ type: 'hydrate', state: { users } });
         }
+      }
+      if (bundleRes.status === 'rejected') {
+        const reason = bundleRes.reason;
+        setLoadError({
+          kind: toUiErrorKind(reason),
+          message: reason instanceof Error ? reason.message : 'Unable to load room posts.',
+        });
       }
     } finally {
       setLoading(false);
@@ -175,17 +194,26 @@ export default function CommunityRoomScreen() {
             }
             ListEmptyComponent={
               !loading ? (
-                <EmptyState
-                  icon="sparkles-outline"
-                  title="Kick off the conversation"
-                  body={`Be the first to share a scene reaction, theory, or recommendation in ${title}.`}
-                  actionLabel="Write first post"
-                  onAction={() =>
-                    requireMember('post in this room', () =>
-                      router.push({ pathname: '/create/[type]', params: { type: 'post', communityId: id } }),
-                    )
-                  }
-                />
+                loadError ? (
+                  <ErrorState
+                    kind={loadError.kind}
+                    title="Could not load room posts"
+                    body={loadError.message}
+                    onRetry={() => void load()}
+                  />
+                ) : (
+                  <EmptyState
+                    icon="sparkles-outline"
+                    title="Kick off the conversation"
+                    body={`Be the first to share a scene reaction, theory, or recommendation in ${title}.`}
+                    actionLabel="Write first post"
+                    onAction={() =>
+                      requireMember('post in this room', () =>
+                        router.push({ pathname: '/create/[type]', params: { type: 'post', communityId: id } }),
+                      )
+                    }
+                  />
+                )
               ) : null
             }
             renderItem={({ item }) => <PostCard post={item} />}

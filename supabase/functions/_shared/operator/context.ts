@@ -1,0 +1,131 @@
+// Scoped Context Assembly & 4-Class ACL-Enforced Memory Loader (Hallyu AI 2.0).
+import type { AdminClient } from '../supabase.ts';
+import type { Channel } from './contracts.ts';
+import { asArray, asRecord, restSelect } from './rest.ts';
+
+export interface ScopedMemoryItem {
+  id: string;
+  key: string;
+  value: string;
+  memoryClass: string;
+  provenanceKind: string;
+  aclRole: string;
+  visibility: string;
+  confirmed: boolean;
+}
+
+export interface AssembledContext {
+  member: Record<string, unknown> | null;
+  messages: Array<Record<string, unknown>>;
+  conversationMemory: Record<string, unknown>;
+  memories: ScopedMemoryItem[];
+  constitution: string | null;
+  knowledge: Array<{ title: string; body: string }>;
+  preferredProvider: string | null;
+  preferredModel: string | null;
+  allowFailover: boolean;
+}
+
+const MAX_MESSAGES = 16;
+const MAX_MEMORIES = 12;
+
+export async function loadScopedMemories(
+  channel: Channel,
+  callerIsAdmin: boolean,
+  world?: string | null,
+): Promise<ScopedMemoryItem[]> {
+  // Enforce ACL boundary at retrieval time: member_ai / public_thread never load admin-only operational memory
+  const allowedAcl = channel === 'admin_control' && callerIsAdmin
+    ? ['member', 'moderator', 'admin']
+    : ['member'];
+  const aclFilter = `acl_role=in.(${allowedAcl.join(',')})`;
+  const res = await restSelect(
+    'operator_memory',
+    `select=id,scope,scope_id,key,value,memory_class,provenance_kind,acl_role,visibility,confirmed_by_owner,updated_at&archived_at=is.null&${aclFilter}&order=updated_at.desc&limit=40`,
+  );
+  if (!res.ok || !Array.isArray(res.data)) return [];
+  return (res.data as Array<Record<string, unknown>>)
+    .filter((row) => {
+      if (channel !== 'admin_control' && String(row.visibility ?? 'admin_only') === 'admin_only') {
+        return false;
+      }
+      if (world && String(row.scope) === 'world' && row.scope_id && String(row.scope_id) !== world) {
+        return false;
+      }
+      return true;
+    })
+    .slice(0, MAX_MEMORIES)
+    .map((row) => ({
+      id: String(row.id),
+      key: String(row.key ?? ''),
+      value: String(row.value ?? '').slice(0, 500),
+      memoryClass: String(row.memory_class ?? 'operational'),
+      provenanceKind: String(row.provenance_kind ?? 'system_fact'),
+      aclRole: String(row.acl_role ?? 'admin'),
+      visibility: String(row.visibility ?? 'admin_only'),
+      confirmed: Boolean(row.confirmed_by_owner),
+    }));
+}
+
+export async function assembleTaskContext(params: {
+  admin: AdminClient;
+  conversationId: string | null;
+  input: Record<string, unknown>;
+  channel: Channel;
+  query: string;
+}): Promise<AssembledContext> {
+  const { admin, conversationId, input, channel, query } = params;
+
+  const [constitutionRes, knowledgeRes, convContextRes, memories, convMetaRes] = await Promise.all([
+    admin.rpc('operator_active_constitution', {}),
+    admin.rpc('operator_knowledge_search', { p_query: query.slice(0, 400), p_limit: 5 }),
+    conversationId
+      ? admin.rpc<Record<string, unknown>>('operator_conversation_context', { p_conversation: conversationId, p_limit: 24 })
+      : Promise.resolve({ data: null, error: null }),
+    loadScopedMemories(channel, channel === 'admin_control', typeof input.world === 'string' ? input.world : null),
+    conversationId
+      ? restSelect(
+          'operator_conversation',
+          `select=preferred_provider,preferred_model,allow_failover,member_profile_id&id=eq.${conversationId}&limit=1`,
+        )
+      : Promise.resolve({ ok: false, status: 200, data: [] }),
+  ]);
+
+  const contextObj = asRecord(convContextRes.data);
+  const convRow = asArray<Record<string, unknown>>(convMetaRes.data)[0] ?? {};
+
+  const memberId =
+    (typeof contextObj.member_profile_id === 'string' && contextObj.member_profile_id) ||
+    (typeof convRow.member_profile_id === 'string' && convRow.member_profile_id) ||
+    (typeof input.member_profile_id === 'string' && input.member_profile_id) ||
+    null;
+
+  let member: Record<string, unknown> | null = null;
+  if (memberId) {
+    const memberResult = await admin
+      .from<Record<string, unknown>>('profiles')
+      .select('id,handle,display_name,account_status,worlds,verified,role')
+      .eq('id', memberId)
+      .limit(1);
+    member = asArray<Record<string, unknown>>(memberResult.data)[0] ?? null;
+  }
+
+  const messages = asArray<Record<string, unknown>>(contextObj.messages).slice(-MAX_MESSAGES);
+  const conversationMemory = asRecord(contextObj.memory);
+  const constitution = typeof constitutionRes.data === 'string' ? constitutionRes.data : null;
+  const knowledge = asArray<{ title?: string; body?: string }>(knowledgeRes.data)
+    .filter((k) => typeof k.title === 'string' && typeof k.body === 'string')
+    .map((k) => ({ title: k.title as string, body: k.body as string }));
+
+  return {
+    member,
+    messages,
+    conversationMemory,
+    memories,
+    constitution,
+    knowledge,
+    preferredProvider: typeof convRow.preferred_provider === 'string' ? convRow.preferred_provider : null,
+    preferredModel: typeof convRow.preferred_model === 'string' ? convRow.preferred_model : null,
+    allowFailover: convRow.allow_failover === true,
+  };
+}

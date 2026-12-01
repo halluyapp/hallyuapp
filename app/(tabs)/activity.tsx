@@ -10,11 +10,12 @@ import { Poster } from '../../components/ui/Poster';
 import { useRefresh } from '../../components/ui/Refresh';
 import { Screen, useListPadding } from '../../components/ui/Screen';
 import { Segmented } from '../../components/ui/Segmented';
-import { EmptyState } from '../../components/ui/States';
+import { EmptyState, InlineNotice } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { TopBar } from '../../components/ui/TopBar';
 import { useToast } from '../../components/ui/Toast';
 import { colors, radius, space } from '../../constants/theme';
+import { reportError } from '../../lib/analytics';
 import { fetchFollowRequests, respondFollowRequest, type IncomingFollowRequest } from '../../lib/api/features';
 import { useAuth } from '../../lib/auth';
 import { dayLabel, timeAgo } from '../../lib/format';
@@ -37,14 +38,21 @@ export default function Activity() {
   const { state, dispatch, getUser, getDrama, getPost, getCollection } = useApp();
   const [tab, setTab] = useState<Tab>('all');
   const [followReqs, setFollowReqs] = useState<IncomingFollowRequest[]>([]);
+  const [followReqError, setFollowReqError] = useState<string | null>(null);
   const [busyReqId, setBusyReqId] = useState<string | null>(null);
   const padding = useListPadding();
   const guest = auth.status !== 'signedIn';
 
   const loadFollowReqs = useCallback(async () => {
     if (guest) return;
-    const res = await fetchFollowRequests().catch(() => null);
-    if (res) setFollowReqs(res.incoming);
+    setFollowReqError(null);
+    try {
+      const res = await fetchFollowRequests();
+      setFollowReqs(res.incoming);
+    } catch (err) {
+      reportError('activity.followRequests', err);
+      setFollowReqError(err instanceof Error ? err.message : 'Could not load follow requests.');
+    }
   }, [guest]);
 
   useFocusEffect(
@@ -180,7 +188,15 @@ export default function Activity() {
         contentContainerStyle={[padding, sections.length || followReqs.length ? null : { flex: 1 }]}
         stickySectionHeadersEnabled={false}
         ListHeaderComponent={
-          followReqs.length > 0 ? (
+          followReqError ? (
+            <View style={{ paddingHorizontal: space.margin, paddingTop: space.x3 }}>
+              <InlineNotice
+                tone="warning"
+                icon="warning-outline"
+                text={`Could not check pending follow requests: ${followReqError}`}
+              />
+            </View>
+          ) : followReqs.length > 0 ? (
             <View style={{ paddingHorizontal: space.margin, paddingTop: space.x3, gap: space.x2 }}>
               <Text variant="overline" tone="accent">
                 FOLLOW REQUESTS · {followReqs.length}

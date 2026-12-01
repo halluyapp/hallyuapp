@@ -44,6 +44,7 @@ import {
   type AdminVerificationQueueItem,
   type RecognitionAuditEntry,
 } from '../../lib/api/recognition';
+import { reportError } from '../../lib/analytics';
 import { compact, timeAgo } from '../../lib/format';
 import { haptic, useApp, useLayout } from '../../lib/hooks';
 import type { BadgeCategory, BadgeDefinition, BadgeRarity } from '../../lib/model';
@@ -55,13 +56,14 @@ import { Chip, ChipRow } from '../ui/Chip';
 import { Screen } from '../ui/Screen';
 import { Segmented } from '../ui/Segmented';
 import { Sheet } from '../ui/Sheet';
-import { EmptyState, ErrorState } from '../ui/States';
+import { EmptyState, ErrorState, InlineNotice } from '../ui/States';
 import { Text } from '../ui/Text';
 import { TextField } from '../ui/TextField';
 import { useToast } from '../ui/Toast';
 import { TopBar } from '../ui/TopBar';
 import { TrackerOverviewPanel } from './TrackerOverviewPanel';
 import { OperatorControlCentre } from './OperatorControlCentre';
+import { SeasonalSection } from './SeasonalSection';
 
 export type AdminSection =
   | 'overview'
@@ -76,7 +78,8 @@ export type AdminSection =
   | 'communities'
   | 'tracker'
   | 'audit'
-  | 'operator';
+  | 'operator'
+  | 'seasonal';
 
 export function resolveAdminSection(raw?: string, fallback: AdminSection = 'overview'): AdminSection {
   if (!raw) return fallback;
@@ -93,6 +96,8 @@ export function resolveAdminSection(raw?: string, fallback: AdminSection = 'over
   if (clean === 'communities' || clean === 'rooms') return 'communities';
   if (clean === 'tracker' || clean === 'diary') return 'tracker';
   if (clean === 'audit' || clean === 'logs') return 'audit';
+  if (clean === 'operator' || clean === 'ai') return 'operator';
+  if (clean === 'seasonal' || clean === 'festive' || clean === 'themes') return 'seasonal';
   return fallback;
 }
 
@@ -184,6 +189,7 @@ export function AdminDashboard({
   const [auditEntries, setAuditEntries] = useState<RecognitionAuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [partialWarnings, setPartialWarnings] = useState<string[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [, setClockTick] = useState(0);
 
@@ -240,32 +246,74 @@ export function AdminDashboard({
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setPartialWarnings([]);
     try {
       const [staffRes, ticketRes, metricsRes, usersRes, recogRes, verifRes, auditRes] =
-        await Promise.all([
+        await Promise.allSettled([
           fetchStaffOverview(),
-          fetchSupportTickets('all').catch(() => []),
-          fetchAdminDashboardMetrics().catch(() => null),
-          adminSearchUsers(userQuery, userFilter, 60, 0).catch(() => []),
-          fetchUserRecognition(me.id).catch(() => null),
-          adminListVerificationRequests(verifFilter, 50).catch(() => []),
-          adminListAuditLog(auditDomain, 80).catch(() => []),
+          fetchSupportTickets('all'),
+          fetchAdminDashboardMetrics(),
+          adminSearchUsers(userQuery, userFilter, 60, 0),
+          fetchUserRecognition(me.id),
+          adminListVerificationRequests(verifFilter, 50),
+          adminListAuditLog(auditDomain, 80),
         ]);
 
-      setStaffData(staffRes);
-      setTickets(ticketRes);
-      if (metricsRes) {
-        setMetrics(metricsRes);
-        setCfgLaunchIso(metricsRes.config.launchStartsAt);
-        setCfgDayOneHours(String(metricsRes.config.dayOneWindowHours));
-        setCfgFoundingDays(String(metricsRes.config.foundingMemberWindowDays));
-        setCfgFoundingCap(String(metricsRes.config.foundingMemberCap));
-        setCfgEnabled(metricsRes.config.awardsEnabled);
+      if (staffRes.status === 'rejected') {
+        throw staffRes.reason;
       }
-      setUsers(usersRes);
-      if (recogRes?.catalog) setCatalog(recogRes.catalog);
-      setVerifQueue(verifRes);
-      setAuditEntries(auditRes);
+      setStaffData(staffRes.value);
+
+      const failedSections: string[] = [];
+      if (ticketRes.status === 'fulfilled') {
+        setTickets(ticketRes.value);
+      } else {
+        failedSections.push('support tickets');
+        reportError('admin.loadTickets', ticketRes.reason);
+      }
+
+      if (metricsRes.status === 'fulfilled' && metricsRes.value) {
+        const nextMetrics = metricsRes.value;
+        setMetrics(nextMetrics);
+        setCfgLaunchIso(nextMetrics.config.launchStartsAt);
+        setCfgDayOneHours(String(nextMetrics.config.dayOneWindowHours));
+        setCfgFoundingDays(String(nextMetrics.config.foundingMemberWindowDays));
+        setCfgFoundingCap(String(nextMetrics.config.foundingMemberCap));
+        setCfgEnabled(nextMetrics.config.awardsEnabled);
+      } else if (metricsRes.status === 'rejected') {
+        failedSections.push('metrics');
+        reportError('admin.loadMetrics', metricsRes.reason);
+      }
+
+      if (usersRes.status === 'fulfilled') {
+        setUsers(usersRes.value);
+      } else {
+        failedSections.push('member directory');
+        reportError('admin.loadUsers', usersRes.reason);
+      }
+
+      if (recogRes.status === 'fulfilled' && recogRes.value?.catalog) {
+        setCatalog(recogRes.value.catalog);
+      } else if (recogRes.status === 'rejected') {
+        failedSections.push('badge catalog');
+        reportError('admin.loadBadges', recogRes.reason);
+      }
+
+      if (verifRes.status === 'fulfilled') {
+        setVerifQueue(verifRes.value);
+      } else {
+        failedSections.push('verification queue');
+        reportError('admin.loadVerification', verifRes.reason);
+      }
+
+      if (auditRes.status === 'fulfilled') {
+        setAuditEntries(auditRes.value);
+      } else {
+        failedSections.push('audit log');
+        reportError('admin.loadAudit', auditRes.reason);
+      }
+
+      setPartialWarnings(failedSections);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Staff privileges required to open Admin Console');
     } finally {
@@ -359,6 +407,17 @@ export function AdminDashboard({
             label: 'Hallyu AI Operator',
             short: 'AI Operator',
             icon: 'sparkles-outline' as const,
+          },
+        ],
+      },
+      {
+        heading: 'PLATFORM',
+        items: [
+          {
+            key: 'seasonal' as AdminSection,
+            label: 'Seasonal Themes',
+            short: 'Seasonal',
+            icon: 'snow-outline' as const,
           },
         ],
       },
@@ -785,6 +844,7 @@ export function AdminDashboard({
           { key: 'tracker' as AdminSection, label: 'Tracker' },
           { key: 'audit' as AdminSection, label: 'Audit' },
           { key: 'operator' as AdminSection, label: 'AI Operator' },
+          { key: 'seasonal' as AdminSection, label: 'Seasonal' },
         ];
 
   return (
@@ -908,6 +968,12 @@ export function AdminDashboard({
               }
               contentContainerStyle={styles.canvasContent}
             >
+              {partialWarnings.length > 0 ? (
+                <InlineNotice
+                  tone="warning"
+                  text={`Some admin feeds could not load (${partialWarnings.join(', ')}). Tap Refresh to retry.`}
+                />
+              ) : null}
               {/* Live Launch Clock Status Banner across Overview & Launch */}
               {clockStatus && (section === 'overview' || section === 'launch') ? (
                 <Pressable
@@ -1875,6 +1941,7 @@ export function AdminDashboard({
 
               {/* ── HALLYU AI OPERATOR CONTROL CENTRE ─────────────────────────────── */}
               {section === 'operator' ? <OperatorControlCentre /> : null}
+              {section === 'seasonal' ? <SeasonalSection /> : null}
 
               {/* ── 11. UNIFIED IMMUTABLE AUDIT LEDGER ────────────────────────────────── */}
               {section === 'audit' ? (

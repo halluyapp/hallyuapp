@@ -4,13 +4,14 @@ The Hallyu backend is defined, end to end, by the source in `supabase/`. There i
 anywhere: every table, index, constraint, trigger, function, RLS policy, the storage bucket and the
 scheduled jobs are created by an ordered migration that replays on a fresh Supabase project.
 
-The app has a Supabase-backed path (`lib/api/`, `lib/auth.tsx`, and the ordered migrations) when
-its build is configured with the public Supabase URL and anon key. Device-local behavior remains as
-a deliberate fallback for builds without those values. **Production status is not guaranteed by this
-repository alone:** the latest connected GitHub backend verification failed on 2026-10-27, and the
-production Supabase project is not visible in the Supabase account currently connected to this audit.
-See [the production audit](PRODUCTION-AUDIT-2026-10-27.md) for verified scope, failures, and safe
-next steps. See [docs/BACKEND-CREDENTIALS.md](BACKEND-CREDENTIALS.md) for the credential map and
+The app has a live Supabase-backed path (`lib/api/`, `lib/auth.tsx`, and the ordered migrations) when
+configured with the public Supabase URL and anon key (`ltyymanoidagwsapgiql.supabase.co` in `.env.local`).
+Device-local behavior remains as a deliberate fallback for builds without those values. See
+[HALLYU_STABILIZATION_AUDIT_2026-11-28.md](HALLYU_STABILIZATION_AUDIT_2026-11-28.md) and
+[HALLYU_STABILIZATION_EXECUTION_REPORT.md](HALLYU_STABILIZATION_EXECUTION_REPORT.md) for the live
+deployment drift audit (110 live migrations vs 87 tracked `.sql` files; 16 active Edge Functions vs 11
+tracked directories), client stabilization fixes, and verification evidence. See
+[docs/BACKEND-CREDENTIALS.md](BACKEND-CREDENTIALS.md) for the credential map and
 [docs/BACKEND-CONNECTION-CONTRACT.md](BACKEND-CONNECTION-CONTRACT.md) for the client contract.
 
 ## The catalog path
@@ -31,20 +32,29 @@ playback are deliberately out of scope: `titles.trailer_url` still exists, and n
 ```
 supabase/
 ├── config.toml                     project configuration for `supabase start` / `db reset`
-├── migrations/                     57 ordered migrations — the schema, applied in filename order
+├── migrations/                     87 tracked SQL migrations (`00`..`94`; live DB records 110 — see drift note)
 ├── seed.sql                        reference rows only (4 worlds, 1 provider, 4 official rooms)
 ├── env.example                     every credential name, placeholder values only
 ├── functions/
+│   ├── _bundles/                   pre-built deployable Edge Function zip/bundle artifacts
 │   ├── _shared/                    CORS, service-role client + guard, TMDB client and normalisers
+│   ├── auth-broker/                PKCE/brokered OAuth exchange helper
 │   ├── catalog-sync/               TMDB ingest: trending, refresh, detail, seasons
 │   ├── catalog-jobs/               the scheduler's entry point → run_scheduled_jobs()
 │   ├── push-dispatch/              claims deliveries, sends them, records per-delivery outcomes
 │   ├── media-cleanup/              reconciles media rows against storage objects
 │   ├── purge-deleted-accounts/     retention: hard-deletes tombstoned accounts and their objects
 │   ├── moderation-digest/          groups open reports into one decision per target
-│   └── moviebox/                   playback/search integration (review its external-provider and rights controls)
+│   ├── moviebox/                   playback/search integration
+│   ├── operator-admin/             staff Operator admin gateway
+│   ├── operator-worker/            AI Operator task execution worker
+│   └── release-maintenance/        Universal APK / release pruning & retention
 └── types/database.ts               the typed contract (tables, rows, inserts, updates, RPCs, enums)
 ```
+
+> **Deployment Drift Note (28 Nov 2026):** Live Supabase reports **110** applied migration records and **16** active Edge Functions (`auth-broker`, `catalog-jobs`, `catalog-sync`, `media-cleanup`, `moderation-digest`, `moviebox`, `operator-admin`, `operator-worker`, `purge-deleted-accounts`, `push-dispatch`, `release-maintenance`, plus 5 live-only slugs: `hallyu-operator`, `hallyu-operator-worker`, `operator-ui-fixture`, `operator-voice`, `ci-gateway`). Do **not** run `supabase db reset` or `supabase db push` until live history and deployed function sources are reconciled.
+>
+> **Storage Buckets:** Live storage exposes two buckets: private `media` (owner/moderator uploads + signed reads) and public `app-releases` (public Universal APK reads, service-role writes).
 
 ## Migrations, in order (core set 00–39; extended by 40–56)
 
@@ -91,11 +101,12 @@ supabase/
 | 38 | `20260101123800_38_browse_ranking.sql` | `browse_titles` — the ranked browse surface behind Explore, with the sort degrading to the app-wide ordering rather than failing |
 | 39 | `20260101123900_39_video_publishing.sql` | `video_creators` (the allowlist), `video_access_requests` (the queue), the grant/revoke/review RPCs, and the video gates on `begin_media_upload` + `post_media` |
 
-Migrations **40–56** extend the original backend with client sync/realtime, catalog reconciliation
-and ranking, polls/DMs/ratings, follow requests and staff queues, launch and audit fixes, stricter
-pre-release privacy/integrity rules, recognition/admin features, watch and reading trackers, diary
-fixes, timezone-aware reminder dedupe, and privileged-function grants. The 57 SQL files themselves
-are authoritative; this summary table predates those follow-on migrations.
+Migrations **40–94** extend the original backend with client sync/realtime, catalog reconciliation
+and ranking, polls/DMs/ratings, follow requests and staff queues, launch/recognition/admin features,
+watch and reading tracker diaries, timezone-aware reminder dedupe, CEO/registration authority guards,
+universal APK releases (`app-releases`), and the current `operator_*` AI Operator subsystem (`78`..`94`).
+Note there are gaps in numbered prefixes between `66`, `69`, and `77`, plus legacy `hallyu_operator_*`
+tables present in live production alongside the 87 tracked `.sql` files in `supabase/migrations/`.
 
 ## Freshness, ranking and discovery
 

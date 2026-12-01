@@ -16,6 +16,7 @@ import { hasModeratorAccess } from '../../lib/roles';
 import { getInstalledVersionLabel } from '../../lib/appUpdater';
 import { useAuth } from '../../lib/auth';
 import { useApp } from '../../lib/hooks';
+import { useSeasonal } from '../../lib/seasonal';
 import { APP_LANGUAGES, useI18n } from '../../lib/i18n';
 
 const PROTECTION_LABEL = { strict: 'Strict', balanced: 'Balanced', off: 'Off' } as const;
@@ -27,6 +28,7 @@ export default function Settings() {
   const toast = useToast();
   const { t } = useI18n();
   const { state, dispatch, me } = useApp();
+  const seasonal = useSeasonal();
   const [confirmOut, setConfirmOut] = useState(false);
   const [creatorSheet, setCreatorSheet] = useState(false);
   const [verifSheet, setVerifSheet] = useState(false);
@@ -175,6 +177,15 @@ export default function Settings() {
         </SettingsGroup>
 
         <SettingsGroup title={t('settings.app')}>
+          {seasonal.themeKey === 'christmas' ? (
+            <SettingsToggle
+              icon="snow-outline"
+              label="Snow"
+              detail={seasonal.snowEnabled ? 'Gentle snowfall is on for the holidays' : 'Snowfall is off'}
+              value={seasonal.snowEnabled}
+              onChange={seasonal.setSnowEnabled}
+            />
+          ) : null}
           <SettingsToggle
             icon="contrast-outline"
             label="True Black OLED Canvas"

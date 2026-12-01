@@ -5,6 +5,7 @@ import { Linking, Platform, StyleSheet, View } from 'react-native';
 import { Button } from '../../components/ui/Button';
 import { Chip, ChipRow } from '../../components/ui/Chip';
 import { Screen, ScrollScreen } from '../../components/ui/Screen';
+import { InlineNotice } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { TextField } from '../../components/ui/TextField';
 import { useToast } from '../../components/ui/Toast';
@@ -72,6 +73,7 @@ export default function BugReportScreen() {
   const [contactEmail, setContactEmail] = useState(auth.user?.email ?? '');
   const [submitting, setSubmitting] = useState(false);
   const [myTickets, setMyTickets] = useState<SupportTicketRecord[]>([]);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
 
   const activeMeta = CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[0]!;
   const version = getInstalledVersionLabel();
@@ -80,12 +82,18 @@ export default function BugReportScreen() {
 
   const loadMyTickets = useCallback(async () => {
     if (auth.status !== 'signedIn') return;
-    const rows = await fetchSupportTickets('all').catch(() => []);
-    setMyTickets(
-      hasModeratorAccess(me.role)
-        ? rows.filter((r) => r.reporter?.handle === me.handle || r.reporterEmail === auth.user?.email)
-        : rows,
-    );
+    setTicketsError(null);
+    try {
+      const rows = await fetchSupportTickets('all');
+      setMyTickets(
+        hasModeratorAccess(me.role)
+          ? rows.filter((r) => r.reporter?.handle === me.handle || r.reporterEmail === auth.user?.email)
+          : rows,
+      );
+    } catch (err) {
+      reportError('support.loadTickets', err);
+      setTicketsError(err instanceof Error ? err.message : 'Could not load your submitted reports.');
+    }
   }, [auth.status, auth.user?.email, me.handle, me.role]);
 
   useEffect(() => {
@@ -211,6 +219,13 @@ export default function BugReportScreen() {
             onPress={() => void handleSubmit()}
           />
         </View>
+
+        {ticketsError ? (
+          <View style={{ gap: space.x2, marginTop: space.x6 }}>
+            <InlineNotice tone="warning" text={`Could not load submitted reports: ${ticketsError}`} />
+            <Button label="Retry loading reports" size="sm" variant="secondary" onPress={() => void loadMyTickets()} />
+          </View>
+        ) : null}
 
         {myTickets.length > 0 ? (
           <View style={{ gap: space.x2, marginTop: space.x6 }}>

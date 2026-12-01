@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useSeasonal } from '../../lib/seasonal';
 import { LinearGradient } from 'expo-linear-gradient';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { useRouter } from 'expo-router';
@@ -157,6 +158,8 @@ function TabItem({
     }
   }, [focused, flashed, reduce, pop, glow, flashA]);
   const tint = focused || flashed ? colors.accent : colors.textSecondary;
+  const { themeKey } = useSeasonal();
+  const snowCap = themeKey === 'christmas' && focused && !avatar;
   return (
     <Pressable
       onPress={onPress}
@@ -178,6 +181,12 @@ function TabItem({
         ) : (
           <Ionicons name={icon} size={24} color={tint} />
         )}
+        {snowCap ? (
+          <View pointerEvents="none" style={styles.snowCap}>
+            <View style={styles.snowCapMain} />
+            <View style={styles.snowCapDrip} />
+          </View>
+        ) : null}
         {unread > 0 ? (
           <View style={styles.unreadBadge}>
             <Text style={styles.unreadText}>{unread > 99 ? '99+' : String(unread)}</Text>
@@ -207,7 +216,7 @@ function CreateTab({ rail, onPress, onLongPress }: { rail: boolean; onPress: () 
       accessibilityRole="button"
       accessibilityLabel="Create"
       accessibilityHint="Tap to choose what to post. Hold for a quick post."
-      style={[styles.item, rail ? styles.railItem : null]}
+      style={[styles.item, rail ? styles.railCreateItem : null]}
     >
       <Animated.View style={[styles.createLift, rail ? null : { transform: [{ translateY: -12 }, { scale: press }] }]}>
         <LinearGradient colors={[colors.accentGlow, colors.accent]} start={{ x: 0.3, y: 0 }} end={{ x: 0.7, y: 1 }} style={styles.create}>
@@ -224,6 +233,9 @@ function CreateTab({ rail, onPress, onLongPress }: { rail: boolean; onPress: () 
 }
 
 const styles = StyleSheet.create({
+  snowCap: { position: 'absolute', top: -3, left: 3, right: 3, alignItems: 'center' },
+  snowCapMain: { width: 18, height: 6, borderTopLeftRadius: 6, borderTopRightRadius: 6, borderBottomLeftRadius: 3, borderBottomRightRadius: 3, backgroundColor: '#F8FAFC' },
+  snowCapDrip: { position: 'absolute', top: 4, left: 5, width: 4, height: 5, borderRadius: 2, backgroundColor: '#F8FAFC' },
   bar: {
     position: 'absolute',
     left: space.x4,
@@ -244,7 +256,8 @@ const styles = StyleSheet.create({
   railItems: { alignItems: 'center', gap: space.x3 },
   railIndicator: { position: 'absolute', top: 2, width: 56, height: 32, borderRadius: radius.full, backgroundColor: colors.surface2 },
   item: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  railItem: { flex: 0, width: 64, height: 60, borderRadius: radius.md, justifyContent: 'flex-start', paddingVertical: 6 },
+  railItem: { flex: 0, width: 64, height: 52, borderRadius: radius.md, justifyContent: 'center', paddingVertical: 6 },
+  railCreateItem: { flex: 0, width: 64, minHeight: 78, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingVertical: 4 },
   flashPill: { ...StyleSheet.absoluteFillObject, borderRadius: radius.full, backgroundColor: colors.accent },
   avatarRing: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
   avatarRingOn: { borderColor: colors.accent },

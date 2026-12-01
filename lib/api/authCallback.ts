@@ -17,99 +17,125 @@
  * Both cold start (the route mounts with the URL already in it) and warm start (expo-router pushes
  * the route when the link arrives) go through this same path.
  */
-import { supabase } from './client';
+import { setBackendAccessToken, supabaseAuth } from './client';
+import { completePendingRorkRedirect, hasPendingRorkRedirect, readStoredTokens } from '../rorkAuth';
+import { parseAuthCallback, type CallbackKind, type ParsedCallback } from '../authCallbackParse';
 
-/** Decode an `a=1&b=2` string into a map. Later keys win, matching normal query semantics. */
-function parseQueryString(input: string, into: Map<string, string> = new Map()): Map<string, string> {
-  for (const pair of input.split('&')) {
-    if (!pair) continue;
-    const eq = pair.indexOf('=');
-    const key = eq === -1 ? pair : pair.slice(0, eq);
-    const value = eq === -1 ? '' : pair.slice(eq + 1);
-    try {
-      into.set(decodeURIComponent(key.replace(/\+/g, ' ')), decodeURIComponent(value.replace(/\+/g, ' ')));
-    } catch {
-      into.set(key, value);
-    }
+export { parseAuthCallback, type CallbackKind, type ParsedCallback };
+
+export type CallbackResult =
+  | { ok: true; recovery: boolean; provider: 'email' | 'google'; closePopup?: boolean }
+  | { ok: false; message: string };
+
+const SUPABASE_PENDING_KEY = 'hallyu.supabase.pending_oauth.v1';
+const SUPABASE_CALLBACK_CHANNEL = 'hallyu_supabase_auth_callback';
+const SUPABASE_CALLBACK_STORAGE = 'hallyu.supabase.auth_callback_url.v1';
+
+function detectSupabaseProvider(user: {
+  app_metadata?: Record<string, unknown>;
+  identities?: { provider?: string }[];
+} | null | undefined): 'email' | 'google' {
+  if (!user) return 'email';
+  if (user.app_metadata?.provider === 'google') return 'google';
+  if (Array.isArray(user.identities) && user.identities.some((i) => i?.provider === 'google')) return 'google';
+  return 'email';
+}
+
+function hasPendingSupabasePopupOAuth(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.opener || window.opener === window) return false;
+    const raw = window.localStorage?.getItem(SUPABASE_PENDING_KEY);
+    if (!raw) return false;
+    const at = Number(raw);
+    return Number.isFinite(at) && Date.now() - at < 10 * 60_000;
+  } catch {
+    return false;
   }
-  return into;
 }
 
-export type CallbackKind = 'session' | 'recovery' | 'unsupported';
-
-export interface ParsedCallback {
-  kind: CallbackKind;
-  /** PKCE authorisation code, when the link carries one. */
-  code?: string;
-  accessToken?: string;
-  refreshToken?: string;
-  /** Present on a password-recovery link; tells the app to show "choose a new password". */
-  recovery?: boolean;
-  error?: string;
-  errorDescription?: string;
+function handoffSupabasePopupToOpener(url: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.opener?.postMessage({ type: 'supabase_auth_callback', url }, window.location?.origin || '*');
+  } catch {
+    // Ignore cross-origin opener restriction
+  }
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      const ch = new BroadcastChannel(SUPABASE_CALLBACK_CHANNEL);
+      ch.postMessage({ type: 'supabase_auth_callback', url });
+      ch.close();
+    }
+  } catch {
+    // Ignore
+  }
+  try {
+    window.localStorage?.setItem(SUPABASE_CALLBACK_STORAGE, JSON.stringify({ url, at: Date.now() }));
+  } catch {
+    // Ignore
+  }
 }
-
-/** Parse a callback URL without touching the network — used to classify before acting. */
-export function parseAuthCallback(url: string): ParsedCallback | null {
-  if (!url || !/^(hallyu|exp|https?):\/\//i.test(url.trim())) return null;
-
-  const raw = url.trim();
-  // The implicit flow puts the tokens in the fragment; the PKCE flow uses the query. Parsed by
-  // hand rather than with URLSearchParams: Hermes ships an incomplete one, and this runs on the
-  // cold-start path where a surprise exception means the member is stranded on a blank screen.
-  const [beforeHash, fragment] = raw.split('#', 2);
-  const qIndex = beforeHash.indexOf('?');
-  const query = qIndex === -1 ? '' : beforeHash.slice(qIndex + 1);
-  const params = parseQueryString(query);
-  parseQueryString(fragment ?? '', params);
-
-  const error = params.get('error') ?? undefined;
-  const errorDescription = params.get('error_description') ?? undefined;
-  // Recovery links carry type=recovery; signup verification does not.
-  const recovery = params.get('type') === 'recovery' || error === 'recovery_link_expired';
-
-  const code = params.get('code') ?? undefined;
-  const accessToken = params.get('access_token') ?? undefined;
-  const refreshToken = params.get('refresh_token') ?? undefined;
-
-  if (error) return { kind: 'unsupported', error, errorDescription, recovery };
-  if (code) return { kind: 'session', code, recovery };
-  if (accessToken && refreshToken) return { kind: 'session', accessToken, refreshToken, recovery };
-  // A link that carries nothing usable is not a session link; treating it as one would send the
-  // member to a "you're signed in" screen with no account behind it.
-  return { kind: 'unsupported', error: 'no_tokens', errorDescription: 'The link carried no session information.' };
-}
-
-export type CallbackResult = { ok: true; recovery: boolean } | { ok: false; message: string };
 
 /**
- * Consume the callback URL and establish the session.
- *
- * Returns the outcome rather than throwing, so the route can show the actual reason a link failed
- * instead of bouncing to a home screen that looks like nothing happened.
+ * Consume the callback URL and establish the session (for either Google OAuth or Email sign-up/reset).
  */
-export async function consumeAuthCallback(url: string): Promise<CallbackResult> {
-  if (!supabase) return { ok: false, message: 'This build has no backend, so there is no session to restore.' };
+export async function consumeAuthCallback(
+  url: string,
+  options: { allowPopupHandoff?: boolean } = {},
+): Promise<CallbackResult> {
+  if (!supabaseAuth) return { ok: false, message: 'This build has no backend, so there is no session to restore.' };
   const parsed = parseAuthCallback(url);
   if (!parsed) return { ok: false, message: 'That link is not a Hallyu sign-in link.' };
   if (parsed.kind === 'unsupported') {
-    if (parsed.error === 'no_tokens') return { ok: false, message: parsed.errorDescription ?? 'That link is missing its session information.' };
+    if (parsed.error === 'no_tokens') {
+      return { ok: false, message: `${parsed.errorDescription ?? 'That link is missing its session information.'} Try Gmail login.` };
+    }
     if (parsed.recovery && parsed.error === 'recovery_link_expired') {
       return { ok: false, message: 'That password-reset link has expired. Ask for a new one.' };
     }
-    return { ok: false, message: parsed.errorDescription ?? `The link could not be used (${parsed.error}).` };
+    return {
+      ok: false,
+      message: `${parsed.errorDescription ?? `The link could not be used (${parsed.error}).`} Try Gmail login.`,
+    };
   }
 
+  // Handle Google OAuth redirect (custom rork- scheme OR pending Rork PKCE code on web).
+  if (parsed.code && !parsed.recovery && (parsed.isRorkScheme || hasPendingRorkRedirect())) {
+    try {
+      await completePendingRorkRedirect(parsed.code);
+      const tokens = await readStoredTokens();
+      if (tokens?.accessToken) {
+        setBackendAccessToken(tokens.accessToken);
+      }
+      const isPopup = typeof window !== 'undefined' && Boolean(window.opener && window.opener !== window);
+      return { ok: true, recovery: false, provider: 'google', closePopup: isPopup };
+    } catch (e) {
+      return {
+        ok: false,
+        message: e instanceof Error ? e.message : 'Google sign-in redirect failed. Try Gmail login.',
+      };
+    }
+  }
+
+  // If this callback landed inside a Supabase Google OAuth popup opened by our main tab,
+  // hand the raw PKCE callback URL back to the opener that owns the code verifier.
+  if (options.allowPopupHandoff !== false && !parsed.recovery && hasPendingSupabasePopupOAuth()) {
+    handoffSupabasePopupToOpener(url);
+    return { ok: true, recovery: false, provider: 'google', closePopup: true };
+  }
+
+  // Handle Supabase GoTrue OAuth, Email verification, or Password recovery callback.
   try {
     const { error } = parsed.code
-      ? await supabase.auth.exchangeCodeForSession(parsed.code)
-      : await supabase.auth.setSession({ access_token: parsed.accessToken!, refresh_token: parsed.refreshToken! });
-    if (error) return { ok: false, message: error.message };
-    // A verified-email link that did not actually sign anyone in must not look like success.
-    const { data } = await supabase.auth.getSession();
-    if (!data.session) return { ok: false, message: 'The link was accepted but no session was created. Sign in to continue.' };
-    return { ok: true, recovery: Boolean(parsed.recovery) };
+      ? await supabaseAuth.auth.exchangeCodeForSession(parsed.code)
+      : await supabaseAuth.auth.setSession({ access_token: parsed.accessToken!, refresh_token: parsed.refreshToken! });
+    if (error) return { ok: false, message: `${error.message}. Try Gmail login.` };
+    const { data } = await supabaseAuth.auth.getSession();
+    if (!data.session) return { ok: false, message: 'The link was accepted but no session was created. Sign in to continue or try Gmail login.' };
+    setBackendAccessToken(data.session.access_token);
+    const provider = detectSupabaseProvider(data.session.user as { app_metadata?: Record<string, unknown>; identities?: { provider?: string }[] });
+    return { ok: true, recovery: Boolean(parsed.recovery), provider };
   } catch (e) {
-    return { ok: false, message: e instanceof Error ? e.message : 'The sign-in link could not be completed.' };
+    return { ok: false, message: e instanceof Error ? e.message : 'The sign-in link could not be completed. Try Gmail login.' };
   }
 }

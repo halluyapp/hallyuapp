@@ -40,6 +40,10 @@ export default function Tracker() {
         setBadges(b ?? []);
         setFailed(!s);
       })
+      .catch(() => {
+        setSummary(null);
+        setFailed(true);
+      })
       .finally(() => setLoading(false));
   };
 

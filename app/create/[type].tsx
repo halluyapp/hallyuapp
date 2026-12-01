@@ -41,7 +41,7 @@ import { DiscussionKind, Draft, LIMITS, Post, PostType, REACTIONS, ReactionKind,
 import { allActors, newPost } from '../../lib/store';
 import { videoUploadsAvailable } from '../../lib/video';
 import { SPOILER_LABEL, suggestSpoilerLevel } from '../../lib/spoiler';
-import { track } from '../../lib/analytics';
+import { reportError, track } from '../../lib/analytics';
 
 const KINDS: DiscussionKind[] = ['general', 'theory', 'ending', 'character', 'scene', 'question'];
 
@@ -179,7 +179,10 @@ export default function Composer() {
           setVideoAccessOpen(true);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!alive) return;
+        reportError('composer.videoAccess', err);
+      });
     return () => {
       alive = false;
     };
@@ -314,9 +317,20 @@ export default function Composer() {
       return router.push({ pathname: '/(auth)/gate', params: { reason: 'publish videos & Shorts' } });
     }
     if (!isStaff) {
-      const access = videoAccess ?? (await fetchVideoAccessStatus().catch(() => null));
-      if (access) setVideoAccess(access);
-      if (!access?.allowed) {
+      let access = videoAccess;
+      if (!access) {
+        try {
+          access = await fetchVideoAccessStatus();
+          setVideoAccess(access);
+        } catch (err) {
+          reportError('composer.pickVideoAccess', err);
+          return toast.show({
+            message: 'Could not verify creator video access — check your connection and try again.',
+            tone: 'danger',
+          });
+        }
+      }
+      if (!access.allowed) {
         setVideoAccessOpen(true);
         return;
       }

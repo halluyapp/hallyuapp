@@ -183,15 +183,55 @@ export function serverTitleToDrama(row: ServerTitleRow): Drama {
   };
 }
 
+let guestCatalogAt = 0;
+let guestCatalogRows: ServerTitleRow[] = [];
+let guestCatalogInFlight: Promise<ServerTitleRow[]> | null = null;
+
+async function guestCatalogSnapshot(): Promise<ServerTitleRow[]> {
+  if (!supabase) return [];
+  if (Date.now() - guestCatalogAt < 60_000 && guestCatalogRows.length) return guestCatalogRows;
+  if (guestCatalogInFlight) return guestCatalogInFlight;
+  const run = (async () => {
+    const { data, error } = await supabase!.rpc('browse_titles', {
+      p_genre: null,
+      p_provider: null,
+      p_world: null,
+      p_sort: 'popular',
+      p_limit: 60,
+      p_offset: 0,
+    });
+    if (!error && Array.isArray(data)) {
+      guestCatalogRows = data as ServerTitleRow[];
+      guestCatalogAt = Date.now();
+    }
+    return guestCatalogRows;
+  })().finally(() => {
+    if (guestCatalogInFlight === run) guestCatalogInFlight = null;
+  });
+  guestCatalogInFlight = run;
+  return run;
+}
+
 /** `titles.id` uuid → the client catalog id the app navigates with. */
 export async function resolveDramaClientIds(ids: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const uuids = [...new Set(ids.filter(Boolean))];
   if (!uuids.length || !supabase) return out;
-  const { data, error } = await supabase.from('titles').select('id, external_id, media_type').in('id', uuids);
-  if (error || !data) return out;
-  for (const row of data as { id: string; external_id: string; media_type: 'tv' | 'movie' }[]) {
-    out.set(row.id, row.media_type === 'movie' ? `tmdb-movie-${row.external_id}` : `tmdb-${row.external_id}`);
+  if (getBackendAccessToken()) {
+    const { data, error } = await supabase.from('titles').select('id, external_id, media_type').in('id', uuids);
+    if (!error && data) {
+      for (const row of data as { id: string; external_id: string; media_type: 'tv' | 'movie' }[]) {
+        out.set(row.id, row.media_type === 'movie' ? `tmdb-movie-${row.external_id}` : `tmdb-${row.external_id}`);
+      }
+      return out;
+    }
+  }
+  const rpcRows = await guestCatalogSnapshot();
+  const wanted = new Set(uuids);
+  for (const row of rpcRows) {
+    if (wanted.has(row.id) && row.external_id) {
+      out.set(row.id, row.media_type === 'movie' ? `tmdb-movie-${row.external_id}` : `tmdb-${row.external_id}`);
+    }
   }
   return out;
 }
@@ -201,10 +241,23 @@ export async function fetchDramasByUuids(ids: string[]): Promise<{ dramas: Drama
   const uuids = [...new Set(ids.filter(Boolean))];
   const idMap = new Map<string, string>();
   if (!uuids.length || !supabase) return { dramas: [], idMap };
-  const { data, error } = await supabase.from('titles').select('*').in('id', uuids);
-  if (error || !data) return { dramas: [], idMap };
+  if (getBackendAccessToken()) {
+    const { data, error } = await supabase.from('titles').select('*').in('id', uuids);
+    if (!error && data) {
+      const dramas: Drama[] = [];
+      for (const row of data as ServerTitleRow[]) {
+        const drama = serverTitleToDrama(row);
+        idMap.set(row.id, drama.id);
+        dramas.push(drama);
+      }
+      return { dramas, idMap };
+    }
+  }
+  const rpcRows = await guestCatalogSnapshot();
+  const wanted = new Set(uuids);
   const dramas: Drama[] = [];
-  for (const row of data as ServerTitleRow[]) {
+  for (const row of rpcRows) {
+    if (!wanted.has(row.id) || !row.external_id) continue;
     const drama = serverTitleToDrama(row);
     idMap.set(row.id, drama.id);
     dramas.push(drama);
@@ -216,7 +269,7 @@ export async function fetchDramasByUuids(ids: string[]): Promise<{ dramas: Drama
 export async function resolveActorClientIds(ids: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const uuids = [...new Set(ids.filter(Boolean))];
-  if (!uuids.length || !supabase) return out;
+  if (!uuids.length || !supabase || !getBackendAccessToken()) return out;
   const { data, error } = await supabase.from('people').select('id, external_id').in('id', uuids);
   if (error || !data) return out;
   for (const row of data as { id: string; external_id: string }[]) out.set(row.id, `tmdb-${row.external_id}`);
@@ -386,7 +439,7 @@ export function toComment(row: ServerComment): Comment {
 async function fetchActiveAwardsForUsers(userIds: string[]): Promise<Map<string, UserAward[]>> {
   const out = new Map<string, UserAward[]>();
   const uuids = [...new Set(userIds.filter(Boolean))];
-  if (!uuids.length || !supabase) return out;
+  if (!uuids.length || !supabase || !getBackendAccessToken()) return out;
   try {
     const { data, error } = await supabase
       .from('user_awards')
@@ -676,14 +729,17 @@ export async function hydrateServerPosts(rows: ServerPost[]): Promise<Post[]> {
 /** Public profile rows for the users a page references (RLS: visible profiles only). */
 export async function fetchProfiles(ids: string[]): Promise<User[]> {
   const uuids = [...new Set(ids.filter(Boolean))];
-  if (!uuids.length) return [];
+  if (!uuids.length || !supabase || !getBackendAccessToken()) return [];
   const { data, error } = await db()
     .from('profiles')
     .select(
       'id, handle, display_name, avatar_path, banner_url, bio, worlds, favorite_genres, favorite_title_ids, follower_count, following_count, verified, verification_tier, verification_note, verified_at, is_founder, exclude_from_competitions, featured_badge_ids, is_private, role, created_at',
     )
     .in('id', uuids);
-  if (error) throw new Error(`profile lookup failed: ${error.message}`);
+  if (error) {
+    if (/permission denied|42501/i.test(error.message)) return [];
+    throw new Error(`profile lookup failed: ${error.message}`);
+  }
   const { users } = await hydrateServerProfiles((data ?? []) as ServerProfileRow[]);
   return users;
 }
@@ -781,7 +837,13 @@ export async function fetchCommunityPulse(
   topVoices: User[];
   dramas: Drama[];
 }> {
-  const { data, error } = await db().rpc('get_community_pulse', { p_world: world ?? null, p_limit: limit });
+  let { data, error } = await db().rpc('get_community_pulse', { p_world: world ?? null, p_limit: limit });
+  if (error && (error.code === '57014' || /statement timeout|canceling statement/i.test(error.message))) {
+    await new Promise((r) => setTimeout(r, 350));
+    const retry = await db().rpc('get_community_pulse', { p_world: world ?? null, p_limit: limit });
+    data = retry.data;
+    error = retry.error;
+  }
   if (error || !data) return { communities: [], joinedCommunityIds: [], topVoices: [], dramas: [] };
   const raw = data as {
     communities?: {

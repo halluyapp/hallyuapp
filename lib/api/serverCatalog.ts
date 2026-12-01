@@ -17,7 +17,7 @@
  * builds never fall back to TMDB, and failures here surface as catalog errors, not empty success.
  */
 import { CatalogError, setHealth, type CatalogProvider } from '../catalog';
-import { supabase, isBackendConfigured } from './client';
+import { getBackendAccessToken, supabase, isBackendConfigured } from './client';
 import { FANDOMS, fandomById, isValidWorldDrama } from '../fandoms';
 import type { Actor, Drama, Episode, FandomId, MediaType } from '../model';
 
@@ -148,6 +148,7 @@ const statusOf = (
 };
 
 function toDrama(row: TitleRow): Drama {
+  seedTitleMeta([row]);
   const mediaType = row.media_type ?? 'tv';
   const nextOrPremiere =
     row.next_episode_at ??
@@ -237,27 +238,225 @@ function slimToDrama(
   };
 }
 
-/** UUID-keyed slim rows → Dramas, resolving provider ids + authoritative world/status metadata in one batched read. */
+const resolvedMetaCache = new Map<string, HydratedTitleMeta>();
+let catalogWarmAt = 0;
+let catalogWarmPromise: Promise<void> | null = null;
+const inflightRowSearch = new Map<string, Promise<void>>();
+
+const MAX_RPC_CONCURRENT = 2;
+let activeRpcCount = 0;
+const rpcWaiters: { priority: number; seq: number; run: () => void }[] = [];
+let rpcSeq = 0;
+
+function acquireRpcSlot(priority: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    const err = new Error('Aborted');
+    err.name = 'AbortError';
+    return Promise.reject(err);
+  }
+  if (activeRpcCount < MAX_RPC_CONCURRENT) {
+    activeRpcCount += 1;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    const entry = {
+      priority,
+      seq: ++rpcSeq,
+      run: () => {
+        signal?.removeEventListener('abort', onAbort);
+        activeRpcCount += 1;
+        resolve();
+      },
+    };
+    const onAbort = () => {
+      const idx = rpcWaiters.indexOf(entry);
+      if (idx >= 0) rpcWaiters.splice(idx, 1);
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    rpcWaiters.push(entry);
+    rpcWaiters.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
+  });
+}
+
+function releaseRpcSlot(): void {
+  activeRpcCount = Math.max(0, activeRpcCount - 1);
+  if (activeRpcCount < MAX_RPC_CONCURRENT && rpcWaiters.length > 0) {
+    const next = rpcWaiters.shift()!;
+    next.run();
+  }
+}
+
+const isStatementTimeout = (msg?: string | null, code?: string | null): boolean =>
+  code === '57014' || /statement timeout|57014|canceling statement/i.test(msg ?? '');
+
+async function runRpc<T>(
+  priority: number,
+  signal: AbortSignal | undefined,
+  exec: () => PromiseLike<{ data: T | null; error: { message?: string; code?: string } | null }>,
+): Promise<{ data: T | null; error: { message?: string; code?: string } | null }> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await acquireRpcSlot(priority, signal);
+    let res: { data: T | null; error: { message?: string; code?: string } | null };
+    try {
+      res = await exec();
+    } finally {
+      releaseRpcSlot();
+    }
+    if (!res.error || !isStatementTimeout(res.error.message, res.error.code) || attempt === 1 || signal?.aborted) {
+      return res;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, 280);
+      const onAbort = () => {
+        clearTimeout(timer);
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+  return { data: null, error: { message: 'timeout' } };
+}
+
+function seedTitleMeta(rows: TitleRow[]): void {
+  for (const row of rows) {
+    if (!row?.id || !row?.external_id) continue;
+    resolvedMetaCache.set(row.id, {
+      id: row.id,
+      external_id: row.external_id,
+      media_type: row.media_type ?? 'tv',
+      original_language: row.original_language ?? null,
+      origin_country: row.origin_country ?? null,
+      status: row.status ?? null,
+      first_air_date: row.first_air_date ?? null,
+      vote_average: row.vote_average ?? null,
+    });
+  }
+}
+
+async function warmMetaFromCatalogRpcs(signal?: AbortSignal, priority = 2): Promise<void> {
+  if (!supabase) return;
+  if (catalogWarmPromise) return catalogWarmPromise;
+  if (Date.now() - catalogWarmAt < 2 * 60_000) return;
+
+  const run = (async () => {
+    const popRes = await runRpc(priority, signal, () => {
+      const q = supabase!.rpc('browse_titles', {
+        p_genre: null,
+        p_provider: null,
+        p_world: null,
+        p_sort: 'popular',
+        p_limit: 60,
+        p_offset: 0,
+      });
+      return signal ? q.abortSignal(signal) : q;
+    });
+    if (Array.isArray(popRes.data)) seedTitleMeta(popRes.data as TitleRow[]);
+
+    const topRes = await runRpc(priority, signal, () => {
+      const q = supabase!.rpc('top_rated_titles', {
+        p_world: null,
+        p_limit: 60,
+      });
+      return signal ? q.abortSignal(signal) : q;
+    });
+    if (Array.isArray(topRes.data)) seedTitleMeta(topRes.data as TitleRow[]);
+    catalogWarmAt = Date.now();
+  })().finally(() => {
+    if (catalogWarmPromise === run) catalogWarmPromise = null;
+  });
+
+  catalogWarmPromise = run;
+  return run;
+}
+
+async function resolveMissingRowViaSearch(row: SlimTitleRow, signal?: AbortSignal, priority = 2): Promise<void> {
+  if (!supabase || resolvedMetaCache.has(row.id)) return;
+  const existing = inflightRowSearch.get(row.id);
+  if (existing) return existing;
+
+  const run = (async () => {
+    const queries = [row.title, row.original_title].filter((q): q is string => Boolean(q?.trim()));
+    for (const q of queries) {
+      const { data, error } = await runRpc(priority, signal, () => {
+        const req = supabase!.rpc('search_titles', { p_query: q, p_limit: 10 });
+        return signal ? req.abortSignal(signal) : req;
+      });
+      if (error) continue;
+      const candidates = (data ?? []) as TitleRow[];
+      seedTitleMeta(candidates);
+      if (resolvedMetaCache.has(row.id)) return;
+      const targetNorm = norm(row.title);
+      const fallback = candidates.find((c) => norm(c.title) === targetNorm && c.year === row.year);
+      if (fallback?.external_id) {
+        resolvedMetaCache.set(row.id, {
+          id: row.id,
+          external_id: fallback.external_id,
+          media_type: fallback.media_type ?? row.media_type ?? 'tv',
+          original_language: fallback.original_language ?? null,
+          origin_country: fallback.origin_country ?? null,
+          status: fallback.status ?? row.status ?? null,
+          first_air_date: fallback.first_air_date ?? row.first_air_date ?? null,
+          vote_average: fallback.vote_average ?? row.vote_average ?? null,
+        });
+        return;
+      }
+    }
+  })().finally(() => {
+    if (inflightRowSearch.get(row.id) === run) inflightRowSearch.delete(row.id);
+  });
+
+  inflightRowSearch.set(row.id, run);
+  return run;
+}
+
+/** UUID-keyed slim rows → Dramas, resolving provider ids + authoritative world/status metadata via table read (authenticated) or RPC lookup (anon/guest). */
 export async function hydrateSlim(
   rows: SlimTitleRow[],
   signal?: AbortSignal,
   statusHint?: Drama['status'],
+  priority = 1,
 ): Promise<Drama[]> {
   if (!rows.length) return [];
-  const uuids = rows.map((r) => r.id);
-  const { data, error } = await supabase!
-    .from('titles')
-    .select('id, external_id, media_type, original_language, origin_country, status, first_air_date, vote_average')
-    .in('id', uuids)
-    .abortSignal(signal!);
-  if (error) throw new CatalogError(`title lookup failed: ${error.message}`, 500);
-  const byUuid = new Map<string, HydratedTitleMeta>();
-  for (const row of (data ?? []) as HydratedTitleMeta[]) {
-    byUuid.set(row.id, row);
+  const missing = rows.filter((r) => !resolvedMetaCache.has(r.id));
+
+  if (missing.length && getBackendAccessToken()) {
+    const { data, error } = await runRpc(priority, signal, () => {
+      const q = supabase!
+        .from('titles')
+        .select('id, external_id, media_type, original_language, origin_country, status, first_air_date, vote_average')
+        .in('id', missing.map((r) => r.id));
+      return signal ? q.abortSignal(signal) : q;
+    });
+    if (!error && Array.isArray(data)) {
+      for (const row of data as HydratedTitleMeta[]) {
+        resolvedMetaCache.set(row.id, row);
+      }
+    } else if (error && !/permission denied|42501/i.test(error.message ?? '')) {
+      throw new CatalogError(`title lookup failed: ${error.message}`, 500);
+    }
   }
+
+  let stillMissing = missing.filter((r) => !resolvedMetaCache.has(r.id));
+  if (stillMissing.length) {
+    await warmMetaFromCatalogRpcs(signal, Math.min(2, priority));
+    stillMissing = stillMissing.filter((r) => !resolvedMetaCache.has(r.id));
+  }
+
+  if (stillMissing.length) {
+    await Promise.all(stillMissing.map((r) => resolveMissingRowViaSearch(r, signal, Math.min(2, priority + 1))));
+  }
+
   return rows
     .map((row) => {
-      const resolved = byUuid.get(row.id);
+      const resolved = resolvedMetaCache.get(row.id);
       return resolved ? slimToDrama(row, resolved, statusHint) : null;
     })
     .filter((d): d is Drama => d !== null && isValidWorldDrama(d));
@@ -282,7 +481,7 @@ function toActor(row: PersonRow, externalId: string): Actor {
 const norm = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 const memoStore = new Map<string, { at: number; value: Promise<unknown> }>();
-const TEN_MIN = 10 * 60_000;
+const TEN_MIN = 2 * 60_000;
 /** Drop the memoised server lists (pull-to-refresh). */
 export function clearServerCatalogLists(): void {
   memoStore.clear();
@@ -323,6 +522,7 @@ const PROVIDER_NAMES: Record<number, string> = {
 
 /** Find the title UUID behind a TMDB provider id (the direct table read the hub screens use). */
 async function titleRowByProviderId(providerId: number, media: MediaType, signal?: AbortSignal): Promise<TitleRow | null> {
+  if (!getBackendAccessToken()) return null;
   const { data, error } = await supabase!
     .from('titles')
     .select('*')
@@ -331,18 +531,25 @@ async function titleRowByProviderId(providerId: number, media: MediaType, signal
     .eq('media_type', media)
     .limit(1)
     .abortSignal(signal!);
-  if (error) throw new CatalogError(`title lookup failed: ${error.message}`, 500);
+  if (error) {
+    if (/permission denied|42501/i.test(error.message)) return null;
+    throw new CatalogError(`title lookup failed: ${error.message}`, 500);
+  }
   return ((data ?? []) as TitleRow[])[0] ?? null;
 }
 
 async function personRowByProviderId(providerId: number, signal?: AbortSignal): Promise<(PersonRow & { external_id: string }) | null> {
+  if (!getBackendAccessToken()) return null;
   const { data, error } = await supabase!
     .from('people')
     .select('*')
     .eq('external_id', String(providerId))
     .limit(1)
     .abortSignal(signal!);
-  if (error) throw new CatalogError(`person lookup failed: ${error.message}`, 500);
+  if (error) {
+    if (/permission denied|42501/i.test(error.message)) return null;
+    throw new CatalogError(`person lookup failed: ${error.message}`, 500);
+  }
   return ((data ?? []) as (PersonRow & { external_id: string })[])[0] ?? null;
 }
 
@@ -369,25 +576,34 @@ export const serverProvider: CatalogProvider = {
 
   async searchDramas(query, signal) {
     return call('search', async (abort) => {
-      const { data, error } = await supabase!
-        .rpc('search_titles', { p_query: query, p_limit: 24 })
-        .abortSignal(abort!);
+      const { data, error } = await runRpc(0, abort, () => {
+        const req = supabase!.rpc('search_titles', { p_query: query, p_limit: 24 });
+        return abort ? req.abortSignal(abort) : req;
+      });
       if (error) throw new CatalogError(`search failed: ${error.message}`, 500);
       return ((data ?? []) as TitleRow[]).map(toDrama).filter(isValidWorldDrama).slice(0, 20);
     }, signal);
   },
 
   async searchActors(query, signal) {
-    return call('people-search', async (signal) => {
-      const { data, error } = await supabase!.rpc('search_people', { p_query: query, p_limit: 10 }).abortSignal(signal!);
+    return call('people-search', async (abort) => {
+      if (!getBackendAccessToken()) return [];
+      const { data, error } = await runRpc(0, abort, () => {
+        const req = supabase!.rpc('search_people', { p_query: query, p_limit: 10 });
+        return abort ? req.abortSignal(abort) : req;
+      });
       if (error) throw new CatalogError(`people search failed: ${error.message}`, 500);
       const rows = (data ?? []) as PersonRow[];
+      if (!rows.length) return [];
       const { data: ids, error: idError } = await supabase!
         .from('people')
         .select('id, external_id')
         .in('id', rows.map((r) => r.id))
-        .abortSignal(signal!);
-      if (idError) throw new CatalogError(`person lookup failed: ${idError.message}`, 500);
+        .abortSignal(abort!);
+      if (idError) {
+        if (/permission denied|42501/i.test(idError.message)) return [];
+        throw new CatalogError(`person lookup failed: ${idError.message}`, 500);
+      }
       const external = new Map((ids ?? []).map((r: { id: string; external_id: string }) => [r.id, r.external_id]));
       return rows
         .filter((r) => external.has(r.id))
@@ -517,15 +733,20 @@ export const serverProvider: CatalogProvider = {
   },
 
   async resolveActor(name, koreanName, signal) {
-    return call('resolve-actor', async (signal) => {
-      const { data, error } = await supabase!.rpc('search_people', { p_query: name, p_limit: 5 }).abortSignal(signal!);
+    return call('resolve-actor', async (abort) => {
+      if (!getBackendAccessToken()) return null;
+      const { data, error } = await runRpc(1, abort, () => {
+        const req = supabase!.rpc('search_people', { p_query: name, p_limit: 5 });
+        return abort ? req.abortSignal(abort) : req;
+      });
       if (error) return null;
       const rows = (data ?? []) as PersonRow[];
+      if (!rows.length) return null;
       const { data: ids, error: idError } = await supabase!
         .from('people')
         .select('id, external_id')
         .in('id', rows.map((r) => r.id))
-        .abortSignal(signal!);
+        .abortSignal(abort!);
       if (idError) return null;
       const external = new Map((ids ?? []).map((r: { id: string; external_id: string }) => [r.id, r.external_id]));
       const hit =
@@ -536,11 +757,14 @@ export const serverProvider: CatalogProvider = {
   },
 
   worldLeaders(signal) {
-    return call('world-leaders', (signal) =>
+    return call('world-leaders', (abort) =>
       memo('world-leaders', async () => {
-        const { data, error } = await supabase!.rpc('world_leaders').abortSignal(signal!);
+        const { data, error } = await runRpc(0, abort, () => {
+          const req = supabase!.rpc('world_leaders');
+          return abort ? req.abortSignal(abort) : req;
+        });
         if (error) throw new CatalogError(`world leaders failed: ${error.message}`, 500);
-        return hydrateSlim((data ?? []) as SlimTitleRow[], signal);
+        return hydrateSlim((data ?? []) as SlimTitleRow[], abort, undefined, 0);
       }),
     );
   },
@@ -548,6 +772,9 @@ export const serverProvider: CatalogProvider = {
   scheduleEpisodes(days = 7, signal) {
     return call('schedule', (signal) =>
       memo(`schedule:${days}`, async () => {
+        if (!getBackendAccessToken()) {
+          return serverProvider.airingSoon(days, signal);
+        }
         const start = new Date();
         start.setHours(0, 0, 0, 0);
         const end = new Date(start.getTime() + days * 86_400_000);
@@ -563,7 +790,12 @@ export const serverProvider: CatalogProvider = {
           .order('number', { ascending: true })
           .limit(160)
           .abortSignal(signal!);
-        if (error) throw new CatalogError(`schedule failed: ${error.message}`, 500);
+        if (error) {
+          if (/permission denied|42501/i.test(error.message)) {
+            return serverProvider.airingSoon(days, signal);
+          }
+          throw new CatalogError(`schedule failed: ${error.message}`, 500);
+        }
 
         interface ScheduleJoinRow {
           season: number;
@@ -608,28 +840,32 @@ export const serverProvider: CatalogProvider = {
   },
 
   trending(signal) {
-    return call('trending', (signal) =>
+    return call('trending', (abort) =>
       memo('trending', async () => {
-        const { data, error } = await supabase!.rpc('trending_titles', { p_limit: 32 }).abortSignal(signal!);
+        const { data, error } = await runRpc(0, abort, () => {
+          const req = supabase!.rpc('trending_titles', { p_limit: 32 });
+          return abort ? req.abortSignal(abort) : req;
+        });
         if (error) throw new CatalogError(`trending failed: ${error.message}`, 500);
-        return hydrateSlim((data ?? []) as SlimTitleRow[], signal);
+        return hydrateSlim((data ?? []) as SlimTitleRow[], abort, undefined, 0);
       }),
     );
   },
 
   popular(page = 1, signal) {
-    return call('popular', (signal) =>
+    return call('popular', (abort) =>
       memo(`popular:${page}`, async () => {
-        const { data, error } = await supabase!
-          .rpc('browse_titles', {
+        const { data, error } = await runRpc(1, abort, () => {
+          const req = supabase!.rpc('browse_titles', {
             p_genre: null,
             p_provider: null,
             p_world: null,
             p_sort: 'popular',
             p_limit: 24,
             p_offset: (page - 1) * 24,
-          })
-          .abortSignal(signal!);
+          });
+          return abort ? req.abortSignal(abort) : req;
+        });
         if (error) throw new CatalogError(`popular failed: ${error.message}`, 500);
         return ((data ?? []) as TitleRow[]).map(toDrama).filter(isValidWorldDrama);
       }),
@@ -637,21 +873,25 @@ export const serverProvider: CatalogProvider = {
   },
 
   airingSoon(days = 7, signal) {
-    return call('airing', (signal) =>
+    return call('airing', (abort) =>
       memo(`airing:${days}`, async () => {
-        const { data, error } = await supabase!.rpc('airing_titles', { p_limit: 32 }).abortSignal(signal!);
+        const { data, error } = await runRpc(1, abort, () => {
+          const req = supabase!.rpc('airing_titles', { p_limit: 32 });
+          return abort ? req.abortSignal(abort) : req;
+        });
         if (error) throw new CatalogError(`airing failed: ${error.message}`, 500);
-        return hydrateSlim((data ?? []) as SlimTitleRow[], signal, 'airing');
+        return hydrateSlim((data ?? []) as SlimTitleRow[], abort, 'airing', 1);
       }),
     );
   },
 
   topRated(page = 1, signal) {
-    return call('top', (signal) =>
+    return call('top', (abort) =>
       memo(`top:${page}`, async () => {
-        const { data, error } = await supabase!
-          .rpc('top_rated_titles', { p_world: null, p_limit: page * 24 })
-          .abortSignal(signal!);
+        const { data, error } = await runRpc(1, abort, () => {
+          const req = supabase!.rpc('top_rated_titles', { p_world: null, p_limit: page * 24 });
+          return abort ? req.abortSignal(abort) : req;
+        });
         if (error) throw new CatalogError(`top rated failed: ${error.message}`, 500);
         const items = ((data ?? []) as TitleRow[]).map(toDrama).filter(isValidWorldDrama);
         const start = (page - 1) * 24;
@@ -661,31 +901,35 @@ export const serverProvider: CatalogProvider = {
   },
 
   upcoming(signal) {
-    return call('upcoming', (signal) =>
+    return call('upcoming', (abort) =>
       memo('upcoming', async () => {
-        const { data, error } = await supabase!.rpc('upcoming_titles', { p_limit: 32 }).abortSignal(signal!);
+        const { data, error } = await runRpc(1, abort, () => {
+          const req = supabase!.rpc('upcoming_titles', { p_limit: 32 });
+          return abort ? req.abortSignal(abort) : req;
+        });
         if (error) throw new CatalogError(`upcoming failed: ${error.message}`, 500);
-        return hydrateSlim((data ?? []) as SlimTitleRow[], signal, 'upcoming');
+        return hydrateSlim((data ?? []) as SlimTitleRow[], abort, 'upcoming', 1);
       }),
     );
   },
 
   byGenre(genre, page = 1, signal, fandom) {
-    return call('genre', (signal) =>
+    return call('genre', (abort) =>
       memo(`genre:${genre}:${page}:${fandom ?? 'all'}`, async () => {
         // One ranking for the whole app (migration 38). This used to read `titles` and sort on the
         // raw provider `popularity` column, which is a different ordering from Trending and the
         // world rails — the same title could be #1 in one and last in the other.
-        const { data, error } = await supabase!
-          .rpc('browse_titles', {
+        const { data, error } = await runRpc(1, abort, () => {
+          const req = supabase!.rpc('browse_titles', {
             p_genre: genre,
             p_provider: null,
             p_world: fandom ?? null,
             p_sort: 'relevance',
             p_limit: 24,
             p_offset: (page - 1) * 24,
-          })
-          .abortSignal(signal!);
+          });
+          return abort ? req.abortSignal(abort) : req;
+        });
         if (error) throw new CatalogError(`genre browse failed: ${error.message}`, 500);
         return ((data ?? []) as TitleRow[]).map(toDrama);
       }),
@@ -693,20 +937,21 @@ export const serverProvider: CatalogProvider = {
   },
 
   onProvider(providerId, signal, fandom) {
-    return call('provider', (signal) =>
+    return call('provider', (abort) =>
       memo(`provider:${providerId}:${fandom ?? 'all'}`, async () => {
         const name = PROVIDER_NAMES[providerId];
         if (!name) return []; // unknown watch provider — no honest server-side equivalent
-        const { data, error } = await supabase!
-          .rpc('browse_titles', {
+        const { data, error } = await runRpc(1, abort, () => {
+          const req = supabase!.rpc('browse_titles', {
             p_genre: null,
             p_provider: name,
             p_world: fandom ?? null,
             p_sort: 'relevance',
             p_limit: 24,
             p_offset: 0,
-          })
-          .abortSignal(signal!);
+          });
+          return abort ? req.abortSignal(abort) : req;
+        });
         if (error) throw new CatalogError(`provider browse failed: ${error.message}`, 500);
         return ((data ?? []) as TitleRow[]).map(toDrama);
       }),
@@ -714,35 +959,46 @@ export const serverProvider: CatalogProvider = {
   },
 
   byFandom(fandom, sort = 'trending', page = 1, signal) {
-    return call('world', (signal) =>
+    return call('world', (abort) =>
       memo(`world:${fandom}:${sort}:${page}`, async () => {
+        const prio = sort === 'trending' ? 0 : 1;
         if (sort === 'trending') {
-          const { data, error } = await supabase!.rpc('trending_titles', { p_world: fandom, p_limit: 24 }).abortSignal(signal!);
+          const { data, error } = await runRpc(prio, abort, () => {
+            const req = supabase!.rpc('trending_titles', { p_world: fandom, p_limit: 24 });
+            return abort ? req.abortSignal(abort) : req;
+          });
           if (error) throw new CatalogError(`world trending failed: ${error.message}`, 500);
-          return hydrateSlim((data ?? []) as SlimTitleRow[], signal);
+          return hydrateSlim((data ?? []) as SlimTitleRow[], abort, undefined, prio);
         }
         if (sort === 'new') {
-          const { data, error } = await supabase!.rpc('upcoming_titles', { p_world: fandom, p_limit: 24 }).abortSignal(signal!);
+          const { data, error } = await runRpc(prio, abort, () => {
+            const req = supabase!.rpc('upcoming_titles', { p_world: fandom, p_limit: 24 });
+            return abort ? req.abortSignal(abort) : req;
+          });
           if (error) throw new CatalogError(`world premieres failed: ${error.message}`, 500);
-          return hydrateSlim((data ?? []) as SlimTitleRow[], signal, 'upcoming');
+          return hydrateSlim((data ?? []) as SlimTitleRow[], abort, 'upcoming', prio);
         }
         if (sort === 'top') {
-          const { data, error } = await supabase!.rpc('top_rated_titles', { p_world: fandom, p_limit: page * 24 }).abortSignal(signal!);
+          const { data, error } = await runRpc(prio, abort, () => {
+            const req = supabase!.rpc('top_rated_titles', { p_world: fandom, p_limit: page * 24 });
+            return abort ? req.abortSignal(abort) : req;
+          });
           if (error) throw new CatalogError(`world top rated failed: ${error.message}`, 500);
           const items = ((data ?? []) as TitleRow[]).map(toDrama).filter(isValidWorldDrama);
           const from = (page - 1) * 24;
           return items.slice(from, from + 24);
         }
-        const { data, error } = await supabase!
-          .rpc('browse_titles', {
+        const { data, error } = await runRpc(prio, abort, () => {
+          const req = supabase!.rpc('browse_titles', {
             p_genre: null,
             p_provider: null,
             p_world: fandom,
             p_sort: 'popular',
             p_limit: 24,
             p_offset: (page - 1) * 24,
-          })
-          .abortSignal(signal!);
+          });
+          return abort ? req.abortSignal(abort) : req;
+        });
         if (error) throw new CatalogError(`world browse failed: ${error.message}`, 500);
         return ((data ?? []) as TitleRow[]).map(toDrama).filter(isValidWorldDrama);
       }),
@@ -750,21 +1006,22 @@ export const serverProvider: CatalogProvider = {
   },
 
   crossFandom(anchor, signal) {
-    return call('cross-fandom', (signal) =>
+    return call('cross-fandom', (abort) =>
       memo(`cross:${anchor.fandom}:${anchor.genres.slice(0, 3).join('|')}`, async () => {
         const others = FANDOMS.filter((f) => f.id !== anchor.fandom);
         const picks = await Promise.all(
           others.map(async (world) => {
-            const { data, error } = await supabase!
-              .rpc('browse_titles', {
+            const { data, error } = await runRpc(2, abort, () => {
+              const req = supabase!.rpc('browse_titles', {
                 p_genre: null,
                 p_provider: null,
                 p_world: world.id,
                 p_sort: 'popular',
                 p_limit: 24,
                 p_offset: 0,
-              })
-              .abortSignal(signal!);
+              });
+              return abort ? req.abortSignal(abort) : req;
+            });
             if (error) return [];
             const overlap = (d: Drama) => d.genres.filter((g) => anchor.genres.includes(g)).length;
             return ((data ?? []) as TitleRow[])
@@ -783,6 +1040,7 @@ export const serverProvider: CatalogProvider = {
   trendingPeople(signal) {
     return call('trending-people', (signal) =>
       memo('people', async () => {
+        if (!getBackendAccessToken()) return [];
         const { data, error } = await supabase!
           .from('people')
           .select('*')
@@ -791,7 +1049,10 @@ export const serverProvider: CatalogProvider = {
           .order('known_for_count', { ascending: false, nullsFirst: false })
           .limit(20)
           .abortSignal(signal!);
-        if (error) throw new CatalogError(`people failed: ${error.message}`, 500);
+        if (error) {
+          if (/permission denied|42501/i.test(error.message)) return [];
+          throw new CatalogError(`people failed: ${error.message}`, 500);
+        }
         return ((data ?? []) as (PersonRow & { external_id: string })[]).map((r) => toActor(r, r.external_id));
       }),
     );

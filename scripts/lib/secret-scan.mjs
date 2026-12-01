@@ -8,7 +8,10 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.expo', 'android', 'ios', 'web-build']);
+// .rork holds Rork's own project state (chat history transcripts). Those transcripts mirror the
+// repository's own files and app echoes and are platform-managed — they are not shipped source, and
+// the scanner's job is the repository the team commits, so the folder is skipped wholesale.
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.expo', 'android', 'ios', 'web-build', '.rork']);
 const SCANNED_EXTENSIONS = /\.(ts|tsx|js|jsx|mjs|cjs|json|yml|yaml|md|sql|sh|toml|env|example)$/i;
 
 export const SECRET_PATTERNS = [

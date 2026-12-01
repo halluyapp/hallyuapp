@@ -14,7 +14,7 @@ import { FileSystemUploadType } from 'expo-file-system';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { Platform } from 'react-native';
 import { MEDIA_BUCKET, SUPABASE_ANON_KEY, SUPABASE_URL } from '../../constants/keys';
-import { ensureBackendSessionToken, normalizeMediaUrl, supabase } from './client';
+import { ensureBackendSessionToken, getBackendAccessToken, normalizeMediaUrl, supabase } from './client';
 import { isUuid } from './social';
 
 /** A step of the pipeline failed. `step` names which one, so the message can be specific. */
@@ -397,7 +397,7 @@ export interface PostMedia {
 export async function fetchPostMedia(postIds: string[]): Promise<Map<string, PostMedia[]>> {
   const byPost = new Map<string, PostMedia[]>();
   const uuids = [...new Set(postIds.filter(isUuid))];
-  if (!uuids.length || !supabase) return byPost;
+  if (!uuids.length || !supabase || !getBackendAccessToken()) return byPost;
   const { data, error } = await supabase
     .from('post_media')
     .select('post_id, kind, storage_path, poster_path, position, width, height, duration_ms')
@@ -517,7 +517,7 @@ export async function resolveSignedUrlsWithSigner(
  * Storage paths → full HTTPS signed URLs.
  */
 export async function signedUrls(paths: string[]): Promise<Map<string, string>> {
-  if (!paths.length || !supabase) return new Map();
+  if (!paths.length || !supabase || !getBackendAccessToken()) return new Map();
   return resolveSignedUrlsWithSigner(paths, (wanted) =>
     supabase!.storage.from(MEDIA_BUCKET).createSignedUrls(wanted, SIGNED_TTL_SECONDS),
   );

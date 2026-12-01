@@ -7,6 +7,7 @@ import {
   setFeaturedBadgesOnServer,
   type RecognitionLaunchConfig,
 } from '../../lib/api/recognition';
+import { reportError } from '../../lib/analytics';
 import { haptic, useApp } from '../../lib/hooks';
 import type { BadgeCategory, BadgeDefinition, User, UserAward } from '../../lib/model';
 import { getState } from '../../lib/store';
@@ -14,6 +15,7 @@ import { adoptLocal } from '../../lib/sync';
 import { Button } from '../ui/Button';
 import { Chip, ChipRow } from '../ui/Chip';
 import { Sheet } from '../ui/Sheet';
+import { InlineNotice } from '../ui/States';
 import { Text } from '../ui/Text';
 import { useToast } from '../ui/Toast';
 import { BadgeCrest } from './BadgeCrest';
@@ -61,16 +63,23 @@ export function AwardsShelf({ user, isMe }: { user: User; isMe: boolean }) {
   const [vaultOpen, setVaultOpen] = useState(false);
   const [catFilter, setCatFilter] = useState<'all' | BadgeCategory>('all');
   const [savingPin, setSavingPin] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [, setTick] = useState(0);
 
   const loadRecognition = useCallback(async () => {
     if (!user.id || user.handle === 'guest' || user.handle === 'you') return;
-    const bundle = await fetchUserRecognition(user.id).catch(() => null);
-    if (!bundle) return;
-    setCatalog(bundle.catalog);
-    setConfig(bundle.config);
-    setServerAwards(bundle.awards);
-    setFeaturedIds(bundle.featuredBadgeIds);
+    setLoadError(null);
+    try {
+      const bundle = await fetchUserRecognition(user.id);
+      if (!bundle) return;
+      setCatalog(bundle.catalog);
+      setConfig(bundle.config);
+      setServerAwards(bundle.awards);
+      setFeaturedIds(bundle.featuredBadgeIds);
+    } catch (err) {
+      reportError('awardsShelf.load', err);
+      setLoadError('Could not load recognition badges right now.');
+    }
   }, [user.id, user.handle]);
 
   useEffect(() => {
@@ -187,7 +196,12 @@ export function AwardsShelf({ user, isMe }: { user: User; isMe: boolean }) {
         </Pressable>
       ) : null}
 
-      {showcaseAwards.length > 0 ? (
+      {loadError ? (
+        <View style={{ marginHorizontal: space.margin, gap: space.x2 }}>
+          <InlineNotice tone="warning" icon="alert-circle-outline" text={loadError} />
+          <Button label="Retry badges" size="sm" variant="secondary" onPress={() => void loadRecognition()} />
+        </View>
+      ) : showcaseAwards.length > 0 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -400,6 +414,9 @@ export function AwardsShelf({ user, isMe }: { user: User; isMe: boolean }) {
             ))}
           </ChipRow>
 
+          {loadError ? (
+            <InlineNotice tone="warning" icon="alert-circle-outline" text={loadError} />
+          ) : null}
           <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ gap: space.x2 }}>
             {filteredCatalog.map((def) => {
               const earned = earnedByBadgeId.get(def.id);
