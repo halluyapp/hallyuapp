@@ -128,6 +128,30 @@ interface WebRecorderState {
   chunks: any[];
   startedAt: number;
   mimeType: string;
+  audioCtx?: any;
+  levelTimer?: ReturnType<typeof setInterval>;
+}
+
+/** Live input level while recording, 0 (silence) … 1 (loud). Drives waveforms and silence detection. */
+export type VoiceLevelListener = (level: number) => void;
+
+export interface StartVoiceNoteOptions {
+  onLevel?: VoiceLevelListener;
+}
+
+/** Maps expo-av metering (dBFS, about -160…0) to 0…1 with a floor around -55 dB. */
+function levelFromDb(db: number | undefined): number {
+  if (typeof db !== 'number' || !Number.isFinite(db)) return 0;
+  return Math.max(0, Math.min(1, (db + 55) / 50));
+}
+
+function stopWebLevel(state: WebRecorderState): void {
+  if (state.levelTimer) clearInterval(state.levelTimer);
+  try {
+    state.audioCtx?.close?.();
+  } catch {
+    // ignore
+  }
 }
 
 let nativeRecording: Audio.Recording | null = null;
@@ -138,8 +162,9 @@ export function isRecordingVoiceNote(): boolean {
   return Boolean(nativeRecording) || Boolean(webRecorder);
 }
 
-export async function startVoiceNote(): Promise<void> {
+export async function startVoiceNote(options: StartVoiceNoteOptions = {}): Promise<void> {
   if (isRecordingVoiceNote()) return;
+  const { onLevel } = options;
 
   if (Platform.OS === 'web') {
     const nav = (globalThis as any).navigator;
@@ -154,13 +179,38 @@ export async function startVoiceNote(): Promise<void> {
       if (event?.data?.size) chunks.push(event.data);
     };
     recorder.start();
-    webRecorder = {
+    const state: WebRecorderState = {
       recorder,
       stream,
       chunks,
       startedAt: Date.now(),
       mimeType: String(recorder.mimeType || 'audio/webm'),
     };
+    const AudioContextCtor = (globalThis as any).AudioContext || (globalThis as any).webkitAudioContext;
+    if (onLevel && AudioContextCtor) {
+      try {
+        const audioCtx = new AudioContextCtor();
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        const data = new Uint8Array(analyser.fftSize);
+        state.audioCtx = audioCtx;
+        state.levelTimer = setInterval(() => {
+          analyser.getByteTimeDomainData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i += 1) {
+            const v = (data[i] - 128) / 128;
+            sum += v * v;
+          }
+          const rms = Math.sqrt(sum / data.length);
+          onLevel(Math.max(0, Math.min(1, rms * 4)));
+        }, 80);
+      } catch {
+        // Level metering is decorative; recording still works without it.
+      }
+    }
+    webRecorder = state;
     return;
   }
 
@@ -170,7 +220,13 @@ export async function startVoiceNote(): Promise<void> {
   }
   await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
   const recording = new Audio.Recording();
-  await recording.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+  await recording.prepareToRecordAsync({ ...Audio.RecordingOptionsPresets.HIGH_QUALITY, isMeteringEnabled: Boolean(onLevel) });
+  if (onLevel) {
+    recording.setProgressUpdateInterval(80);
+    recording.setOnRecordingStatusUpdate((status) => {
+      if (status.isRecording) onLevel(levelFromDb(status.metering));
+    });
+  }
   await recording.startAsync();
   nativeRecording = recording;
   nativeStartedAt = Date.now();
@@ -200,6 +256,7 @@ function base64FromBytes(bytes: Uint8Array): string {
 export async function stopVoiceNote(): Promise<VoiceClip> {
   if (webRecorder) {
     const { recorder, stream, chunks, startedAt, mimeType } = webRecorder;
+    stopWebLevel(webRecorder);
     webRecorder = null;
     const stopped = new Promise<void>((resolve) => {
       recorder.onstop = () => resolve();
@@ -240,6 +297,7 @@ export async function stopVoiceNote(): Promise<VoiceClip> {
 export async function cancelVoiceNote(): Promise<void> {
   if (webRecorder) {
     const { recorder, stream } = webRecorder;
+    stopWebLevel(webRecorder);
     webRecorder = null;
     try {
       recorder.stop();

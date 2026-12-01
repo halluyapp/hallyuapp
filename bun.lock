@@ -14,6 +14,7 @@
         "expo": "~51.0.28",
         "expo-application": "~5.9.1",
         "expo-av": "~14.0.7",
+        "expo-camera": "~15.0.16",
         "expo-clipboard": "~6.0.2",
         "expo-constants": "~16.0.2",
         "expo-crypto": "~13.0.2",
@@ -1034,6 +1035,8 @@
     "expo-asset": ["expo-asset@10.0.10", "", { "dependencies": { "expo-constants": "~16.0.0", "invariant": "^2.2.4", "md5-file": "^3.2.3" }, "peerDependencies": { "expo": "*" } }, "sha512-0qoTIihB79k+wGus9wy0JMKq7DdenziVx3iUkGvMAy2azscSgWH6bd2gJ9CGnhC6JRd3qTMFBL0ou/fx7WZl7A=="],
 
     "expo-av": ["expo-av@14.0.7", "", { "peerDependencies": { "expo": "*" } }, "sha512-FvKZxyy+2/qcCmp+e1GTK3s4zH8ZO1RfjpqNxh7ARlS1oH8HPtk1AyZAMo52tHz3yQ3UIqxQ2YbI9CFb4065lA=="],
+
+    "expo-camera": ["expo-camera@15.0.16", "", { "dependencies": { "invariant": "^2.2.4" }, "peerDependencies": { "expo": "*" } }, "sha512-FLE02DMqkjwsb7IugKAqQvBe6s+TCQeb5LupO1+r//wAhBwmHncOrc6zV95ZEC2f9PTPK34nFH/s8CDGiVzIAA=="],
 
     "expo-clipboard": ["expo-clipboard@6.0.3", "", { "peerDependencies": { "expo": "*" } }, "sha512-RIKDsuHkYfaspifbFpVC8sBVFKR05L7Pj7mU2/XkbrW9m01OBNvdpGraXEMsTFCx97xMGsZpEw9pPquL4j4xVg=="],
 

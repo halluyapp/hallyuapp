@@ -81,7 +81,7 @@ export function SeasonalSection(): React.JSX.Element {
         <View style={{ flex: 1 }}>
           <Text variant="title">Seasonal Themes</Text>
           <Text variant="caption" tone="secondary">
-            Christmas &amp; New Year — preview now, roll out to members on schedule
+            Christmas &amp; New Year — live for every member while enabled
           </Text>
         </View>
       </View>
@@ -97,10 +97,10 @@ export function SeasonalSection(): React.JSX.Element {
               <View style={{ flex: 1, paddingRight: space.x3 }}>
                 <Text variant="bodySmall">{row.label}</Text>
                 <Text variant="caption" tone="secondary">
-                  Members: {fmtLagos(row.starts_at)} → {fmtLagos(row.ends_at)}
+                  Members: live now (from 1 Dec) → {fmtLagos(row.ends_at)}
                 </Text>
               </View>
-              <Chip label={enabled ? 'Scheduled' : 'Off'} tone={enabled ? 'accent' : 'default'} />
+              <Chip label={enabled ? 'Live for everyone' : 'Off'} tone={enabled ? 'accent' : 'default'} />
             </View>
 
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>

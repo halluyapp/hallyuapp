@@ -12,6 +12,7 @@ import {
   VoiceReplyButton,
 } from '../../components/ai/AiRichCards';
 import { DramaPickerSheet } from '../../components/create/pickers';
+import { NariOperatorScreen } from '../../components/operator/NariOperatorScreen';
 import { Avatar } from '../../components/ui/Avatar';
 import { IconButton } from '../../components/ui/IconButton';
 import { Markdown } from '../../components/ui/Markdown';
@@ -44,7 +45,15 @@ import { haptic, useApp, useRequireMember } from '../../lib/hooks';
 import type { DirectMessage, Drama } from '../../lib/model';
 import { hasAdminAccess } from '../../lib/roles';
 
-export default function DirectMessageThreadScreen() {
+export default function DirectMessageRoute() {
+  const { handle } = useLocalSearchParams<{ handle: string }>();
+  const clean = (handle ?? '').trim().replace(/^@/, '');
+  // Nari (@hallyu.ai) has her own full-screen operator experience.
+  if (clean.toLowerCase() === 'hallyu.ai') return <NariOperatorScreen handle={clean} />;
+  return <DirectMessageThreadScreen />;
+}
+
+function DirectMessageThreadScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const toast = useToast();

@@ -3,7 +3,8 @@
  *
  * Config lives in the `seasonal_config` table (public read, admin write). Rollout rule:
  *   • admins (`admin_preview: true`) see the theme immediately after it is enabled;
- *   • members see it from `starts_at` (2026-12-04 00:00 Africa/Lagos) until `ends_at`;
+ *   • members see it from `starts_at` until `ends_at` — except the 2026 Christmas season, which is
+ *     rolled out to everyone from 1 December 2026 (see SEASON_ROLLOUT_FROM), ahead of the stored date;
  *   • from `payload.new_year_from` the Christmas palette swaps to the New Year gold.
  *
  * Applying a theme mutates the shared accent tokens in constants/theme.ts in place, then
@@ -56,6 +57,13 @@ export interface SeasonalState {
 }
 
 const SNOW_PREF_KEY = 'hallyu.seasonal.snow.v1';
+
+/**
+ * Early rollout: the Christmas season goes live for every member from 1 Dec 2026 00:00 Lagos,
+ * even though the stored `starts_at` is later. An enabled row is never shown before this moment
+ * or its own `starts_at`, whichever is earlier (within 45 days); the admin "Theme enabled" switch still turns it off.
+ */
+const SEASON_ROLLOUT_FROM = Date.parse('2026-11-30T23:00:00Z');
 
 const SeasonalContext = createContext<SeasonalState>({
   themeKey: null,
@@ -112,7 +120,11 @@ export function SeasonalProvider({ children }: { children: React.ReactNode }): R
     let next: SeasonalCore = { themeKey: null, label: null, banner: null, previewing: false };
     for (const row of rows) {
       if (!row.enabled) continue;
-      const startsAt = new Date(row.starts_at).getTime();
+      const storedStart = new Date(row.starts_at).getTime();
+      const startsAt =
+        Number.isFinite(storedStart) && storedStart > SEASON_ROLLOUT_FROM && storedStart - SEASON_ROLLOUT_FROM < 45 * 86_400_000
+          ? SEASON_ROLLOUT_FROM
+          : storedStart;
       const endsAt = new Date(row.ends_at).getTime();
       const preview = admin && row.admin_preview && now < startsAt;
       const live = now >= startsAt && now <= endsAt;

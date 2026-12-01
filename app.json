@@ -31,7 +31,7 @@
       [
         "expo-av",
         {
-          "microphonePermission": false
+          "microphonePermission": "Hallyu uses your microphone for voice notes and voice chat with Nari."
         }
       ],
       [
@@ -41,6 +41,14 @@
           "color": "#E11D48",
           "defaultChannel": "episodes"
         }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Hallyu uses your camera for video chat with Nari.",
+          "microphonePermission": "Hallyu uses your microphone for voice notes and voice chat with Nari.",
+          "recordAudioAndroid": false
+        }
       ]
     ],
     "android": {
@@ -49,7 +57,9 @@
         "POST_NOTIFICATIONS",
         "RECEIVE_BOOT_COMPLETED",
         "VIBRATE",
-        "REQUEST_INSTALL_PACKAGES"
+        "REQUEST_INSTALL_PACKAGES",
+        "RECORD_AUDIO",
+        "CAMERA"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/branding/adaptive-foreground.png",
@@ -107,7 +117,11 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "app.hallyu.mobile"
+      "bundleIdentifier": "app.hallyu.mobile",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Hallyu uses your microphone for voice notes and voice chat with Nari.",
+        "NSCameraUsageDescription": "Hallyu uses your camera for video chat with Nari."
+      }
     },
     "experiments": {
       "typedRoutes": false
