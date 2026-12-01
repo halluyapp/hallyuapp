@@ -16,9 +16,20 @@ import {
   validateCampaignWindows,
   checkCampaignEligibility,
   isBallotWindowOpen,
+  encodeToolName,
+  matchesApiToolName,
   type ProviderCapabilitySpec,
   type RoutingPolicyConfig,
 } from '../../supabase/functions/_shared/operator/contracts';
+import {
+  createSseParser,
+  deltaFromPayload,
+  describeTaskStage,
+  extractCitationsAndLinks,
+  filterMessagesByQuery,
+  formatApprovalExpiry,
+  summarizeApprovalPayload,
+} from '../../lib/ai/parsers';
 
 // Single-provider world: every entry rides the Rork gateway; routing distinguishes by model.
 const CATALOG: ProviderCapabilitySpec[] = [
@@ -297,14 +308,6 @@ test('Deterministic campaign validation checks IANA timezone boundaries, phase o
   );
 });
 
-import {
-  describeTaskStage,
-  extractCitationsAndLinks,
-  filterMessagesByQuery,
-  formatApprovalExpiry,
-  summarizeApprovalPayload,
-} from '../../lib/ai/parsers';
-
 test('AI UI parsers extract internal deep links and external URLs accurately', () => {
   const md = 'See [Soompi Report](https://www.soompi.com/article/1) and check /post/1234abcd or [Workspace](/operator).';
   const links = extractCitationsAndLinks(md);
@@ -334,3 +337,27 @@ test('AI task stage, approval expiry, payload summary, and message search helper
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].originalIndex, 1);
 });
+
+test('Tool API name encoding maps dotted canonical names cleanly and resolves back', () => {
+  assert.equal(encodeToolName('analytics.platform'), 'analytics__platform');
+  assert.equal(encodeToolName('memory.save'), 'memory__save');
+  assert.match(encodeToolName('moderation.remove_content'), /^[a-zA-Z0-9_-]{1,128}$/);
+  assert.equal(matchesApiToolName('analytics.platform', 'analytics__platform'), true);
+  assert.equal(matchesApiToolName('analytics.platform', 'analytics.platform'), true);
+  assert.equal(matchesApiToolName('memory.save', 'memory.search'), false);
+});
+
+test('SSE parser extracts chunked OpenAI/proxy deltas, handles CRLF and malformed JSON, and stops at [DONE]', () => {
+  assert.equal(deltaFromPayload('{"choices":[{"delta":{"content":"Annyeong"}}]}'), 'Annyeong');
+  assert.equal(deltaFromPayload('{"content":"Direct proxy text"}'), 'Direct proxy text');
+  assert.equal(deltaFromPayload('{bad json'), '');
+
+  const received: string[] = [];
+  const parser = createSseParser((t) => received.push(t));
+  parser.push('data: {"choices":[{"delta":{"content":"Hel"}}]}\r\ndata: {"choi');
+  parser.push('ces":[{"delta":{"content":"lo "}}]}\ndata: {"content":"Nari"}\n\n');
+  parser.push('data: [DONE]\ndata: {"content":"ignored"}\n');
+  parser.flush();
+  assert.equal(received.join(''), 'Hello Nari');
+});
+

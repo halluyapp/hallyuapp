@@ -147,7 +147,11 @@ async function startSupabaseGoogleSignIn(): Promise<{ identity: RorkAuth.RorkIde
     },
   });
   if (error || !data?.url) {
-    throw new AuthError('unknown', `${error?.message ?? 'Could not start Google sign-in.'} Try Gmail login.`);
+    const raw = error?.message ?? 'Could not start Google sign-in.';
+    const friendly = /provider is not enabled|unsupported provider|client_id/i.test(raw)
+      ? 'Google OAuth is not configured on this backend yet (missing Google Client ID/Secret). Use Email sign-in or reset your password below.'
+      : `${raw} Try Gmail login or sign in with your email.`;
+    throw new AuthError('unknown', friendly);
   }
 
   let callbackUrl: string | null = null;
@@ -341,14 +345,36 @@ async function registerBackendProfile(
 
     // A UUID alone is not proof of a usable account. Read the provisioned row back through RLS and
     // use its persisted naming rather than inventing client-side profile state from identity.sub.
-    const { data: profile, error: readError } = await supabase
+    const { data: directProfile, error: directError } = await supabase
       .from('profiles')
       .select('id, auth_sub, handle, display_name, account_status')
       .eq('id', id)
       .eq('auth_sub', identity.sub)
-      .single();
-    if (readError) throw readError;
-    if (!profile || profile.id !== id || profile.auth_sub !== identity.sub || profile.account_status !== 'active') {
+      .maybeSingle();
+    if (directError) throw directError;
+
+    let profile = directProfile;
+    if (!profile) {
+      const { data: link, error: linkError } = await supabase
+        .from('profile_auth_links')
+        .select('profile_id, auth_sub')
+        .eq('profile_id', id)
+        .eq('auth_sub', identity.sub)
+        .maybeSingle();
+      if (linkError) throw linkError;
+      if (!link || link.profile_id !== id || link.auth_sub !== identity.sub) {
+        throw new Error('the signed-in identity is not linked to the provisioned profile');
+      }
+      const { data: linkedProfile, error: linkedError } = await supabase
+        .from('profiles')
+        .select('id, auth_sub, handle, display_name, account_status')
+        .eq('id', id)
+        .single();
+      if (linkedError) throw linkedError;
+      profile = linkedProfile;
+    }
+
+    if (!profile || profile.id !== id || profile.account_status !== 'active') {
       throw new Error('the provisioned application profile is not active');
     }
     return {

@@ -232,23 +232,6 @@ function resolveModelRoute(req) {
       decisionPath
     };
   }
-  const sameProviderAlt = req.catalog.find(
-    (s) => s.provider === requestedProvider && isSpecUsable(s, req)
-  );
-  if (sameProviderAlt) {
-    decisionPath.push(`same_provider_alt:${sameProviderAlt.provider}:${sameProviderAlt.model}`);
-    return {
-      ok: true,
-      requestedProvider,
-      requestedModel,
-      servedProvider: sameProviderAlt.provider,
-      servedModel: sameProviderAlt.model,
-      fallbackUsed: false,
-      modelSubstituted: true,
-      substitutionReason: primaryMatch ? `requested_model_${primaryMatch.health}_or_missing_capability` : "requested_model_not_in_catalog",
-      decisionPath
-    };
-  }
   if (!req.policy.allowFallback) {
     decisionPath.push("fallback_disallowed_by_policy");
     return {
@@ -264,8 +247,8 @@ function resolveModelRoute(req) {
       errorCode: primaryMatch?.health === "billing_error" ? "billing_error" : "provider_unavailable"
     };
   }
-  const candidateFallback = fallbackTarget ? req.catalog.find((s) => s.provider === fallbackTarget.provider && s.model === fallbackTarget.model && isSpecUsable(s, req)) : void 0;
-  const anyUsable = candidateFallback ?? req.catalog.find((s) => s.provider !== requestedProvider && isSpecUsable(s, req));
+  const candidateFallback = fallbackTarget && (fallbackTarget.provider !== requestedProvider || fallbackTarget.model !== requestedModel) ? req.catalog.find((s) => s.provider === fallbackTarget.provider && s.model === fallbackTarget.model && isSpecUsable(s, req)) : void 0;
+  const anyUsable = candidateFallback ?? req.catalog.find((s) => (s.provider !== requestedProvider || s.model !== requestedModel) && isSpecUsable(s, req));
   if (anyUsable) {
     decisionPath.push(`policy_failover:${anyUsable.provider}:${anyUsable.model}`);
     return {
@@ -653,16 +636,20 @@ async function loadScopedMemories(channel, callerIsAdmin, world) {
       return false;
     }
     return true;
-  }).slice(0, MAX_MEMORIES).map((row) => ({
-    id: String(row.id),
-    key: String(row.key ?? ""),
-    value: String(row.value ?? "").slice(0, 500),
-    memoryClass: String(row.memory_class ?? "operational"),
-    provenanceKind: String(row.provenance_kind ?? "system_fact"),
-    aclRole: String(row.acl_role ?? "admin"),
-    visibility: String(row.visibility ?? "admin_only"),
-    confirmed: Boolean(row.confirmed_by_owner)
-  }));
+  }).slice(0, MAX_MEMORIES).map((row) => {
+    const rawVal = row.value;
+    const valueText = typeof rawVal === "string" ? rawVal : rawVal && typeof rawVal === "object" && typeof rawVal.text === "string" ? String(rawVal.text) : rawVal !== null && rawVal !== void 0 ? JSON.stringify(rawVal) : "";
+    return {
+      id: String(row.id),
+      key: String(row.key ?? ""),
+      value: valueText.slice(0, 500),
+      memoryClass: String(row.memory_class ?? "operational"),
+      provenanceKind: String(row.provenance_kind ?? "system_fact"),
+      aclRole: String(row.acl_role ?? "admin"),
+      visibility: String(row.visibility ?? "admin_only"),
+      confirmed: Boolean(row.confirmed_by_owner)
+    };
+  });
 }
 async function assembleTaskContext(params) {
   const { admin, conversationId, input, channel, query } = params;
@@ -886,7 +873,7 @@ async function callWithRouting(baseRequest, decision, allowFailover, failoverTar
       substitutionReason: substituted ? decision.substitutionReason ?? `upstream_model_${result.model}` : null
     };
   } catch (primaryErr) {
-    if (!allowFailover || !failoverTarget || failoverTarget.provider === decision.servedProvider) {
+    if (!allowFailover || !failoverTarget || failoverTarget.provider === decision.servedProvider && failoverTarget.model === decision.servedModel) {
       throw primaryErr;
     }
     const secondary = await callProvider({
@@ -1863,20 +1850,27 @@ var handlers = {
   },
   "memory.save": async (ctx, input) => {
     const key = str(input, "key").trim();
-    const value = str(input, "value").trim();
-    if (!key || !value) return fail("invalid_memory", "key and value are required");
-    const scope = ctx.channel === "member_ai" ? "member" : str(input, "scope", "operator");
-    const aclRole = ctx.channel === "member_ai" ? "member" : str(input, "acl_role", "admin");
+    const rawVal = input.value;
+    const textVal = typeof rawVal === "string" ? rawVal.trim() : rawVal && typeof rawVal === "object" && !Array.isArray(rawVal) ? typeof rawVal.text === "string" ? String(rawVal.text).trim() : JSON.stringify(rawVal) : "";
+    if (!key || !textVal) return fail("invalid_memory", "key and value are required");
+    const storedValue = rawVal && typeof rawVal === "object" && !Array.isArray(rawVal) ? rawVal : { text: textVal.slice(0, 1e3) };
+    const requestedScope = str(input, "scope", ctx.channel === "member_ai" ? "member" : "operational");
+    const validScopes = /* @__PURE__ */ new Set(["member", "admin", "operational", "platform", "research"]);
+    const scope = ctx.channel === "member_ai" ? "member" : validScopes.has(requestedScope) ? requestedScope : "operational";
+    const requestedAcl = str(input, "acl_role", "admin");
+    const aclRole = ctx.channel === "member_ai" ? "member" : ["member", "moderator", "admin"].includes(requestedAcl) ? requestedAcl : "admin";
+    const visibility = aclRole === "member" ? "owner_only" : aclRole === "moderator" ? "moderator_safe" : "admin_only";
+    const scopeId = str(input, "scope_id", "") || (scope === "member" ? ctx.memberId ?? ctx.staffId : null);
     const res = await restInsert("operator_memory", {
       scope,
-      scope_id: str(input, "scope_id", "") || null,
+      scope_id: scopeId,
       key: key.slice(0, 120),
-      value: value.slice(0, 1e3),
+      value: storedValue,
       category: str(input, "category", "fact"),
       memory_class: str(input, "memory_class", ctx.channel === "member_ai" ? "community_context" : "operational"),
       provenance_kind: str(input, "provenance_kind", "model_inference"),
       acl_role: aclRole,
-      visibility: aclRole === "member" ? "member" : "admin_only",
+      visibility,
       confirmed_by_owner: ctx.channel === "admin_control",
       created_by: ctx.staffId
     });
@@ -1884,33 +1878,44 @@ var handlers = {
     return { ok: true, data: { memory: firstRow(res.data), verified: true } };
   },
   "memory.search": async (ctx, input) => {
-    const q = str(input, "query").replace(/[%,()]/g, " ").trim();
+    const q = str(input, "query").trim().toLowerCase();
     const acl = ctx.channel === "admin_control" ? "" : "&acl_role=eq.member";
-    const filter = q ? `or=(key.ilike.*${encodeURIComponent(q)}*,value.ilike.*${encodeURIComponent(q)}*)` : "order=updated_at.desc";
     const res = await restSelect(
       "operator_memory",
-      `select=id,key,value,memory_class,provenance_kind,acl_role,confirmed_by_owner,updated_at&archived_at=is.null&${filter}${acl}&limit=15`
+      `select=id,scope,scope_id,key,value,memory_class,provenance_kind,acl_role,visibility,confirmed_by_owner,updated_at&archived_at=is.null&order=updated_at.desc${acl}&limit=60`
     );
     if (!res.ok) return fail("memory_search_failed", res.error ?? "memory search failed");
-    return { ok: true, data: { memories: res.data ?? [] } };
+    const rows = asArray(res.data);
+    const filtered = (q ? rows.filter((row) => {
+      const valObj = row.value;
+      const valStr = typeof valObj === "string" ? valObj : valObj && typeof valObj === "object" ? JSON.stringify(valObj) : "";
+      return String(row.key ?? "").toLowerCase().includes(q) || valStr.toLowerCase().includes(q);
+    }) : rows).slice(0, 15);
+    return { ok: true, data: { memories: filtered } };
   },
-  "memory.update": async (_ctx, input) => {
-    const id = str(input, "id");
-    const value = str(input, "value").trim();
-    if (!id || !value) return fail("invalid_memory", "id and value are required");
-    const res = await restPatch("operator_memory", `id=eq.${id}`, {
-      value: value.slice(0, 1e3),
+  "memory.update": async (ctx, input) => {
+    const id = str(input, "id").trim();
+    const key = str(input, "key").trim();
+    const rawVal = input.value;
+    const textVal = typeof rawVal === "string" ? rawVal.trim() : rawVal && typeof rawVal === "object" && !Array.isArray(rawVal) ? typeof rawVal.text === "string" ? String(rawVal.text).trim() : JSON.stringify(rawVal) : "";
+    if (!id && !key || !textVal) return fail("invalid_memory", "id or key and value are required");
+    const storedValue = rawVal && typeof rawVal === "object" && !Array.isArray(rawVal) ? rawVal : { text: textVal.slice(0, 1e3) };
+    const filter = id ? `id=eq.${id}` : `key=eq.${encodeURIComponent(key)}${ctx.channel === "member_ai" ? `&scope=eq.member&scope_id=eq.${ctx.memberId ?? ctx.staffId}` : str(input, "scope") ? `&scope=eq.${encodeURIComponent(str(input, "scope"))}` : ""}`;
+    const res = await restPatch("operator_memory", filter, {
+      value: storedValue,
       updated_at: (/* @__PURE__ */ new Date()).toISOString()
     });
     if (!res.ok) return fail("memory_update_failed", res.error ?? "memory update failed");
     return { ok: true, data: { memory: firstRow(res.data), verified: true } };
   },
-  "memory.delete": async (_ctx, input) => {
-    const id = str(input, "id");
-    if (!id) return fail("invalid_memory", "id is required");
-    const res = await restDelete("operator_memory", `id=eq.${id}`);
+  "memory.delete": async (ctx, input) => {
+    const id = str(input, "id").trim();
+    const key = str(input, "key").trim();
+    if (!id && !key) return fail("invalid_memory", "id or key is required");
+    const filter = id ? `id=eq.${id}` : `key=eq.${encodeURIComponent(key)}${ctx.channel === "member_ai" ? `&scope=eq.member&scope_id=eq.${ctx.memberId ?? ctx.staffId}` : str(input, "scope") ? `&scope=eq.${encodeURIComponent(str(input, "scope"))}` : ""}`;
+    const res = await restDelete("operator_memory", filter);
     if (!res.ok) return fail("memory_delete_failed", res.error ?? "memory delete failed");
-    return { ok: true, data: { deleted: true, id } };
+    return { ok: true, data: { deleted: true, id: id || key } };
   },
   "campaign.list": async (_ctx, input) => {
     const status = str(input, "status", "");
@@ -2154,11 +2159,22 @@ async function rateLimitExceeded(ctx, tool) {
   const perTaskCap = Math.max(rpm * 3, 10);
   return result.data.length >= perTaskCap;
 }
+function encodeToolName(name) {
+  return name.replace(/[^a-zA-Z0-9_-]/g, "__");
+}
+function resolveToolByApiName(map, apiName) {
+  const exact = map.get(apiName);
+  if (exact) return exact;
+  for (const row of map.values()) {
+    if (encodeToolName(row.name) === apiName) return row;
+  }
+  return void 0;
+}
 function toToolSchemas(rows, allowedNames) {
   return rows.filter((row) => row.enabled && Boolean(handlers[row.name]) && (!allowedNames || allowedNames.has(row.name))).map((row) => ({
     type: "function",
     function: {
-      name: row.name,
+      name: encodeToolName(row.name),
       description: row.description,
       parameters: row.input_schema
     }
@@ -2184,6 +2200,9 @@ async function executeTool(ctx, tool, rawArguments) {
     input = parsed;
   } catch (error) {
     return finish(fail("invalid_json", `arguments are not valid JSON: ${error.message.slice(0, 160)}`));
+  }
+  if ((tool.name === "memory.save" || tool.name === "memory.update") && typeof input.value === "string") {
+    input = { ...input, value: { text: input.value } };
   }
   const schemaError = validateAgainstSchema(tool.input_schema, input);
   if (schemaError) return finish(fail("schema_validation", schemaError));
@@ -2468,11 +2487,15 @@ async function processTask(args) {
   const explicitProv = isValidProviderId(task.provider) ? task.provider : isValidProviderId(context.preferredProvider) ? context.preferredProvider : void 0;
   const explicitMod = task.model && task.model.trim() || context.preferredModel && context.preferredModel.trim() || void 0;
   const policyRole = channel === "member_ai" ? "primary_reasoning" : department.routingRole;
+  const rawAttachments = Array.isArray(input.attachments) ? input.attachments.filter(
+    (a) => a && typeof a.mimeType === "string" && typeof a.base64Data === "string" && a.base64Data.length > 0
+  ) : [];
   const routingDecision = resolveModelRoute({
     explicitProvider: explicitProv,
     explicitModel: explicitMod,
     policyKey: explicitProv ? void 0 : policyRole,
     needsTools: true,
+    needsVision: rawAttachments.length > 0,
     policy: routingConfig,
     catalog
   });
@@ -2544,7 +2567,16 @@ async function processTask(args) {
     if (!text) continue;
     messages.push({ role: direction === "inbound" ? "user" : "assistant", content: text.slice(0, 2e3) });
   }
-  messages.push({ role: "user", content: buildTaskInstruction(task.task_type, input) });
+  messages.push({
+    role: "user",
+    content: buildTaskInstruction(task.task_type, input),
+    ...rawAttachments.length > 0 ? {
+      attachments: rawAttachments.map((a) => ({
+        mimeType: String(a.mimeType),
+        base64Data: String(a.base64Data)
+      }))
+    } : {}
+  });
   const toolSchemas = toToolSchemas(toolRows);
   const approvedActionId = typeof input._approved_action_id === "string" ? input._approved_action_id : null;
   const toolCtx = {
@@ -2557,7 +2589,8 @@ async function processTask(args) {
     channel,
     policy,
     department,
-    approvedActionId
+    approvedActionId,
+    memberId: context.member ? String(context.member.id ?? "") : task.requester_profile_id ?? null
   };
   let lastContent = "";
   let totalInput = 0;
@@ -2573,7 +2606,7 @@ async function processTask(args) {
         return { task_id: task.id, outcome: "cancelled", reason: "cancelled_mid_flight" };
       }
       const fallbackSpec = catalog.find(
-        (c) => c.provider !== provider && c.enabled && !["billing_error", "auth_error", "unavailable"].includes(c.health) && c.supportsTools
+        (c) => (c.provider !== provider || c.model !== model) && c.enabled && !["billing_error", "auth_error", "unavailable"].includes(c.health) && c.supportsTools && (rawAttachments.length === 0 || c.supportsVision)
       );
       const routed = await callWithRouting(
         {
@@ -2642,7 +2675,7 @@ async function processTask(args) {
         if (await isTaskCancelled(task.id)) {
           return { task_id: task.id, outcome: "cancelled", reason: "cancelled_before_tool" };
         }
-        const tool = toolByName.get(call.function.name);
+        const tool = resolveToolByApiName(toolByName, call.function.name);
         if (!tool) {
           messages.push({
             role: "tool",
@@ -2659,8 +2692,8 @@ async function processTask(args) {
         else toolsFailed += 1;
         stepTrace.push({
           id: `tool-${toolsExecuted}`,
-          label: `${call.function.name}`,
-          tool: call.function.name,
+          label: `${tool.name}`,
+          tool: tool.name,
           status: execution.ok ? "completed" : execution.code === "approval_required" ? "awaiting_approval" : "failed",
           verified: execution.ok
         });
@@ -2688,10 +2721,10 @@ async function processTask(args) {
           }
           const approval = await admin.rpc("operator_request_approval", {
             p_task: task.id,
-            p_action: call.function.name,
+            p_action: tool.name,
             p_required_role: tool.risk_class === "restricted" ? "ceo" : "admin",
             p_detail: {
-              tool: call.function.name,
+              tool: tool.name,
               arguments: parsedArgs,
               risk_class: tool.risk_class ?? "approval_required",
               reason: execution.error ?? "Human approval required"
@@ -2705,7 +2738,7 @@ async function processTask(args) {
             p_actor_type: "staff",
             p_resource_type: "approval",
             p_resource_id: approval.data ? String(approval.data) : null,
-            p_details: { tool: call.function.name, department: deptSlug }
+            p_details: { tool: tool.name, department: deptSlug }
           });
           return {
             task_id: task.id,
@@ -2713,7 +2746,7 @@ async function processTask(args) {
             department: deptSlug,
             provider: result.provider,
             model: result.model,
-            tool: call.function.name,
+            tool: tool.name,
             approval_id: approval.data ?? null
           };
         }

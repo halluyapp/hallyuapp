@@ -129,6 +129,12 @@ interface WebRecorderState {
   chunks: any[];
   startedAt: number;
   mimeType: string;
+  meterTimer?: ReturnType<typeof setInterval>;
+  audioCtx?: any;
+}
+
+export interface StartVoiceNoteOptions {
+  onLevel?: (level: number) => void;
 }
 
 let nativeRecording: Audio.Recording | null = null;
@@ -139,7 +145,23 @@ export function isRecordingVoiceNote(): boolean {
   return Boolean(nativeRecording) || Boolean(webRecorder);
 }
 
-export async function startVoiceNote(): Promise<void> {
+function cleanupWebMetering(state: WebRecorderState | null) {
+  if (!state) return;
+  if (state.meterTimer) {
+    clearInterval(state.meterTimer);
+    state.meterTimer = undefined;
+  }
+  if (state.audioCtx) {
+    try {
+      void state.audioCtx.close?.();
+    } catch {
+      // ignore
+    }
+    state.audioCtx = undefined;
+  }
+}
+
+export async function startVoiceNote(options?: StartVoiceNoteOptions): Promise<void> {
   if (isRecordingVoiceNote()) return;
 
   if (Platform.OS === 'web') {
@@ -155,12 +177,48 @@ export async function startVoiceNote(): Promise<void> {
       if (event?.data?.size) chunks.push(event.data);
     };
     recorder.start();
+
+    let meterTimer: ReturnType<typeof setInterval> | undefined;
+    let audioCtx: any;
+    if (options?.onLevel) {
+      try {
+        const AudioCtxCtor = (globalThis as any).AudioContext || (globalThis as any).webkitAudioContext;
+        if (AudioCtxCtor) {
+          audioCtx = new AudioCtxCtor();
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 256;
+          source.connect(analyser);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          meterTimer = setInterval(() => {
+            try {
+              analyser.getByteTimeDomainData(data);
+              let sum = 0;
+              for (let i = 0; i < data.length; i += 1) {
+                const v = (data[i] - 128) / 128;
+                sum += v * v;
+              }
+              const rms = Math.sqrt(sum / data.length);
+              const normalized = Math.min(1, Math.max(0, rms * 3.2));
+              options.onLevel?.(normalized);
+            } catch {
+              // ignore metering error
+            }
+          }, 80);
+        }
+      } catch {
+        // Web Audio metering unavailable; recording still proceeds
+      }
+    }
+
     webRecorder = {
       recorder,
       stream,
       chunks,
       startedAt: Date.now(),
       mimeType: String(recorder.mimeType || 'audio/webm'),
+      meterTimer,
+      audioCtx,
     };
     return;
   }
@@ -171,7 +229,19 @@ export async function startVoiceNote(): Promise<void> {
   }
   await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
   const recording = new Audio.Recording();
-  await recording.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+  await recording.prepareToRecordAsync({
+    ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
+    isMeteringEnabled: true,
+  });
+  if (options?.onLevel) {
+    recording.setProgressUpdateInterval(90);
+    recording.setOnRecordingStatusUpdate((status) => {
+      if (status.isRecording && typeof status.metering === 'number') {
+        const normalized = Math.max(0, Math.min(1, (status.metering + 60) / 60));
+        options.onLevel?.(normalized);
+      }
+    });
+  }
   await recording.startAsync();
   nativeRecording = recording;
   nativeStartedAt = Date.now();
@@ -200,8 +270,10 @@ function base64FromBytes(bytes: Uint8Array): string {
 
 export async function stopVoiceNote(): Promise<VoiceClip> {
   if (webRecorder) {
-    const { recorder, stream, chunks, startedAt, mimeType } = webRecorder;
+    const state = webRecorder;
+    const { recorder, stream, chunks, startedAt, mimeType } = state;
     webRecorder = null;
+    cleanupWebMetering(state);
     const stopped = new Promise<void>((resolve) => {
       recorder.onstop = () => resolve();
     });
@@ -240,8 +312,10 @@ export async function stopVoiceNote(): Promise<VoiceClip> {
 
 export async function cancelVoiceNote(): Promise<void> {
   if (webRecorder) {
-    const { recorder, stream } = webRecorder;
+    const state = webRecorder;
+    const { recorder, stream } = state;
     webRecorder = null;
+    cleanupWebMetering(state);
     try {
       recorder.stop();
     } catch {

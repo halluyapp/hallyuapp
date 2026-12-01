@@ -55,16 +55,27 @@ export async function loadScopedMemories(
       return true;
     })
     .slice(0, MAX_MEMORIES)
-    .map((row) => ({
-      id: String(row.id),
-      key: String(row.key ?? ''),
-      value: String(row.value ?? '').slice(0, 500),
-      memoryClass: String(row.memory_class ?? 'operational'),
-      provenanceKind: String(row.provenance_kind ?? 'system_fact'),
-      aclRole: String(row.acl_role ?? 'admin'),
-      visibility: String(row.visibility ?? 'admin_only'),
-      confirmed: Boolean(row.confirmed_by_owner),
-    }));
+    .map((row) => {
+      const rawVal = row.value;
+      const valueText =
+        typeof rawVal === 'string'
+          ? rawVal
+          : rawVal && typeof rawVal === 'object' && typeof (rawVal as Record<string, unknown>).text === 'string'
+            ? String((rawVal as Record<string, unknown>).text)
+            : rawVal !== null && rawVal !== undefined
+              ? JSON.stringify(rawVal)
+              : '';
+      return {
+        id: String(row.id),
+        key: String(row.key ?? ''),
+        value: valueText.slice(0, 500),
+        memoryClass: String(row.memory_class ?? 'operational'),
+        provenanceKind: String(row.provenance_kind ?? 'system_fact'),
+        aclRole: String(row.acl_role ?? 'admin'),
+        visibility: String(row.visibility ?? 'admin_only'),
+        confirmed: Boolean(row.confirmed_by_owner),
+      };
+    });
 }
 
 export async function assembleTaskContext(params: {

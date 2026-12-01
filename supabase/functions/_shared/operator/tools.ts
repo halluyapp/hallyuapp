@@ -8,8 +8,10 @@
 import type { AdminClient } from '../supabase.ts';
 import type { ToolSchema } from './providers.ts';
 import {
+  encodeToolName,
   evaluateToolPermission,
   isSafeResearchUrl,
+  matchesApiToolName,
   redactSecrets,
   validateCampaignWindows,
   validateExecutionPlan,
@@ -57,6 +59,7 @@ export interface ToolContext {
   policy: Policy;
   department?: DepartmentConfig | null;
   approvedActionId?: string | null;
+  memberId?: string | null;
 }
 
 export interface ToolOutcome {
@@ -749,20 +752,45 @@ const handlers: Record<string, Handler> = {
 
   'memory.save': async (ctx, input) => {
     const key = str(input, 'key').trim();
-    const value = str(input, 'value').trim();
-    if (!key || !value) return fail('invalid_memory', 'key and value are required');
-    const scope = ctx.channel === 'member_ai' ? 'member' : str(input, 'scope', 'operator');
-    const aclRole = ctx.channel === 'member_ai' ? 'member' : str(input, 'acl_role', 'admin');
+    const rawVal = input.value;
+    const textVal =
+      typeof rawVal === 'string'
+        ? rawVal.trim()
+        : rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
+          ? typeof (rawVal as Record<string, unknown>).text === 'string'
+            ? String((rawVal as Record<string, unknown>).text).trim()
+            : JSON.stringify(rawVal)
+          : '';
+    if (!key || !textVal) return fail('invalid_memory', 'key and value are required');
+    const storedValue =
+      rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
+        ? rawVal
+        : { text: textVal.slice(0, 1000) };
+    const requestedScope = str(input, 'scope', ctx.channel === 'member_ai' ? 'member' : 'operational');
+    const validScopes = new Set(['member', 'admin', 'operational', 'platform', 'research']);
+    const scope = ctx.channel === 'member_ai'
+      ? 'member'
+      : validScopes.has(requestedScope)
+        ? requestedScope
+        : 'operational';
+    const requestedAcl = str(input, 'acl_role', 'admin');
+    const aclRole = ctx.channel === 'member_ai'
+      ? 'member'
+      : ['member', 'moderator', 'admin'].includes(requestedAcl)
+        ? requestedAcl
+        : 'admin';
+    const visibility = aclRole === 'member' ? 'owner_only' : aclRole === 'moderator' ? 'moderator_safe' : 'admin_only';
+    const scopeId = str(input, 'scope_id', '') || (scope === 'member' ? (ctx.memberId ?? ctx.staffId) : null);
     const res = await restInsert('operator_memory', {
       scope,
-      scope_id: str(input, 'scope_id', '') || null,
+      scope_id: scopeId,
       key: key.slice(0, 120),
-      value: value.slice(0, 1000),
+      value: storedValue,
       category: str(input, 'category', 'fact'),
       memory_class: str(input, 'memory_class', ctx.channel === 'member_ai' ? 'community_context' : 'operational'),
       provenance_kind: str(input, 'provenance_kind', 'model_inference'),
       acl_role: aclRole,
-      visibility: aclRole === 'member' ? 'member' : 'admin_only',
+      visibility,
       confirmed_by_owner: ctx.channel === 'admin_control',
       created_by: ctx.staffId,
     });
@@ -771,37 +799,63 @@ const handlers: Record<string, Handler> = {
   },
 
   'memory.search': async (ctx, input) => {
-    const q = str(input, 'query').replace(/[%,()]/g, ' ').trim();
+    const q = str(input, 'query').trim().toLowerCase();
     const acl = ctx.channel === 'admin_control' ? '' : '&acl_role=eq.member';
-    const filter = q
-      ? `or=(key.ilike.*${encodeURIComponent(q)}*,value.ilike.*${encodeURIComponent(q)}*)`
-      : 'order=updated_at.desc';
     const res = await restSelect(
       'operator_memory',
-      `select=id,key,value,memory_class,provenance_kind,acl_role,confirmed_by_owner,updated_at&archived_at=is.null&${filter}${acl}&limit=15`,
+      `select=id,scope,scope_id,key,value,memory_class,provenance_kind,acl_role,visibility,confirmed_by_owner,updated_at&archived_at=is.null&order=updated_at.desc${acl}&limit=60`,
     );
     if (!res.ok) return fail('memory_search_failed', res.error ?? 'memory search failed');
-    return { ok: true, data: { memories: res.data ?? [] } };
+    const rows = asArray<Record<string, unknown>>(res.data);
+    const filtered = (q
+      ? rows.filter((row) => {
+          const valObj = row.value as Record<string, unknown> | string | null;
+          const valStr = typeof valObj === 'string' ? valObj : valObj && typeof valObj === 'object' ? JSON.stringify(valObj) : '';
+          return String(row.key ?? '').toLowerCase().includes(q) || valStr.toLowerCase().includes(q);
+        })
+      : rows
+    ).slice(0, 15);
+    return { ok: true, data: { memories: filtered } };
   },
 
-  'memory.update': async (_ctx, input) => {
-    const id = str(input, 'id');
-    const value = str(input, 'value').trim();
-    if (!id || !value) return fail('invalid_memory', 'id and value are required');
-    const res = await restPatch('operator_memory', `id=eq.${id}`, {
-      value: value.slice(0, 1000),
+  'memory.update': async (ctx, input) => {
+    const id = str(input, 'id').trim();
+    const key = str(input, 'key').trim();
+    const rawVal = input.value;
+    const textVal =
+      typeof rawVal === 'string'
+        ? rawVal.trim()
+        : rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
+          ? typeof (rawVal as Record<string, unknown>).text === 'string'
+            ? String((rawVal as Record<string, unknown>).text).trim()
+            : JSON.stringify(rawVal)
+          : '';
+    if ((!id && !key) || !textVal) return fail('invalid_memory', 'id or key and value are required');
+    const storedValue =
+      rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
+        ? rawVal
+        : { text: textVal.slice(0, 1000) };
+    const filter = id
+      ? `id=eq.${id}`
+      : `key=eq.${encodeURIComponent(key)}${ctx.channel === 'member_ai' ? `&scope=eq.member&scope_id=eq.${ctx.memberId ?? ctx.staffId}` : str(input, 'scope') ? `&scope=eq.${encodeURIComponent(str(input, 'scope'))}` : ''}`;
+    const res = await restPatch('operator_memory', filter, {
+      value: storedValue,
       updated_at: new Date().toISOString(),
     });
     if (!res.ok) return fail('memory_update_failed', res.error ?? 'memory update failed');
     return { ok: true, data: { memory: firstRow(res.data), verified: true } };
   },
 
-  'memory.delete': async (_ctx, input) => {
-    const id = str(input, 'id');
-    if (!id) return fail('invalid_memory', 'id is required');
-    const res = await restDelete('operator_memory', `id=eq.${id}`);
+  'memory.delete': async (ctx, input) => {
+    const id = str(input, 'id').trim();
+    const key = str(input, 'key').trim();
+    if (!id && !key) return fail('invalid_memory', 'id or key is required');
+    const filter = id
+      ? `id=eq.${id}`
+      : `key=eq.${encodeURIComponent(key)}${ctx.channel === 'member_ai' ? `&scope=eq.member&scope_id=eq.${ctx.memberId ?? ctx.staffId}` : str(input, 'scope') ? `&scope=eq.${encodeURIComponent(str(input, 'scope'))}` : ''}`;
+    const res = await restDelete('operator_memory', filter);
     if (!res.ok) return fail('memory_delete_failed', res.error ?? 'memory delete failed');
-    return { ok: true, data: { deleted: true, id } };
+    return { ok: true, data: { deleted: true, id: id || key } };
   },
 
   'campaign.list': async (_ctx, input) => {
@@ -1103,13 +1157,24 @@ export async function rateLimitExceeded(ctx: ToolContext, tool: ToolRow): Promis
   return result.data.length >= perTaskCap;
 }
 
+export { encodeToolName };
+
+export function resolveToolByApiName(map: Map<string, ToolRow>, apiName: string): ToolRow | undefined {
+  const exact = map.get(apiName);
+  if (exact) return exact;
+  for (const row of map.values()) {
+    if (matchesApiToolName(row.name, apiName)) return row;
+  }
+  return undefined;
+}
+
 export function toToolSchemas(rows: ToolRow[], allowedNames?: Set<string>): ToolSchema[] {
   return rows
     .filter((row) => row.enabled && Boolean(handlers[row.name]) && (!allowedNames || allowedNames.has(row.name)))
     .map((row) => ({
       type: 'function' as const,
       function: {
-        name: row.name,
+        name: encodeToolName(row.name),
         description: row.description,
         parameters: row.input_schema,
       },
@@ -1148,6 +1213,10 @@ export async function executeTool(
     input = parsed as Record<string, unknown>;
   } catch (error) {
     return finish(fail('invalid_json', `arguments are not valid JSON: ${(error as Error).message.slice(0, 160)}`));
+  }
+
+  if ((tool.name === 'memory.save' || tool.name === 'memory.update') && typeof input.value === 'string') {
+    input = { ...input, value: { text: input.value } };
   }
 
   const schemaError = validateAgainstSchema(tool.input_schema, input);

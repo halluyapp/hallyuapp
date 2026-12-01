@@ -302,7 +302,11 @@ export async function callWithRouting(
         : null,
     };
   } catch (primaryErr) {
-    if (!allowFailover || !failoverTarget || failoverTarget.provider === decision.servedProvider) {
+    if (
+      !allowFailover ||
+      !failoverTarget ||
+      (failoverTarget.provider === decision.servedProvider && failoverTarget.model === decision.servedModel)
+    ) {
       throw primaryErr;
     }
     const secondary = await callProvider({

@@ -172,27 +172,6 @@ export function resolveModelRoute(req: RoutingRequest): RoutingDecision {
     };
   }
 
-  // Try another enabled model on the SAME provider first if only capability differs
-  const sameProviderAlt = req.catalog.find(
-    (s) => s.provider === requestedProvider && isSpecUsable(s, req),
-  );
-  if (sameProviderAlt) {
-    decisionPath.push(`same_provider_alt:${sameProviderAlt.provider}:${sameProviderAlt.model}`);
-    return {
-      ok: true,
-      requestedProvider,
-      requestedModel,
-      servedProvider: sameProviderAlt.provider,
-      servedModel: sameProviderAlt.model,
-      fallbackUsed: false,
-      modelSubstituted: true,
-      substitutionReason: primaryMatch
-        ? `requested_model_${primaryMatch.health}_or_missing_capability`
-        : 'requested_model_not_in_catalog',
-      decisionPath,
-    };
-  }
-
   if (!req.policy.allowFallback) {
     decisionPath.push('fallback_disallowed_by_policy');
     return {
@@ -209,10 +188,12 @@ export function resolveModelRoute(req: RoutingRequest): RoutingDecision {
     };
   }
 
-  const candidateFallback = fallbackTarget
+  const candidateFallback = fallbackTarget && (fallbackTarget.provider !== requestedProvider || fallbackTarget.model !== requestedModel)
     ? req.catalog.find((s) => s.provider === fallbackTarget.provider && s.model === fallbackTarget.model && isSpecUsable(s, req))
     : undefined;
-  const anyUsable = candidateFallback ?? req.catalog.find((s) => s.provider !== requestedProvider && isSpecUsable(s, req));
+  const anyUsable =
+    candidateFallback ??
+    req.catalog.find((s) => (s.provider !== requestedProvider || s.model !== requestedModel) && isSpecUsable(s, req));
 
   if (anyUsable) {
     decisionPath.push(`policy_failover:${anyUsable.provider}:${anyUsable.model}`);
@@ -807,3 +788,12 @@ export function isBallotWindowOpen(
   if (closesAt && !Number.isFinite(closeMs)) return false;
   return nowMs >= openMs && nowMs < closeMs;
 }
+
+export function encodeToolName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_-]/g, '__');
+}
+
+export function matchesApiToolName(canonicalName: string, apiName: string): boolean {
+  return canonicalName === apiName || encodeToolName(canonicalName) === apiName;
+}
+

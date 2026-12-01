@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -12,6 +14,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { VoiceReplyButton } from '../components/ai/AiRichCards';
+import { type ComposerImageAttachment } from '../components/operator/OperatorComposer';
 import { Markdown } from '../components/ui/Markdown';
 import { Screen } from '../components/ui/Screen';
 import { Text } from '../components/ui/Text';
@@ -19,6 +23,7 @@ import { useToast } from '../components/ui/Toast';
 import { TopBar } from '../components/ui/TopBar';
 import { colors, radius, space } from '../constants/theme';
 import { NARI_DEFAULT_MODEL, NARI_MODELS, gatewayChatStream, GatewayError } from '../lib/api/aiGateway';
+import { pickImageAttachment } from '../lib/api/imagePick';
 import { buildNariSystemPrompt, fetchNariIdentity, type NariIdentity } from '../lib/api/nariIdentity';
 import {
   createNariThread,
@@ -30,18 +35,18 @@ import {
   type NariChatMessage,
   type NariThread,
 } from '../lib/api/nariChat';
-import { haptic, useRequireMember } from '../lib/hooks';
+import { cancelVoiceNote, startVoiceNote, stopVoiceNote, stopVoicePlayback, voiceApi } from '../lib/api/voice';
 import { timeAgo } from '../lib/format';
+import { haptic, useRequireMember } from '../lib/hooks';
 
 type UiMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   model?: string | null;
+  imageUri?: string | null;
   pending?: boolean;
 };
-
-
 
 export default function NariChatScreen() {
   const insets = useSafeAreaInsets();
@@ -51,14 +56,18 @@ export default function NariChatScreen() {
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [draft, setDraft] = useState('');
+  const [imageAttachment, setImageAttachment] = useState<ComposerImageAttachment | null>(null);
   const [sending, setSending] = useState(false);
-  const [thinking, setThinking] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<'idle' | 'recording' | 'sending'>('idle');
   const [model, setModel] = useState(NARI_DEFAULT_MODEL);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [threads, setThreads] = useState<NariThread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
-  const [bootError, setBootError] = useState<string | null>(null);
+  const [drawerSearch, setDrawerSearch] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const listRef = useRef<FlatList<UiMessage>>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -75,10 +84,14 @@ export default function NariChatScreen() {
   }, [messages]);
 
   useEffect(() => {
-    // Nari's constitution + knowledge come from the backend source of truth (migration 102).
     void fetchNariIdentity().then((identity) => {
       identityRef.current = identity;
     });
+    return () => {
+      abortRef.current?.abort();
+      void cancelVoiceNote();
+      void stopVoicePlayback();
+    };
   }, []);
 
   const scrollToEnd = useCallback((animated = true) => {
@@ -90,11 +103,16 @@ export default function NariChatScreen() {
     try {
       setThreads(await listNariThreads());
     } catch {
-      // drawer stays usable even if refresh fails
+      // drawer stays usable
     } finally {
       setThreadsLoading(false);
     }
   }, []);
+
+  const filteredThreads = useMemo(() => {
+    const q = drawerSearch.trim().toLowerCase();
+    return q ? threads.filter((t) => t.title.toLowerCase().includes(q)) : threads;
+  }, [drawerSearch, threads]);
 
   const openThread = useCallback(
     async (thread: NariThread) => {
@@ -112,7 +130,6 @@ export default function NariChatScreen() {
             model: r.model,
           })),
         );
-        setBootError(null);
         scrollToEnd(false);
       } catch (err) {
         toast.show({
@@ -125,10 +142,11 @@ export default function NariChatScreen() {
   );
 
   const startNewChat = useCallback(() => {
+    abortRef.current?.abort();
     setDrawerOpen(false);
     setThreadId(null);
     setMessages([]);
-    setBootError(null);
+    setImageAttachment(null);
     haptic.select();
   }, []);
 
@@ -149,11 +167,16 @@ export default function NariChatScreen() {
   );
 
   const runTurn = useCallback(
-    async (history: UiMessage[], activeThreadId: string | null, userText: string, saveUser = true) => {
-      setThinking(true);
+    async (
+      history: UiMessage[],
+      activeThreadId: string | null,
+      userText: string,
+      saveUser = true,
+      attachedImg?: ComposerImageAttachment | null,
+    ) => {
       setSending(true);
       const assistantId = `local-assistant-${Date.now()}`;
-      setMessages([...history, { id: assistantId, role: 'assistant', content: '', pending: true }]);
+      setMessages([...history, { id: assistantId, role: 'assistant', content: '', model, pending: true }]);
       scrollToEnd();
 
       const controller = new AbortController();
@@ -161,8 +184,6 @@ export default function NariChatScreen() {
       let tid = activeThreadId;
 
       try {
-        // Persist the member's turn before the model call, so an interrupted run never
-        // silently loses what they said. Regeneration does not re-save the user message.
         if (!tid) {
           const thread = await createNariThread(userText.slice(0, 60) || 'New chat', model);
           tid = thread.id;
@@ -170,20 +191,14 @@ export default function NariChatScreen() {
         }
         if (saveUser) await saveNariMessage(tid, 'user', userText);
 
-        let firstToken = true;
         const result = await gatewayChatStream({
           model,
           system: buildNariSystemPrompt(identityRef.current),
-          history: history
-            .slice(-24)
-            .map((m) => ({ role: m.role, content: m.content })),
+          history: history.slice(-24).map((m) => ({ role: m.role, content: m.content })),
+          images: attachedImg ? [{ mimeType: attachedImg.mimeType, base64Data: attachedImg.base64Data }] : undefined,
           signal: controller.signal,
           idempotencyKey: `nari-${tid}-${Date.now()}`,
           onDelta: (text) => {
-            if (firstToken) {
-              firstToken = false;
-              setThinking(false);
-            }
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + text } : m)),
             );
@@ -191,24 +206,22 @@ export default function NariChatScreen() {
         });
 
         const content = result.content.trim() || '…';
+        const servedModel = result.model || model;
         setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, content, pending: false, model } : m)),
+          prev.map((m) => (m.id === assistantId ? { ...m, content, pending: false, model: servedModel } : m)),
         );
         scrollToEnd();
 
-        await saveNariMessage(tid, 'assistant', content, model);
+        await saveNariMessage(tid, 'assistant', content, servedModel);
       } catch (err) {
         const aborted = err instanceof Error && err.name === 'AbortError';
         if (aborted) {
-          // Keep whatever streamed in; it was real output. Mark it complete and persist it.
           const partial = messagesRef.current.find((m) => m.id === assistantId)?.content ?? '';
           if (partial.trim()) {
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, pending: false } : m)),
             );
-            if (tid) {
-              await saveNariMessage(tid, 'assistant', partial, model).catch(() => {});
-            }
+            if (tid) await saveNariMessage(tid, 'assistant', partial, model).catch(() => {});
           } else {
             setMessages((prev) => prev.filter((m) => m.id !== assistantId));
           }
@@ -221,37 +234,82 @@ export default function NariChatScreen() {
                 : 'Nari could not answer right now.';
           setMessages((prev) =>
             prev
-              .map((m) =>
-                m.id === assistantId
-                  ? { ...m, content: `⚠︎ ${message}`, pending: false }
-                  : m,
-              )
+              .map((m) => (m.id === assistantId ? { ...m, content: `⚠︎ ${message}`, pending: false } : m))
               .filter((m) => m.content !== '' || m.id === assistantId),
           );
           toast.show({ message, tone: 'danger' });
         }
       } finally {
         abortRef.current = null;
-        setThinking(false);
         setSending(false);
       }
     },
     [model, scrollToEnd, toast],
   );
 
-  const handleSend = useCallback(() => {
-    const text = draft.trim();
-    if (!text || sending) return;
-    requireMember('chat with Nari', () => {
-      haptic.light();
-      setDraft('');
-      const userMsg: UiMessage = { id: `local-user-${Date.now()}`, role: 'user', content: text };
-      const history = [...messages, userMsg];
-      setMessages(history);
-      scrollToEnd();
-      void runTurn(history, threadId, text);
+  const handleSend = useCallback(
+    (overrideText?: string) => {
+      const text = (overrideText ?? draft).trim() || (imageAttachment ? 'What is in this image?' : '');
+      if (!text || sending) return;
+      const img = overrideText ? null : imageAttachment;
+      requireMember('chat with Nari', () => {
+        haptic.light();
+        if (overrideText === undefined) setDraft('');
+        setImageAttachment(null);
+        const userMsg: UiMessage = {
+          id: `local-user-${Date.now()}`,
+          role: 'user',
+          content: text,
+          imageUri: img?.uri ?? null,
+        };
+        const history = [...messages, userMsg];
+        setMessages(history);
+        scrollToEnd();
+        void runTurn(history, threadId, text, true, img);
+      });
+    },
+    [draft, imageAttachment, messages, requireMember, runTurn, scrollToEnd, sending, threadId],
+  );
+
+  const handleAttachImage = () =>
+    requireMember('send images to Nari', async () => {
+      try {
+        const picked = await pickImageAttachment();
+        if (picked) {
+          setImageAttachment(picked);
+          haptic.select();
+        }
+      } catch (err) {
+        toast.show({ message: err instanceof Error ? err.message : 'Could not attach image', tone: 'danger' });
+      }
     });
-  }, [draft, messages, requireMember, runTurn, scrollToEnd, sending, threadId]);
+
+  const handleVoice = () =>
+    requireMember('send voice notes to Nari', async () => {
+      if (voicePhase === 'sending') return;
+      if (voicePhase === 'idle') {
+        try {
+          await startVoiceNote();
+          haptic.medium();
+          setVoicePhase('recording');
+        } catch (err) {
+          toast.show({ message: err instanceof Error ? err.message : 'Could not start recording', tone: 'danger' });
+        }
+        return;
+      }
+      setVoicePhase('sending');
+      try {
+        const clip = await stopVoiceNote();
+        const res = await voiceApi.transcribe(clip.audioBase64, clip.mimeType);
+        const transcript = res.transcript?.trim();
+        if (!transcript) throw new Error('Could not hear speech clearly. Try again.');
+        setVoicePhase('idle');
+        handleSend(transcript);
+      } catch (err) {
+        toast.show({ message: err instanceof Error ? err.message : 'Voice note failed', tone: 'danger' });
+        setVoicePhase('idle');
+      }
+    });
 
   const handleRegenerate = useCallback(() => {
     if (sending) return;
@@ -279,6 +337,7 @@ export default function NariChatScreen() {
     if (mine) {
       return (
         <View style={[styles.bubbleWrap, styles.bubbleWrapMine]}>
+          {item.imageUri ? <Image source={{ uri: item.imageUri }} style={styles.msgImage} resizeMode="cover" /> : null}
           <View style={[styles.bubble, styles.bubbleMine]}>
             <Text variant="body" style={{ color: colors.onAccent }}>
               {item.content}
@@ -287,6 +346,7 @@ export default function NariChatScreen() {
         </View>
       );
     }
+    const label = NARI_MODELS.find((m) => m.id === (item.model || model))?.label ?? activeModelMeta.label;
     return (
       <View style={[styles.bubbleWrap, styles.bubbleWrapTheirs]}>
         <View style={[styles.bubble, styles.bubbleTheirs]}>
@@ -304,8 +364,23 @@ export default function NariChatScreen() {
         {!item.pending && item.content ? (
           <View style={styles.msgActions}>
             <Text variant="caption" tone="tertiary" style={{ fontSize: 10 }}>
-              {activeModelMeta.label}
+              {label}
             </Text>
+            <Pressable
+              onPress={async () => {
+                await Clipboard.setStringAsync(item.content);
+                haptic.light();
+                setCopiedId(item.id);
+                setTimeout(() => setCopiedId(null), 1500);
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Copy answer"
+              style={styles.msgActionBtn}
+            >
+              <Ionicons name={copiedId === item.id ? 'checkmark' : 'copy-outline'} size={13} color={colors.textSecondary} />
+            </Pressable>
+            <VoiceReplyButton text={item.content} />
             {item.id === lastAssistantId ? (
               <Pressable
                 onPress={handleRegenerate}
@@ -326,13 +401,15 @@ export default function NariChatScreen() {
     );
   };
 
+  const canSubmit = Boolean(draft.trim() || imageAttachment);
+
   return (
     <Screen
       header={
         <TopBar
           mode="stack"
           title="Nari"
-          subtitle={`${activeModelMeta.label} · raw AI, in-app`}
+          subtitle={`${activeModelMeta.label} · real-time streaming`}
           left={
             <Pressable
               onPress={() => {
@@ -348,18 +425,23 @@ export default function NariChatScreen() {
             </Pressable>
           }
           right={
-            <Pressable
-              onPress={() => setModelSheetOpen(true)}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="Choose AI model"
-              style={styles.modelChip}
-            >
-              <Ionicons name="sparkles" size={12} color={colors.accent} />
-              <Text variant="caption" style={{ color: colors.accent, fontWeight: '700', fontSize: 11 }}>
-                {activeModelMeta.label}
-              </Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Pressable onPress={startNewChat} hitSlop={8} accessibilityRole="button" accessibilityLabel="New chat" style={styles.headerBtn}>
+                <Ionicons name="create-outline" size={17} color={colors.textPrimary} />
+              </Pressable>
+              <Pressable
+                onPress={() => setModelSheetOpen(true)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Choose AI model"
+                style={styles.modelChip}
+              >
+                <Ionicons name="sparkles" size={12} color={colors.accent} />
+                <Text variant="caption" style={{ color: colors.accent, fontWeight: '700', fontSize: 11 }}>
+                  {activeModelMeta.label}
+                </Text>
+              </Pressable>
+            </View>
           }
         />
       }
@@ -385,8 +467,7 @@ export default function NariChatScreen() {
               </View>
               <Text variant="titleSmall">Talk to Nari</Text>
               <Text variant="caption" tone="secondary" align="center" style={{ maxWidth: 320 }}>
-                Your private AI chat on real models — Claude, GPT and Gemini. Drama picks, industry questions,
-                or anything at all.
+                Your private AI chat across Claude, GPT, and Gemini — text, image vision, and voice notes.
               </Text>
               <View style={styles.starterGrid}>
                 {[
@@ -396,19 +477,7 @@ export default function NariChatScreen() {
                 ].map((prompt) => (
                   <Pressable
                     key={prompt}
-                    onPress={() => {
-                      if (sending) return;
-                      setDraft(prompt);
-                      setTimeout(() => {
-                        setDraft('');
-                        const history: UiMessage[] = [
-                          ...messages,
-                          { id: `local-user-${Date.now()}`, role: 'user', content: prompt },
-                        ];
-                        setMessages(history);
-                        void runTurn(history, threadId, prompt);
-                      }, 60);
-                    }}
+                    onPress={() => handleSend(prompt)}
                     accessibilityRole="button"
                     accessibilityLabel={`Ask Nari: ${prompt}`}
                     style={styles.starterChip}
@@ -424,31 +493,42 @@ export default function NariChatScreen() {
           }
         />
 
+        {imageAttachment ? (
+          <View style={styles.attachBar}>
+            <Image source={{ uri: imageAttachment.uri }} style={styles.attachThumb} resizeMode="cover" />
+            <Text variant="caption" tone="secondary" numberOfLines={1} style={{ flex: 1 }}>
+              {imageAttachment.fileName || 'Image attached · Vision enabled'}
+            </Text>
+            <Pressable onPress={() => setImageAttachment(null)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Remove image">
+              <Ionicons name="close-circle" size={18} color={colors.textTertiary} />
+            </Pressable>
+          </View>
+        ) : null}
+
         <View style={[styles.composerBar, { paddingBottom: Math.max(insets.bottom, space.x2) }]}>
-          {sending ? (
-            <Pressable
-              onPress={handleStop}
-              style={[styles.sendBtn, { backgroundColor: colors.surface2 }]}
-              accessibilityRole="button"
-              accessibilityLabel="Stop generating"
-            >
-              <Ionicons name="stop" size={18} color={colors.textPrimary} />
-            </Pressable>
-          ) : (
-            <Pressable
-              onPress={handleSend}
-              disabled={!draft.trim()}
-              style={[styles.sendBtn, !draft.trim() ? { opacity: 0.4 } : null]}
-              accessibilityRole="button"
-              accessibilityLabel="Send message"
-            >
-              <Ionicons name="arrow-up" size={20} color={colors.onAccent} />
-            </Pressable>
-          )}
+          <Pressable
+            onPress={handleAttachImage}
+            hitSlop={6}
+            style={styles.toolIconBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Attach an image"
+          >
+            <Ionicons name="image-outline" size={20} color={imageAttachment ? colors.accent : colors.textPrimary} />
+          </Pressable>
+          <Pressable
+            onPress={handleVoice}
+            disabled={voicePhase === 'sending'}
+            hitSlop={6}
+            style={[styles.toolIconBtn, voicePhase === 'recording' && { backgroundColor: colors.danger }]}
+            accessibilityRole="button"
+            accessibilityLabel={voicePhase === 'recording' ? 'Stop and send voice note' : 'Record voice note'}
+          >
+            <Ionicons name={voicePhase === 'recording' ? 'stop' : 'mic-outline'} size={20} color={voicePhase === 'recording' ? '#FFFFFF' : colors.textPrimary} />
+          </Pressable>
           <TextInput
             value={draft}
             onChangeText={setDraft}
-            placeholder="Message Nari…"
+            placeholder={voicePhase === 'recording' ? 'Recording voice… tap stop to send' : 'Message Nari…'}
             placeholderTextColor={colors.textTertiary}
             style={styles.input}
             multiline
@@ -463,10 +543,30 @@ export default function NariChatScreen() {
               }
             }}
           />
+          {sending ? (
+            <Pressable
+              onPress={handleStop}
+              style={[styles.sendBtn, { backgroundColor: colors.surface2 }]}
+              accessibilityRole="button"
+              accessibilityLabel="Stop generating"
+            >
+              <Ionicons name="stop" size={18} color={colors.textPrimary} />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => handleSend()}
+              disabled={!canSubmit}
+              style={[styles.sendBtn, !canSubmit ? { opacity: 0.4 } : null]}
+              accessibilityRole="button"
+              accessibilityLabel="Send message"
+            >
+              <Ionicons name="arrow-up" size={20} color={colors.onAccent} />
+            </Pressable>
+          )}
         </View>
       </KeyboardAvoidingView>
 
-      {/* History drawer — ChatGPT-style thread list */}
+      {/* History drawer — ChatGPT-style thread list with search & rename */}
       <Modal visible={drawerOpen} animationType="slide" transparent onRequestClose={() => setDrawerOpen(false)}>
         <View style={styles.drawerScrim}>
           <View style={styles.drawerPanel}>
@@ -494,49 +594,98 @@ export default function NariChatScreen() {
                 </Pressable>
               </View>
             </View>
+            <View style={{ paddingHorizontal: space.margin, paddingBottom: space.x2 }}>
+              <TextInput
+                value={drawerSearch}
+                onChangeText={setDrawerSearch}
+                placeholder="Search saved chats…"
+                placeholderTextColor={colors.textTertiary}
+                style={styles.drawerSearchInput}
+              />
+            </View>
             {threadsLoading ? (
               <View style={{ padding: space.x8 }}>
                 <ActivityIndicator color={colors.accent} />
               </View>
-            ) : threads.length === 0 ? (
+            ) : filteredThreads.length === 0 ? (
               <View style={{ padding: space.x8, alignItems: 'center', gap: space.x2 }}>
                 <Ionicons name="chatbubbles-outline" size={28} color={colors.textTertiary} />
                 <Text variant="caption" tone="secondary">
-                  No chats yet — start one.
+                  {drawerSearch.trim() ? 'No matching chats.' : 'No chats yet — start one.'}
                 </Text>
               </View>
             ) : (
               <FlatList
-                data={threads}
+                data={filteredThreads}
                 keyExtractor={(t) => t.id}
                 contentContainerStyle={{ gap: 2, paddingVertical: space.x2 }}
                 renderItem={({ item }) => (
                   <View style={styles.threadRow}>
-                    <Pressable
-                      onPress={() => void openThread(item)}
-                      style={styles.threadMain}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Open chat ${item.title}`}
-                    >
-                      <Ionicons name="chatbubble-ellipses-outline" size={15} color={colors.textTertiary} />
-                      <View style={{ flex: 1, gap: 1 }}>
-                        <Text variant="label" numberOfLines={1}>
-                          {item.title}
-                        </Text>
-                        <Text variant="caption" tone="tertiary" style={{ fontSize: 10 }}>
-                          {timeAgo(item.updated_at)}
-                        </Text>
+                    {renamingId === item.id ? (
+                      <View style={{ flex: 1, flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                        <TextInput
+                          value={renameText}
+                          onChangeText={setRenameText}
+                          style={[styles.drawerSearchInput, { flex: 1 }]}
+                          autoFocus
+                        />
+                        <Pressable
+                          onPress={async () => {
+                            const next = renameText.trim();
+                            if (next) {
+                              await renameNariThread(item.id, next).catch(() => {});
+                              setThreads((prev) => prev.map((t) => (t.id === item.id ? { ...t, title: next } : t)));
+                            }
+                            setRenamingId(null);
+                          }}
+                          style={styles.drawerAction}
+                        >
+                          <Text variant="caption" style={{ color: colors.onAccent, fontWeight: '700' }}>
+                            Save
+                          </Text>
+                        </Pressable>
                       </View>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => void removeThread(item.id)}
-                      hitSlop={8}
-                      accessibilityRole="button"
-                      accessibilityLabel="Delete chat"
-                      style={styles.threadDelete}
-                    >
-                      <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
-                    </Pressable>
+                    ) : (
+                      <>
+                        <Pressable
+                          onPress={() => void openThread(item)}
+                          style={styles.threadMain}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Open chat ${item.title}`}
+                        >
+                          <Ionicons name="chatbubble-ellipses-outline" size={15} color={colors.textTertiary} />
+                          <View style={{ flex: 1, gap: 1 }}>
+                            <Text variant="label" numberOfLines={1}>
+                              {item.title}
+                            </Text>
+                            <Text variant="caption" tone="tertiary" style={{ fontSize: 10 }}>
+                              {timeAgo(item.updated_at)}
+                            </Text>
+                          </View>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => {
+                            setRenamingId(item.id);
+                            setRenameText(item.title);
+                          }}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel="Rename chat"
+                          style={styles.threadDelete}
+                        >
+                          <Ionicons name="pencil-outline" size={15} color={colors.textSecondary} />
+                        </Pressable>
+                        <Pressable
+                          onPress={() => void removeThread(item.id)}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel="Delete chat"
+                          style={styles.threadDelete}
+                        >
+                          <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
+                        </Pressable>
+                      </>
+                    )}
                   </View>
                 )}
               />
@@ -545,7 +694,7 @@ export default function NariChatScreen() {
         </View>
       </Modal>
 
-      {/* Model sheet — raw provider line-up */}
+      {/* Model sheet — 6 verified models */}
       <Modal
         visible={modelSheetOpen}
         animationType="fade"
@@ -591,7 +740,7 @@ export default function NariChatScreen() {
               );
             })}
             <Text variant="caption" tone="tertiary" style={{ padding: space.x3, paddingTop: space.x2 }}>
-              Nari answers straight from each provider through Hallyu’s secure gateway. Chats stay private to you.
+              Nari answers through Hallyu’s authenticated gateway. Chats stay private to you.
             </Text>
           </View>
         </View>
@@ -604,6 +753,7 @@ const styles = StyleSheet.create({
   bubbleWrap: { maxWidth: '88%', gap: 4 },
   bubbleWrapMine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
   bubbleWrapTheirs: { alignSelf: 'flex-start', alignItems: 'flex-start' },
+  msgImage: { width: 180, height: 180, borderRadius: radius.md, backgroundColor: colors.surface2 },
   bubble: {
     paddingHorizontal: space.x3 + 2,
     paddingVertical: space.x2 + 2,
@@ -627,8 +777,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   msgActionBtn: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  attachBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    paddingHorizontal: space.margin,
+    paddingVertical: space.x2,
+    backgroundColor: colors.surface1,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.borderSubtle,
+  },
+  attachThumb: { width: 32, height: 32, borderRadius: radius.xs, backgroundColor: colors.surface2 },
   composerBar: {
-    flexDirection: 'row-reverse',
+    flexDirection: 'row',
     alignItems: 'flex-end',
     gap: space.x2,
     paddingHorizontal: space.margin,
@@ -636,6 +797,14 @@ const styles = StyleSheet.create({
     backgroundColor: colors.canvas,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.borderSubtle,
+  },
+  toolIconBtn: {
+    width: 38,
+    height: 42,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   input: {
     flex: 1,
@@ -724,6 +893,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: space.margin,
     paddingVertical: space.x3,
+  },
+  drawerSearchInput: {
+    backgroundColor: colors.surface2,
+    borderRadius: radius.md,
+    paddingHorizontal: space.x3,
+    paddingVertical: 8,
+    color: colors.textPrimary,
+    fontSize: 14,
   },
   drawerAction: {
     flexDirection: 'row',

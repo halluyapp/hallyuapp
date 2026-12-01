@@ -107,6 +107,22 @@ export async function resolveCallerIdentity(token: string): Promise<CallerIdenti
         .eq('auth_sub', user.id)
         .limit(1);
       row = asArray<Record<string, unknown>>(profile.data)[0];
+      if (!row) {
+        const link = await admin
+          .from<Record<string, unknown>>('profile_auth_links')
+          .select('profile_id')
+          .eq('auth_user_id', user.id)
+          .limit(1);
+        const linkedId = asArray<Record<string, unknown>>(link.data)[0]?.profile_id;
+        if (typeof linkedId === 'string' && linkedId.length > 0) {
+          const linkedProfile = await admin
+            .from<Record<string, unknown>>('profiles')
+            .select('id,role,handle,display_name,account_status')
+            .eq('id', linkedId)
+            .limit(1);
+          row = asArray<Record<string, unknown>>(linkedProfile.data)[0];
+        }
+      }
     }
   }
 

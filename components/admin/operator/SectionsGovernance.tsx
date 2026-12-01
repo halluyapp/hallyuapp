@@ -229,7 +229,11 @@ export function MemorySection({
                 <StatusTag label={`${m.acl_role} · ${m.memory_class}`} />
               </View>
               <Text variant="caption" tone="secondary">
-                {m.value}
+                {typeof m.value === 'string'
+                  ? m.value
+                  : m.value && typeof m.value === 'object' && 'text' in (m.value as Record<string, unknown>)
+                    ? String((m.value as Record<string, unknown>).text ?? '')
+                    : JSON.stringify(m.value ?? '')}
               </Text>
               <View style={sharedStyles.rowBetween}>
                 <Text variant="caption" tone="tertiary">

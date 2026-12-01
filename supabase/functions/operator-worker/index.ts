@@ -32,6 +32,7 @@ import { classifyDepartment, loadDepartmentConfig } from '../_shared/operator/sp
 import {
   executeTool,
   recordToolCall,
+  resolveToolByApiName,
   toToolSchemas,
   type Policy,
   type ToolContext,
@@ -336,11 +337,18 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
   const explicitMod = (task.model && task.model.trim()) || (context.preferredModel && context.preferredModel.trim()) || undefined;
   const policyRole: RoutingPolicyKey = channel === 'member_ai' ? 'primary_reasoning' : department.routingRole;
 
+  const rawAttachments = Array.isArray(input.attachments)
+    ? (input.attachments as Array<{ mimeType?: string; base64Data?: string }>).filter(
+        (a) => a && typeof a.mimeType === 'string' && typeof a.base64Data === 'string' && a.base64Data.length > 0,
+      )
+    : [];
+
   const routingDecision = resolveModelRoute({
     explicitProvider: explicitProv,
     explicitModel: explicitMod,
     policyKey: explicitProv ? undefined : policyRole,
     needsTools: true,
+    needsVision: rawAttachments.length > 0,
     policy: routingConfig,
     catalog,
   });
@@ -424,7 +432,18 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
     if (!text) continue;
     messages.push({ role: direction === 'inbound' ? 'user' : 'assistant', content: text.slice(0, 2000) });
   }
-  messages.push({ role: 'user', content: buildTaskInstruction(task.task_type, input) });
+  messages.push({
+    role: 'user',
+    content: buildTaskInstruction(task.task_type, input),
+    ...(rawAttachments.length > 0
+      ? {
+          attachments: rawAttachments.map((a) => ({
+            mimeType: String(a.mimeType),
+            base64Data: String(a.base64Data),
+          })),
+        }
+      : {}),
+  });
 
   const toolSchemas = toToolSchemas(toolRows);
   const approvedActionId = typeof input._approved_action_id === 'string' ? input._approved_action_id : null;
@@ -439,6 +458,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
     policy,
     department,
     approvedActionId,
+    memberId: context.member ? String(context.member.id ?? '') : (task.requester_profile_id ?? null),
   };
 
   let lastContent = '';
@@ -457,7 +477,12 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
       }
 
       const fallbackSpec = catalog.find(
-        (c) => c.provider !== provider && c.enabled && !['billing_error', 'auth_error', 'unavailable'].includes(c.health) && c.supportsTools,
+        (c) =>
+          (c.provider !== provider || c.model !== model) &&
+          c.enabled &&
+          !['billing_error', 'auth_error', 'unavailable'].includes(c.health) &&
+          c.supportsTools &&
+          (rawAttachments.length === 0 || c.supportsVision),
       );
 
       const routed = await callWithRouting(
@@ -542,7 +567,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
           return { task_id: task.id, outcome: 'cancelled', reason: 'cancelled_before_tool' };
         }
 
-        const tool = toolByName.get(call.function.name);
+        const tool = resolveToolByApiName(toolByName, call.function.name);
         if (!tool) {
           messages.push({
             role: 'tool',
@@ -562,8 +587,8 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
 
         stepTrace.push({
           id: `tool-${toolsExecuted}`,
-          label: `${call.function.name}`,
-          tool: call.function.name,
+          label: `${tool.name}`,
+          tool: tool.name,
           status: execution.ok ? 'completed' : execution.code === 'approval_required' ? 'awaiting_approval' : 'failed',
           verified: execution.ok,
         });
@@ -594,10 +619,10 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
           }
           const approval = await admin.rpc('operator_request_approval', {
             p_task: task.id,
-            p_action: call.function.name,
+            p_action: tool.name,
             p_required_role: tool.risk_class === 'restricted' ? 'ceo' : 'admin',
             p_detail: {
-              tool: call.function.name,
+              tool: tool.name,
               arguments: parsedArgs,
               risk_class: tool.risk_class ?? 'approval_required',
               reason: execution.error ?? 'Human approval required',
@@ -611,7 +636,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
             p_actor_type: 'staff',
             p_resource_type: 'approval',
             p_resource_id: approval.data ? String(approval.data) : null,
-            p_details: { tool: call.function.name, department: deptSlug },
+            p_details: { tool: tool.name, department: deptSlug },
           });
           return {
             task_id: task.id,
@@ -619,7 +644,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
             department: deptSlug,
             provider: result.provider,
             model: result.model,
-            tool: call.function.name,
+            tool: tool.name,
             approval_id: approval.data ?? null,
           };
         }

@@ -391,6 +391,14 @@ async function resolveCallerIdentity(token) {
     if (user?.id) {
       const profile = await admin.from("profiles").select("id,role,handle,display_name,account_status").eq("auth_sub", user.id).limit(1);
       row = asArray(profile.data)[0];
+      if (!row) {
+        const link = await admin.from("profile_auth_links").select("profile_id").eq("auth_user_id", user.id).limit(1);
+        const linkedId = asArray(link.data)[0]?.profile_id;
+        if (typeof linkedId === "string" && linkedId.length > 0) {
+          const linkedProfile = await admin.from("profiles").select("id,role,handle,display_name,account_status").eq("id", linkedId).limit(1);
+          row = asArray(linkedProfile.data)[0];
+        }
+      }
     }
   }
   if (!row) {
@@ -957,8 +965,12 @@ Deno.serve(async (request) => {
           restSelect("operator_memory", q),
           restSelect("operator_knowledge", "select=slug,title,body,source_url,visibility,version,is_active,updated_at&order=updated_at.desc&limit=60")
         ]);
+        const memories = asArray(memRes.ok ? memRes.data : []).map((m) => ({
+          ...m,
+          value: typeof m.value === "string" ? m.value : m.value && typeof m.value === "object" && "text" in m.value && typeof m.value.text === "string" ? String(m.value.text) : JSON.stringify(m.value ?? "")
+        }));
         return jsonResponse({
-          memories: memRes.ok ? memRes.data ?? [] : [],
+          memories,
           knowledge: knowRes.ok ? knowRes.data ?? [] : []
         });
       }
@@ -967,15 +979,20 @@ Deno.serve(async (request) => {
         const key = String(body.key ?? "").trim();
         const value = String(body.value ?? "").trim();
         if (!key || !value) return errorResponse("key and value required", 400);
+        const rawScope = String(body.scope ?? "operational");
+        const scope = ["member", "admin", "operational", "platform", "research"].includes(rawScope) ? rawScope : "operational";
+        const rawAcl = String(body.acl_role ?? "admin");
+        const aclRole = ["member", "moderator", "admin"].includes(rawAcl) ? rawAcl : "admin";
+        const visibility = aclRole === "member" ? "owner_only" : aclRole === "moderator" ? "moderator_safe" : "admin_only";
         const payload = {
-          scope: String(body.scope ?? "operator"),
-          scope_id: body.scope_id ? String(body.scope_id) : null,
+          scope,
+          scope_id: body.scope_id ? String(body.scope_id) : scope === "member" ? caller.profileId : null,
           key: key.slice(0, 120),
-          value: value.slice(0, 1e3),
+          value: { text: value.slice(0, 1e3) },
           memory_class: String(body.memory_class ?? "operational"),
           provenance_kind: "user_stated",
-          acl_role: String(body.acl_role ?? "admin"),
-          visibility: String(body.acl_role ?? "admin") === "member" ? "member" : "admin_only",
+          acl_role: aclRole,
+          visibility,
           confirmed_by_owner: body.confirmed_by_owner !== false,
           created_by: caller.profileId,
           updated_at: (/* @__PURE__ */ new Date()).toISOString()

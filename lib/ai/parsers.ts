@@ -150,3 +150,54 @@ export function filterMessagesByQuery<T extends { body: string }>(messages: T[],
     .map((m, idx) => ({ ...m, originalIndex: idx }))
     .filter((m) => (!q ? true : m.body.toLowerCase().includes(q)));
 }
+
+/** Pull `choices[0].delta.content` (or a full `message.content` / proxy `content`) out of one SSE data payload. */
+export function deltaFromPayload(payload: string): string {
+  try {
+    const json = JSON.parse(payload) as {
+      content?: string | null;
+      choices?: { delta?: { content?: string | null }; message?: { content?: string | null } }[];
+    };
+    const choice = json.choices?.[0];
+    return choice?.delta?.content ?? choice?.message?.content ?? json.content ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Incremental SSE line parser: feed it raw text chunks, it invokes `onDelta` with decoded deltas. */
+export function createSseParser(onDelta: (t: string) => void) {
+  let buffer = '';
+  let done = false;
+  return {
+    push(chunk: string) {
+      if (done) return;
+      buffer += chunk;
+      let nl = buffer.indexOf('\n');
+      while (nl !== -1) {
+        const line = buffer.slice(0, nl).replace(/\r$/, '');
+        buffer = buffer.slice(nl + 1);
+        if (line.startsWith('data:')) {
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') {
+            done = true;
+            return;
+          }
+          const text = deltaFromPayload(data);
+          if (text) onDelta(text);
+        }
+        nl = buffer.indexOf('\n');
+      }
+    },
+    flush() {
+      if (!done && buffer.startsWith('data:')) {
+        const data = buffer.slice(5).trim();
+        if (data && data !== '[DONE]') {
+          const text = deltaFromPayload(data);
+          if (text) onDelta(text);
+        }
+      }
+      buffer = '';
+    },
+  };
+}

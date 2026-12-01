@@ -614,8 +614,17 @@ Deno.serve(async (request: Request) => {
           restSelect('operator_memory', q),
           restSelect('operator_knowledge', 'select=slug,title,body,source_url,visibility,version,is_active,updated_at&order=updated_at.desc&limit=60'),
         ]);
+        const memories = asArray<Record<string, unknown>>(memRes.ok ? memRes.data : []).map((m) => ({
+          ...m,
+          value:
+            typeof m.value === 'string'
+              ? m.value
+              : m.value && typeof m.value === 'object' && 'text' in m.value && typeof (m.value as Record<string, unknown>).text === 'string'
+                ? String((m.value as Record<string, unknown>).text)
+                : JSON.stringify(m.value ?? ''),
+        }));
         return jsonResponse({
-          memories: memRes.ok ? memRes.data ?? [] : [],
+          memories,
           knowledge: knowRes.ok ? knowRes.data ?? [] : [],
         });
       }
@@ -625,15 +634,20 @@ Deno.serve(async (request: Request) => {
         const key = String(body.key ?? '').trim();
         const value = String(body.value ?? '').trim();
         if (!key || !value) return errorResponse('key and value required', 400);
+        const rawScope = String(body.scope ?? 'operational');
+        const scope = ['member', 'admin', 'operational', 'platform', 'research'].includes(rawScope) ? rawScope : 'operational';
+        const rawAcl = String(body.acl_role ?? 'admin');
+        const aclRole = ['member', 'moderator', 'admin'].includes(rawAcl) ? rawAcl : 'admin';
+        const visibility = aclRole === 'member' ? 'owner_only' : aclRole === 'moderator' ? 'moderator_safe' : 'admin_only';
         const payload = {
-          scope: String(body.scope ?? 'operator'),
-          scope_id: body.scope_id ? String(body.scope_id) : null,
+          scope,
+          scope_id: body.scope_id ? String(body.scope_id) : (scope === 'member' ? caller.profileId : null),
           key: key.slice(0, 120),
-          value: value.slice(0, 1000),
+          value: { text: value.slice(0, 1000) },
           memory_class: String(body.memory_class ?? 'operational'),
           provenance_kind: 'user_stated',
-          acl_role: String(body.acl_role ?? 'admin'),
-          visibility: String(body.acl_role ?? 'admin') === 'member' ? 'member' : 'admin_only',
+          acl_role: aclRole,
+          visibility,
           confirmed_by_owner: body.confirmed_by_owner !== false,
           created_by: caller.profileId,
           updated_at: new Date().toISOString(),
