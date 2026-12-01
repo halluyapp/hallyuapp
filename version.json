@@ -1,0 +1,13 @@
+{
+  "app": "hallyu-web",
+  "version": "1.0.212",
+  "commit": "ff17e9a4e136c14f303cadf6cdc7102b3dc3f127",
+  "commitShort": "ff17e9a",
+  "builtAt": "2026-12-01T08:28:12Z",
+  "swBuildId": "ff17e9a-20261201T08281",
+  "basePath": "/hallyuapp",
+  "canonicalSiteUrl": "https://halluyapp.github.io/hallyuapp",
+  "entryBundles": [
+    "index-8332a56a78436b03dcad5a10bbf70f78.js"
+  ]
+}
