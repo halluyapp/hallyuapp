@@ -107,9 +107,9 @@ for (const needle of ['operator_verify_worker', 'operator_claim_task', 'operator
 }
 if (!failures.some((f) => f.includes('operator-worker'))) pass('worker verifies, claims, checks cancellation, bounds rounds & escalates');
 
-if (!has(voice, 'gemini-3.5-transcribe') || !has(voice, 'gemini-3.8-flash-lite-tts') || !has(voice, 'degraded_to_text')) {
-  fail('operator-voice/index.ts is missing Gemini STT/TTS or honest text degradation');
-} else pass('operator-voice gateway supports Gemini STT/TTS with honest degradation');
+if (!has(voice, 'transcription-model') || !has(voice, 'speech-model') || !has(voice, 'degraded_to_text') || !has(voice, 'GATEWAY_KEY') || /generativelanguage\.googleapis\.com/.test(voice)) {
+  fail('operator-voice/index.ts must route STT/TTS through the Rork gateway (no direct Gemini REST) with honest text degradation');
+} else pass('operator-voice routes STT/TTS through the Rork gateway with honest degradation');
 
 for (const needle of ['operator_scheduler_sweep', 'operator_scheduler_tick', 'cron.schedule', 'hallyu-operator-tick']) {
   if (!has(scheduler, needle)) fail(`scheduler migration is missing ${needle}`);

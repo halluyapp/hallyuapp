@@ -279,34 +279,24 @@ async function resolveCallerIdentity(token) {
 }
 
 // supabase/functions/operator-voice/index.ts
-var GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
-var STT_MODEL = (Deno.env.get("GEMINI_VOICE_STT_MODEL") ?? "gemini-3.5-transcribe").trim();
-var TTS_MODEL = (Deno.env.get("GEMINI_VOICE_TTS_MODEL") ?? "gemini-3.8-flash-lite-tts").trim();
-function voiceApiKey() {
-  return (Deno.env.get("GEMINI_VOICE_API_KEY") ?? Deno.env.get("GEMINI_API_KEY") ?? "").trim();
-}
-async function transcribeWithGemini(audioBase64, mimeType, key) {
+var TOOLKIT_BASE = (Deno.env.get("TOOLKIT_URL") ?? Deno.env.get("EXPO_PUBLIC_TOOLKIT_URL") ?? "https://toolkit.rork.com").replace(/\/+$/, "");
+var GATEWAY_KEY = (Deno.env.get("EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY") ?? "").trim();
+var STT_MODEL = (Deno.env.get("VOICE_STT_MODEL") ?? "microsoft/mai-transcribe-2").trim();
+var TTS_MODEL = (Deno.env.get("VOICE_TTS_MODEL") ?? "spacexai/grok-tts").trim();
+var TTS_VOICE = (Deno.env.get("VOICE_TTS_VOICE") ?? "ara").trim();
+async function transcribeWithGateway(audioBase64, mimeType) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3e4);
   try {
-    const res = await fetch(`${GEMINI_BASE}/models/${encodeURIComponent(STT_MODEL)}:generateContent`, {
+    const res = await fetch(`${TOOLKIT_BASE}/v2/vercel/v4/ai/transcription-model`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-goog-api-key": key,
-        "User-Agent": "aistudio-build"
+        Authorization: `Bearer ${GATEWAY_KEY}`,
+        "ai-model-id": STT_MODEL,
+        "ai-gateway-protocol-version": "0.0.1"
       },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { inlineData: { mimeType: mimeType || "audio/webm", data: audioBase64 } },
-              { text: "Transcribe this spoken message accurately. Output only the spoken transcript without commentary." }
-            ]
-          }
-        ]
-      }),
+      body: JSON.stringify({ audio: audioBase64, mediaType: mimeType || "audio/webm" }),
       signal: controller.signal
     });
     const text = await res.text().catch(() => "");
@@ -314,8 +304,8 @@ async function transcribeWithGemini(audioBase64, mimeType, key) {
       return { ok: false, status: res.status, error: redactSecrets(text.slice(0, 240)) || `HTTP ${res.status}` };
     }
     const payload = JSON.parse(text);
-    const transcript = (payload.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join(" ").trim();
-    if (!transcript) return { ok: false, status: 422, error: "Empty transcript returned by Gemini STT." };
+    const transcript = (payload.text ?? "").trim();
+    if (!transcript) return { ok: false, status: 422, error: "Empty transcript returned by the speech-to-text model." };
     return { ok: true, status: 200, transcript };
   } catch (err) {
     return { ok: false, status: 500, error: redactSecrets(err.message.slice(0, 200)) };
@@ -323,33 +313,19 @@ async function transcribeWithGemini(audioBase64, mimeType, key) {
     clearTimeout(timer);
   }
 }
-async function synthesizeWithGemini(textInput, voiceName, key) {
+async function synthesizeWithGateway(textInput) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3e4);
   try {
-    const res = await fetch(`${GEMINI_BASE}/models/${encodeURIComponent(TTS_MODEL)}:generateContent`, {
+    const res = await fetch(`${TOOLKIT_BASE}/v2/vercel/v4/ai/speech-model`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-goog-api-key": key,
-        "User-Agent": "aistudio-build"
+        Authorization: `Bearer ${GATEWAY_KEY}`,
+        "ai-model-id": TTS_MODEL,
+        "ai-gateway-protocol-version": "0.0.1"
       },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: textInput.slice(0, 1500) }]
-          }
-        ],
-        generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: voiceName || "Kore" }
-            }
-          }
-        }
-      }),
+      body: JSON.stringify({ text: textInput.slice(0, 1500), voice: TTS_VOICE }),
       signal: controller.signal
     });
     const raw = await res.text().catch(() => "");
@@ -357,11 +333,18 @@ async function synthesizeWithGemini(textInput, voiceName, key) {
       return { ok: false, status: res.status, audioBase64: null, mimeType: null, error: redactSecrets(raw.slice(0, 240)) || `HTTP ${res.status}` };
     }
     const payload = JSON.parse(raw);
-    const inline = payload.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData;
-    if (!inline?.data) {
-      return { ok: false, status: 502, audioBase64: null, mimeType: null, error: "Gemini TTS returned no audio payload." };
+    if (!payload.audio) {
+      return { ok: false, status: 502, audioBase64: null, mimeType: null, error: "Speech model returned no audio payload." };
     }
-    return { ok: true, status: 200, audioBase64: inline.data, mimeType: inline.mimeType || "audio/wav" };
+    let mimeType = "audio/wav";
+    try {
+      const head = Uint8Array.from(atob(payload.audio.slice(0, 16)), (c) => c.charCodeAt(0));
+      if (head[0] === 73 && head[1] === 68 && head[2] === 51) mimeType = "audio/mpeg";
+      else if (head.length >= 12 && head[8] === 87 && head[9] === 65 && head[10] === 86 && head[11] === 69) mimeType = "audio/wav";
+      else if (head[0] === 255 && head[1] === 251) mimeType = "audio/mpeg";
+    } catch {
+    }
+    return { ok: true, status: 200, audioBase64: payload.audio, mimeType };
   } catch (err) {
     return { ok: false, status: 500, audioBase64: null, mimeType: null, error: redactSecrets(err.message.slice(0, 200)) };
   } finally {
@@ -384,24 +367,28 @@ Deno.serve(async (request) => {
     return errorResponse("invalid JSON body", 400);
   }
   const action = String(body.action ?? "status");
-  const key = voiceApiKey();
   const admin = adminClient();
   if (action === "status") {
-    const configured = Boolean(key);
+    const configured = Boolean(GATEWAY_KEY);
     let sttReady = configured;
     let ttsReady = configured;
-    let error = configured ? null : "GEMINI_VOICE_API_KEY is not configured";
+    let error = configured ? null : "The AI gateway key is not configured for voice";
     if (configured && body.probe === true) {
       try {
-        const probeRes = await fetch(`${GEMINI_BASE}/models/${encodeURIComponent(STT_MODEL)}`, {
-          headers: { "x-goog-api-key": key }
+        const catalog = await fetch(`${TOOLKIT_BASE}/v2/vercel/v1/models`, {
+          headers: { Authorization: `Bearer ${GATEWAY_KEY}` }
         });
-        sttReady = probeRes.ok;
-        if (!probeRes.ok) error = `STT probe HTTP ${probeRes.status}`;
-        const ttsProbe = await fetch(`${GEMINI_BASE}/models/${encodeURIComponent(TTS_MODEL)}`, {
-          headers: { "x-goog-api-key": key }
-        });
-        ttsReady = ttsProbe.ok;
+        if (!catalog.ok) {
+          sttReady = false;
+          ttsReady = false;
+          error = `Gateway catalog probe HTTP ${catalog.status}`;
+        } else {
+          const json = await catalog.json();
+          const ids = new Set((json.data ?? []).map((m) => m.id ?? ""));
+          sttReady = ids.has(STT_MODEL);
+          ttsReady = ids.has(TTS_MODEL);
+          if (!sttReady || !ttsReady) error = "Voice model missing from the gateway catalog";
+        }
       } catch (e) {
         sttReady = false;
         ttsReady = false;
@@ -413,12 +400,12 @@ Deno.serve(async (request) => {
       stt_ready: sttReady,
       tts_ready: ttsReady,
       voice_model: `${STT_MODEL} / ${TTS_MODEL}`,
-      endpoint: GEMINI_BASE,
+      endpoint: "rork-gateway",
       error
     });
   }
-  if (!key) {
-    return errorResponse("Voice engine is not configured on the server (GEMINI_VOICE_API_KEY missing).", 503);
+  if (!GATEWAY_KEY) {
+    return errorResponse("Voice engine is not configured on the server (gateway key missing).", 503);
   }
   const reserveRes = await admin.rpc("operator_voice_reserve", {
     p_actor: caller.profileId,
@@ -433,7 +420,7 @@ Deno.serve(async (request) => {
     const audioBase64 = String(body.audio_base64 ?? "").trim();
     const mimeType = String(body.mime_type ?? "audio/webm");
     if (!audioBase64) return errorResponse("audio_base64 required", 400);
-    const stt = await transcribeWithGemini(audioBase64, mimeType, key);
+    const stt = await transcribeWithGateway(audioBase64, mimeType);
     if (requestId) {
       await restPatch("operator_voice_request", `id=eq.${requestId}`, {
         outcome: stt.ok ? "succeeded" : "failed",
@@ -450,7 +437,7 @@ Deno.serve(async (request) => {
     const mimeType = String(body.mime_type ?? "audio/webm");
     if (!transcript) {
       if (!audioBase64) return errorResponse("audio_base64 or transcript is required", 400);
-      const stt = await transcribeWithGemini(audioBase64, mimeType, key);
+      const stt = await transcribeWithGateway(audioBase64, mimeType);
       if (!stt.ok) {
         await restInsert("operator_voice_turn", {
           actor_id: caller.profileId,
@@ -508,8 +495,7 @@ Deno.serve(async (request) => {
       textInput = String((msgRes.data ?? [])[0]?.body ?? "").trim();
     }
     if (!textInput) return errorResponse("text or message_id is required", 400);
-    const voiceName = String(body.voice_name ?? "Kore");
-    const tts = await synthesizeWithGemini(textInput, voiceName, key);
+    const tts = await synthesizeWithGateway(textInput);
     if (requestId) {
       await restPatch("operator_voice_request", `id=eq.${requestId}`, {
         outcome: tts.ok ? "succeeded" : "degraded",

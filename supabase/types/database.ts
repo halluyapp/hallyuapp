@@ -4990,6 +4990,10 @@ export type Database = {
         Args: { p_moment: string; p_user_id: string };
         Returns: string;
       };
+      nari_identity_bundle: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
       notification_summary: {
         Args: Record<never, never>;
         Returns: Json;

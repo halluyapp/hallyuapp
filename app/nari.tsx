@@ -1,31 +1,25 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Animated,
+  ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
-  NativeScrollEvent,
-  NativeSyntheticEvent,
+  Modal,
   Platform,
   Pressable,
   StyleSheet,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AssistantMessage, NariUiMessage, UserMessage } from '../components/nari/NariMessage';
-import { NariComposer } from '../components/nari/NariComposer';
-import { NariHistoryDrawer } from '../components/nari/NariHistoryDrawer';
-import { NariOrb } from '../components/nari/NariOrb';
-import { Snowfall } from '../components/seasonal/Snowfall';
+import { Markdown } from '../components/ui/Markdown';
 import { Screen } from '../components/ui/Screen';
-import { Sheet, SheetRow } from '../components/ui/Sheet';
 import { Text } from '../components/ui/Text';
 import { useToast } from '../components/ui/Toast';
+import { TopBar } from '../components/ui/TopBar';
 import { colors, radius, space } from '../constants/theme';
 import { NARI_DEFAULT_MODEL, NARI_MODELS, gatewayChatStream, GatewayError } from '../lib/api/aiGateway';
+import { buildNariSystemPrompt, fetchNariIdentity, type NariIdentity } from '../lib/api/nariIdentity';
 import {
   createNariThread,
   deleteNariThread,
@@ -36,150 +30,107 @@ import {
   type NariChatMessage,
   type NariThread,
 } from '../lib/api/nariChat';
-import { haptic, useApp, useReduceMotion, useRequireMember } from '../lib/hooks';
+import { haptic, useRequireMember } from '../lib/hooks';
+import { timeAgo } from '../lib/format';
 
-const NARI_SYSTEM_PROMPT = [
-  'You are Nari, the AI companion of Hallyu — a K-drama and Korean culture community app.',
-  'You help members discover K-dramas, K-pop and Korean culture, and you are a warm, sharp general assistant for anything else.',
-  'Answer in Markdown. Keep recommendations concrete: title, year, why it fits, and what to watch next.',
-  'When asked about Hallyu itself (feeds, events, polls, worlds, memberships), explain as the in-app guide.',
-].join(' ');
+type UiMessage = {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  model?: string | null;
+  pending?: boolean;
+};
 
-const SUGGESTIONS: { title: string; sub: string; prompt: string; icon: keyof typeof Ionicons.glyphMap }[] = [
-  { title: 'Pick my next K-drama', sub: 'based on what I love', prompt: 'Recommend a top-rated K-drama for me to start tonight, and tell me why it fits.', icon: 'film-outline' },
-  { title: 'Explain a K-pop era', sub: 'concepts, songs, lore', prompt: 'Explain the current K-pop comeback season: the biggest concepts and the songs to start with.', icon: 'musical-notes-outline' },
-  { title: 'Plan a Seoul trip', sub: 'around filming spots', prompt: 'Plan a 5-day Seoul itinerary around famous K-drama filming locations.', icon: 'map-outline' },
-  { title: 'Learn some Korean', sub: 'phrases from dramas', prompt: 'Teach me 10 Korean phrases I keep hearing in K-dramas, with meanings and when to use them.', icon: 'language-outline' },
-];
 
-/** Streamed text is flushed to the screen at most this often, so long answers stay smooth. */
-const FLUSH_MS = 40;
-const PIN_THRESHOLD = 80;
-
-function greeting(name?: string | null): string {
-  const h = new Date().getHours();
-  const part = h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-  const first = name?.trim().split(/\s+/)[0];
-  return first ? `${part}, ${first}` : part;
-}
 
 export default function NariChatScreen() {
-  const router = useRouter();
   const insets = useSafeAreaInsets();
   const toast = useToast();
   const requireMember = useRequireMember();
-  const { me } = useApp();
-  const reduce = useReduceMotion();
-  const { width } = useWindowDimensions();
-  const wide = width >= 820;
 
   const [threadId, setThreadId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<NariUiMessage[]>([]);
+  const [messages, setMessages] = useState<UiMessage[]>([]);
   const [draft, setDraft] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [thinking, setThinking] = useState(false);
   const [model, setModel] = useState(NARI_DEFAULT_MODEL);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [threads, setThreads] = useState<NariThread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [showJump, setShowJump] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
 
-  const listRef = useRef<FlatList<NariUiMessage>>(null);
-  const inputRef = useRef<TextInput>(null);
+  const listRef = useRef<FlatList<UiMessage>>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const pinnedRef = useRef(true);
-  const jumpAnim = useRef(new Animated.Value(0)).current;
+  const identityRef = useRef<NariIdentity | null>(null);
+  const messagesRef = useRef<UiMessage[]>([]);
 
-  const modelMeta = useMemo(() => NARI_MODELS.find((m) => m.id === model) ?? NARI_MODELS[0]!, [model]);
-  const modelLabelFor = useCallback((id?: string | null) => NARI_MODELS.find((m) => m.id === id)?.label ?? modelMeta.label, [modelMeta.label]);
-
-  useEffect(() => () => abortRef.current?.abort(), []);
+  const activeModelMeta = useMemo(
+    () => NARI_MODELS.find((m) => m.id === model) ?? NARI_MODELS[0],
+    [model],
+  );
 
   useEffect(() => {
-    Animated.timing(jumpAnim, { toValue: showJump ? 1 : 0, duration: reduce ? 1 : 180, useNativeDriver: true }).start();
-  }, [jumpAnim, reduce, showJump]);
+    messagesRef.current = messages;
+  }, [messages]);
 
-  // ── scrolling: follow the answer while pinned to the bottom; release when the member scrolls up
+  useEffect(() => {
+    // Nari's constitution + knowledge come from the backend source of truth (migration 102).
+    void fetchNariIdentity().then((identity) => {
+      identityRef.current = identity;
+    });
+  }, []);
+
   const scrollToEnd = useCallback((animated = true) => {
-    requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated }));
+    setTimeout(() => listRef.current?.scrollToEnd({ animated }), 80);
   }, []);
 
-  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    const distance = contentSize.height - (contentOffset.y + layoutMeasurement.height);
-    const pinned = distance < PIN_THRESHOLD;
-    pinnedRef.current = pinned;
-    setShowJump((prev) => (prev === !pinned ? prev : !pinned));
-  }, []);
-
-  const jumpToBottom = useCallback(() => {
-    pinnedRef.current = true;
-    setShowJump(false);
-    scrollToEnd(true);
-  }, [scrollToEnd]);
-
-  // ── history
   const refreshThreads = useCallback(async () => {
     setThreadsLoading(true);
     try {
       setThreads(await listNariThreads());
     } catch {
-      // the drawer stays usable with whatever it already had
+      // drawer stays usable even if refresh fails
     } finally {
       setThreadsLoading(false);
     }
   }, []);
 
-  const stopStreaming = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-  }, []);
-
   const openThread = useCallback(
     async (thread: NariThread) => {
-      stopStreaming();
       setDrawerOpen(false);
       haptic.select();
       try {
         const rows = await listNariMessages(thread.id);
         setThreadId(thread.id);
-        if (thread.model && NARI_MODELS.some((m) => m.id === thread.model)) setModel(thread.model);
-        setEditingId(null);
+        if (thread.model) setModel(thread.model);
         setMessages(
-          rows.map((r: NariChatMessage) => ({ id: r.id, role: r.role, content: r.content, model: r.model, status: 'done' as const })),
+          rows.map((r: NariChatMessage) => ({
+            id: r.id,
+            role: r.role,
+            content: r.content,
+            model: r.model,
+          })),
         );
-        pinnedRef.current = true;
-        setTimeout(() => scrollToEnd(false), 60);
+        setBootError(null);
+        scrollToEnd(false);
       } catch (err) {
-        toast.show({ message: err instanceof Error ? err.message : 'Could not open that chat', tone: 'danger' });
+        toast.show({
+          message: err instanceof Error ? err.message : 'Could not open that chat',
+          tone: 'danger',
+        });
       }
     },
-    [scrollToEnd, stopStreaming, toast],
+    [scrollToEnd, toast],
   );
 
   const startNewChat = useCallback(() => {
-    stopStreaming();
     setDrawerOpen(false);
     setThreadId(null);
     setMessages([]);
-    setEditingId(null);
-    setDraft('');
+    setBootError(null);
     haptic.select();
-  }, [stopStreaming]);
-
-  const renameThread = useCallback(
-    async (id: string, title: string) => {
-      setThreads((prev) => prev.map((t) => (t.id === id ? { ...t, title } : t)));
-      try {
-        await renameNariThread(id, title);
-      } catch (err) {
-        toast.show({ message: err instanceof Error ? err.message : 'Could not rename chat', tone: 'danger' });
-        void refreshThreads();
-      }
-    },
-    [refreshThreads, toast],
-  );
+  }, []);
 
   const removeThread = useCallback(
     async (id: string) => {
@@ -188,383 +139,626 @@ export default function NariChatScreen() {
         setThreads((prev) => prev.filter((t) => t.id !== id));
         if (threadId === id) startNewChat();
       } catch (err) {
-        toast.show({ message: err instanceof Error ? err.message : 'Could not delete chat', tone: 'danger' });
+        toast.show({
+          message: err instanceof Error ? err.message : 'Could not delete chat',
+          tone: 'danger',
+        });
       }
     },
     [startNewChat, threadId, toast],
   );
 
-  // ── one assistant turn, streamed
   const runTurn = useCallback(
-    async (history: NariUiMessage[], activeThreadId: string | null, userText: string, persistUser: boolean) => {
+    async (history: UiMessage[], activeThreadId: string | null, userText: string, saveUser = true) => {
+      setThinking(true);
+      setSending(true);
       const assistantId = `local-assistant-${Date.now()}`;
-      const turnModel = model;
-      setBusy(true);
-      setMessages([...history, { id: assistantId, role: 'assistant', content: '', status: 'thinking', model: turnModel }]);
-      pinnedRef.current = true;
+      setMessages([...history, { id: assistantId, role: 'assistant', content: '', pending: true }]);
       scrollToEnd();
 
       const controller = new AbortController();
       abortRef.current = controller;
-      let text = '';
-      let pending = '';
-      let flushTimer: ReturnType<typeof setTimeout> | null = null;
+      let tid = activeThreadId;
 
-      const flush = () => {
-        flushTimer = null;
-        if (!pending) return;
-        text += pending;
-        pending = '';
-        const snapshot = text;
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: snapshot, status: 'streaming' } : m)));
-        if (pinnedRef.current) scrollToEnd(false);
-      };
-
-      let outcome: 'done' | 'stopped' | 'error' = 'done';
-      let errorMessage = '';
       try {
-        await gatewayChatStream({
-          model: turnModel,
-          system: NARI_SYSTEM_PROMPT,
-          history: history
-            .filter((m) => m.status !== 'error' && m.content)
-            .slice(-24)
-            .map((m) => ({ role: m.role, content: m.content })),
-          idempotencyKey: `nari-${activeThreadId ?? 'new'}-${Date.now()}`,
-          signal: controller.signal,
-          onDelta: (delta) => {
-            pending += delta;
-            if (!flushTimer) flushTimer = setTimeout(flush, FLUSH_MS);
-          },
-        });
-      } catch (err) {
-        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) outcome = 'stopped';
-        else {
-          outcome = 'error';
-          errorMessage =
-            err instanceof GatewayError ? err.message : err instanceof Error ? err.message : 'Nari could not answer right now.';
-        }
-      } finally {
-        if (flushTimer) clearTimeout(flushTimer);
-        text += pending;
-        pending = '';
-        if (abortRef.current === controller) abortRef.current = null;
-      }
-
-      const finalText = text.trim();
-      if (outcome === 'done' && !finalText) {
-        outcome = 'error';
-        errorMessage = 'Nari returned an empty answer. Try again.';
-      }
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantId
-            ? { ...m, content: finalText, status: outcome, error: outcome === 'error' ? errorMessage : undefined }
-            : m,
-        ),
-      );
-      setBusy(false);
-      if (outcome === 'done') haptic.light();
-
-      // Persist what the member actually saw (a stopped answer keeps its partial text).
-      if (outcome === 'error' || !finalText) return;
-      try {
-        let tid = activeThreadId;
+        // Persist the member's turn before the model call, so an interrupted run never
+        // silently loses what they said. Regeneration does not re-save the user message.
         if (!tid) {
-          const thread = await createNariThread(userText.slice(0, 60) || 'New chat', turnModel);
+          const thread = await createNariThread(userText.slice(0, 60) || 'New chat', model);
           tid = thread.id;
           setThreadId(tid);
         }
-        if (persistUser) await saveNariMessage(tid, 'user', userText);
-        await saveNariMessage(tid, 'assistant', finalText, turnModel);
-      } catch {
-        // The answer stays on screen; history just won't include it.
+        if (saveUser) await saveNariMessage(tid, 'user', userText);
+
+        let firstToken = true;
+        const result = await gatewayChatStream({
+          model,
+          system: buildNariSystemPrompt(identityRef.current),
+          history: history
+            .slice(-24)
+            .map((m) => ({ role: m.role, content: m.content })),
+          signal: controller.signal,
+          idempotencyKey: `nari-${tid}-${Date.now()}`,
+          onDelta: (text) => {
+            if (firstToken) {
+              firstToken = false;
+              setThinking(false);
+            }
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + text } : m)),
+            );
+          },
+        });
+
+        const content = result.content.trim() || '…';
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantId ? { ...m, content, pending: false, model } : m)),
+        );
+        scrollToEnd();
+
+        await saveNariMessage(tid, 'assistant', content, model);
+      } catch (err) {
+        const aborted = err instanceof Error && err.name === 'AbortError';
+        if (aborted) {
+          // Keep whatever streamed in; it was real output. Mark it complete and persist it.
+          const partial = messagesRef.current.find((m) => m.id === assistantId)?.content ?? '';
+          if (partial.trim()) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, pending: false } : m)),
+            );
+            if (tid) {
+              await saveNariMessage(tid, 'assistant', partial, model).catch(() => {});
+            }
+          } else {
+            setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+          }
+        } else {
+          const message =
+            err instanceof GatewayError
+              ? err.message
+              : err instanceof Error
+                ? err.message
+                : 'Nari could not answer right now.';
+          setMessages((prev) =>
+            prev
+              .map((m) =>
+                m.id === assistantId
+                  ? { ...m, content: `⚠︎ ${message}`, pending: false }
+                  : m,
+              )
+              .filter((m) => m.content !== '' || m.id === assistantId),
+          );
+          toast.show({ message, tone: 'danger' });
+        }
+      } finally {
+        abortRef.current = null;
+        setThinking(false);
+        setSending(false);
       }
     },
-    [model, scrollToEnd],
+    [model, scrollToEnd, toast],
   );
 
-  const sendText = useCallback(
-    (raw: string) => {
-      const text = raw.trim();
-      if (!text || busy) return;
-      requireMember('chat with Nari', () => {
-        haptic.light();
-        setDraft('');
-        let base = messages;
-        if (editingId) {
-          const idx = messages.findIndex((m) => m.id === editingId);
-          if (idx >= 0) base = messages.slice(0, idx);
-          setEditingId(null);
-        }
-        const userMsg: NariUiMessage = { id: `local-user-${Date.now()}`, role: 'user', content: text, status: 'done' };
-        const history = [...base, userMsg];
-        setMessages(history);
-        void runTurn(history, threadId, text, true);
-      });
-    },
-    [busy, editingId, messages, requireMember, runTurn, threadId],
-  );
+  const handleSend = useCallback(() => {
+    const text = draft.trim();
+    if (!text || sending) return;
+    requireMember('chat with Nari', () => {
+      haptic.light();
+      setDraft('');
+      const userMsg: UiMessage = { id: `local-user-${Date.now()}`, role: 'user', content: text };
+      const history = [...messages, userMsg];
+      setMessages(history);
+      scrollToEnd();
+      void runTurn(history, threadId, text);
+    });
+  }, [draft, messages, requireMember, runTurn, scrollToEnd, sending, threadId]);
 
-  const regenerate = useCallback(() => {
-    if (busy) return;
+  const handleRegenerate = useCallback(() => {
+    if (sending) return;
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    if (!lastUser) return;
     const lastUserIdx = messages.map((m) => m.role).lastIndexOf('user');
-    if (lastUserIdx < 0) return;
+    const history = messages.slice(0, lastUserIdx + 1);
     haptic.medium();
-    const history = messages.slice(0, lastUserIdx + 1);
-    // The user message is already saved; only the new answer is persisted.
-    void runTurn(history, threadId, history[lastUserIdx]!.content, false);
-  }, [busy, messages, runTurn, threadId]);
+    void runTurn(history, threadId, lastUser.content, false);
+  }, [messages, runTurn, sending, threadId]);
 
-  const retry = useCallback(() => {
-    if (busy) return;
-    const lastUserIdx = messages.map((m) => m.role).lastIndexOf('user');
-    if (lastUserIdx < 0) return;
-    const history = messages.slice(0, lastUserIdx + 1);
-    // A failed turn never saved its user message, so save it this time.
-    void runTurn(history, threadId, history[lastUserIdx]!.content, true);
-  }, [busy, messages, runTurn, threadId]);
-
-  const beginEdit = useCallback((m: NariUiMessage) => {
-    setEditingId(m.id);
-    setDraft(m.content);
-    setTimeout(() => inputRef.current?.focus(), 50);
+  const handleStop = useCallback(() => {
+    abortRef.current?.abort();
   }, []);
 
   const lastAssistantId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i -= 1) if (messages[i]!.role === 'assistant') return messages[i]!.id;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'assistant') return messages[i].id;
+    }
     return null;
   }, [messages]);
 
-  const renderItem = useCallback(
-    ({ item }: { item: NariUiMessage }) =>
-      item.role === 'user' ? (
-        <UserMessage message={item} onEdit={beginEdit} disabled={busy} />
-      ) : (
-        <AssistantMessage
-          message={item}
-          modelLabel={modelLabelFor(item.model)}
-          isLast={item.id === lastAssistantId}
-          busy={busy}
-          onRegenerate={regenerate}
-          onRetry={retry}
-        />
-      ),
-    [beginEdit, busy, lastAssistantId, modelLabelFor, regenerate, retry],
-  );
-
-  const empty = messages.length === 0;
-  const column = wide ? { width: '100%' as const, maxWidth: 760, alignSelf: 'center' as const } : null;
+  const renderMessage = ({ item }: { item: UiMessage }) => {
+    const mine = item.role === 'user';
+    if (mine) {
+      return (
+        <View style={[styles.bubbleWrap, styles.bubbleWrapMine]}>
+          <View style={[styles.bubble, styles.bubbleMine]}>
+            <Text variant="body" style={{ color: colors.onAccent }}>
+              {item.content}
+            </Text>
+          </View>
+        </View>
+      );
+    }
+    return (
+      <View style={[styles.bubbleWrap, styles.bubbleWrapTheirs]}>
+        <View style={[styles.bubble, styles.bubbleTheirs]}>
+          {item.content ? (
+            <Markdown source={item.content} />
+          ) : (
+            <View style={styles.thinkingRow}>
+              <ActivityIndicator size="small" color={colors.accent} />
+              <Text variant="caption" tone="secondary">
+                Nari is thinking…
+              </Text>
+            </View>
+          )}
+        </View>
+        {!item.pending && item.content ? (
+          <View style={styles.msgActions}>
+            <Text variant="caption" tone="tertiary" style={{ fontSize: 10 }}>
+              {activeModelMeta.label}
+            </Text>
+            {item.id === lastAssistantId ? (
+              <Pressable
+                onPress={handleRegenerate}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Regenerate answer"
+                style={styles.msgActionBtn}
+              >
+                <Ionicons name="refresh" size={13} color={colors.textSecondary} />
+                <Text variant="caption" tone="secondary" style={{ fontSize: 11 }}>
+                  Retry
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    );
+  };
 
   return (
     <Screen
       header={
-        <View style={[styles.header, { paddingTop: insets.top + 6 }]}>
-          <Pressable
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))}
-            hitSlop={8}
-            style={styles.headerIcon}
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-          >
-            <Ionicons name="chevron-back" size={22} color={colors.textPrimary} />
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              setDrawerOpen(true);
-              void refreshThreads();
-            }}
-            hitSlop={8}
-            style={styles.headerIcon}
-            accessibilityRole="button"
-            accessibilityLabel="Open chat history"
-          >
-            <Ionicons name="menu-outline" size={22} color={colors.textPrimary} />
-          </Pressable>
-          <Pressable
-            onPress={() => setModelSheetOpen(true)}
-            style={({ pressed }) => [styles.titleBtn, pressed ? { backgroundColor: colors.surface2 } : null]}
-            accessibilityRole="button"
-            accessibilityLabel={`Nari, using ${modelMeta.label}. Change model`}
-          >
-            <Text variant="title">Nari</Text>
-            <Text variant="bodySmall" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
-              {modelMeta.label}
-            </Text>
-            <Ionicons name="chevron-down" size={14} color={colors.textSecondary} />
-          </Pressable>
-          <Pressable
-            onPress={startNewChat}
-            hitSlop={8}
-            style={styles.headerIcon}
-            accessibilityRole="button"
-            accessibilityLabel="New chat"
-            disabled={empty && !busy}
-          >
-            <Ionicons name="create-outline" size={21} color={empty && !busy ? colors.textTertiary : colors.textPrimary} />
-          </Pressable>
-        </View>
+        <TopBar
+          mode="stack"
+          title="Nari"
+          subtitle={`${activeModelMeta.label} · raw AI, in-app`}
+          left={
+            <Pressable
+              onPress={() => {
+                setDrawerOpen(true);
+                void refreshThreads();
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Open chat history"
+              style={styles.headerBtn}
+            >
+              <Ionicons name="menu" size={20} color={colors.textPrimary} />
+            </Pressable>
+          }
+          right={
+            <Pressable
+              onPress={() => setModelSheetOpen(true)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Choose AI model"
+              style={styles.modelChip}
+            >
+              <Ionicons name="sparkles" size={12} color={colors.accent} />
+              <Text variant="caption" style={{ color: colors.accent, fontWeight: '700', fontSize: 11 }}>
+                {activeModelMeta.label}
+              </Text>
+            </Pressable>
+          }
+        />
       }
     >
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={0}>
-        {empty ? (
-          <View style={[styles.emptyWrap, column]}>
-            <Snowfall intensity="light" />
-            <NariOrb size={56} alive />
-            <Text variant="headline" align="center" style={{ marginTop: space.x4 }}>
-              {greeting(me?.displayName && me.displayName.toLowerCase() !== 'guest' ? me.displayName : null)}
-            </Text>
-            <Text variant="body" tone="secondary" align="center">
-              What can I help with?
-            </Text>
-            <View style={styles.suggestGrid}>
-              {SUGGESTIONS.map((s) => (
-                <Pressable
-                  key={s.title}
-                  onPress={() => sendText(s.prompt)}
-                  style={({ pressed }) => [styles.suggestCard, pressed ? { backgroundColor: colors.surface2 } : null]}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${s.title}, ${s.sub}`}
-                >
-                  <Ionicons name={s.icon} size={18} color={colors.accentText} />
-                  <Text variant="label" numberOfLines={1}>
-                    {s.title}
-                  </Text>
-                  <Text variant="caption" tone="tertiary" numberOfLines={1}>
-                    {s.sub}
-                  </Text>
-                </Pressable>
-              ))}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={56}
+      >
+        <FlatList
+          ref={listRef}
+          data={messages}
+          keyExtractor={(m) => m.id}
+          renderItem={renderMessage}
+          contentContainerStyle={{ padding: space.margin, gap: space.x3, paddingBottom: space.x6 }}
+          onContentSizeChange={() => {
+            listRef.current?.scrollToEnd({ animated: false });
+          }}
+          ListEmptyComponent={
+            <View style={styles.emptyWrap}>
+              <View style={styles.emptyOrb}>
+                <Ionicons name="sparkles" size={28} color={colors.accent} />
+              </View>
+              <Text variant="titleSmall">Talk to Nari</Text>
+              <Text variant="caption" tone="secondary" align="center" style={{ maxWidth: 320 }}>
+                Your private AI chat on real models — Claude, GPT and Gemini. Drama picks, industry questions,
+                or anything at all.
+              </Text>
+              <View style={styles.starterGrid}>
+                {[
+                  'Recommend a top-rated K-drama to start tonight',
+                  'Where should I start with Korean webtoons?',
+                  'Plan a 5-day Seoul itinerary around film locations',
+                ].map((prompt) => (
+                  <Pressable
+                    key={prompt}
+                    onPress={() => {
+                      if (sending) return;
+                      setDraft(prompt);
+                      setTimeout(() => {
+                        setDraft('');
+                        const history: UiMessage[] = [
+                          ...messages,
+                          { id: `local-user-${Date.now()}`, role: 'user', content: prompt },
+                        ];
+                        setMessages(history);
+                        void runTurn(history, threadId, prompt);
+                      }, 60);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Ask Nari: ${prompt}`}
+                    style={styles.starterChip}
+                  >
+                    <Ionicons name="sparkles-outline" size={14} color={colors.accent} />
+                    <Text variant="caption" tone="secondary" style={{ flex: 1 }}>
+                      {prompt}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
             </View>
-          </View>
-        ) : (
-          <View style={{ flex: 1 }}>
-            <FlatList
-              ref={listRef}
-              data={messages}
-              keyExtractor={(m) => m.id}
-              renderItem={renderItem}
-              onScroll={onScroll}
-              scrollEventThrottle={32}
-              keyboardShouldPersistTaps="handled"
-              keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-              contentContainerStyle={[styles.list, column]}
-              onContentSizeChange={() => {
-                if (pinnedRef.current) scrollToEnd(false);
-              }}
-              removeClippedSubviews={false}
-            />
-            <Animated.View
-              pointerEvents={showJump ? 'auto' : 'none'}
-              style={[
-                styles.jumpWrap,
-                { opacity: jumpAnim, transform: [{ translateY: jumpAnim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }] },
-              ]}
-            >
-              <Pressable onPress={jumpToBottom} style={styles.jumpBtn} accessibilityRole="button" accessibilityLabel="Scroll to latest message">
-                <Ionicons name="arrow-down" size={18} color={colors.textPrimary} />
-              </Pressable>
-            </Animated.View>
-          </View>
-        )}
+          }
+        />
 
-        <View style={column}>
-          <NariComposer
-            ref={inputRef}
+        <View style={[styles.composerBar, { paddingBottom: Math.max(insets.bottom, space.x2) }]}>
+          {sending ? (
+            <Pressable
+              onPress={handleStop}
+              style={[styles.sendBtn, { backgroundColor: colors.surface2 }]}
+              accessibilityRole="button"
+              accessibilityLabel="Stop generating"
+            >
+              <Ionicons name="stop" size={18} color={colors.textPrimary} />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={handleSend}
+              disabled={!draft.trim()}
+              style={[styles.sendBtn, !draft.trim() ? { opacity: 0.4 } : null]}
+              accessibilityRole="button"
+              accessibilityLabel="Send message"
+            >
+              <Ionicons name="arrow-up" size={20} color={colors.onAccent} />
+            </Pressable>
+          )}
+          <TextInput
             value={draft}
-            onChange={setDraft}
-            onSend={() => sendText(draft)}
-            onStop={stopStreaming}
-            busy={busy}
-            editing={!!editingId}
-            onCancelEdit={() => {
-              setEditingId(null);
-              setDraft('');
+            onChangeText={setDraft}
+            placeholder="Message Nari…"
+            placeholderTextColor={colors.textTertiary}
+            style={styles.input}
+            multiline
+            maxLength={4000}
+            onKeyPress={(e) => {
+              if (Platform.OS === 'web') {
+                const native = e.nativeEvent as { key?: string; shiftKey?: boolean };
+                if (native.key === 'Enter' && !native.shiftKey) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }
             }}
-            bottomInset={insets.bottom}
           />
         </View>
       </KeyboardAvoidingView>
 
-      <NariHistoryDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        threads={threads}
-        loading={threadsLoading}
-        activeId={threadId}
-        onOpenThread={(t) => void openThread(t)}
-        onNewChat={startNewChat}
-        onRename={renameThread}
-        onDelete={removeThread}
-      />
+      {/* History drawer — ChatGPT-style thread list */}
+      <Modal visible={drawerOpen} animationType="slide" transparent onRequestClose={() => setDrawerOpen(false)}>
+        <View style={styles.drawerScrim}>
+          <View style={styles.drawerPanel}>
+            <View style={styles.drawerHeader}>
+              <Text variant="titleSmall">Your chats</Text>
+              <View style={{ flexDirection: 'row', gap: space.x2 }}>
+                <Pressable
+                  onPress={startNewChat}
+                  style={styles.drawerAction}
+                  accessibilityRole="button"
+                  accessibilityLabel="Start a new chat"
+                >
+                  <Ionicons name="add" size={16} color={colors.onAccent} />
+                  <Text variant="caption" style={{ color: colors.onAccent, fontWeight: '700' }}>
+                    New
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setDrawerOpen(false)}
+                  style={styles.headerBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close history"
+                >
+                  <Ionicons name="close" size={20} color={colors.textPrimary} />
+                </Pressable>
+              </View>
+            </View>
+            {threadsLoading ? (
+              <View style={{ padding: space.x8 }}>
+                <ActivityIndicator color={colors.accent} />
+              </View>
+            ) : threads.length === 0 ? (
+              <View style={{ padding: space.x8, alignItems: 'center', gap: space.x2 }}>
+                <Ionicons name="chatbubbles-outline" size={28} color={colors.textTertiary} />
+                <Text variant="caption" tone="secondary">
+                  No chats yet — start one.
+                </Text>
+              </View>
+            ) : (
+              <FlatList
+                data={threads}
+                keyExtractor={(t) => t.id}
+                contentContainerStyle={{ gap: 2, paddingVertical: space.x2 }}
+                renderItem={({ item }) => (
+                  <View style={styles.threadRow}>
+                    <Pressable
+                      onPress={() => void openThread(item)}
+                      style={styles.threadMain}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open chat ${item.title}`}
+                    >
+                      <Ionicons name="chatbubble-ellipses-outline" size={15} color={colors.textTertiary} />
+                      <View style={{ flex: 1, gap: 1 }}>
+                        <Text variant="label" numberOfLines={1}>
+                          {item.title}
+                        </Text>
+                        <Text variant="caption" tone="tertiary" style={{ fontSize: 10 }}>
+                          {timeAgo(item.updated_at)}
+                        </Text>
+                      </View>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void removeThread(item.id)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Delete chat"
+                      style={styles.threadDelete}
+                    >
+                      <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
+                    </Pressable>
+                  </View>
+                )}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
 
-      <Sheet visible={modelSheetOpen} onClose={() => setModelSheetOpen(false)} title="Choose a model" subtitle="Nari answers straight from each provider. Chats stay private to you.">
-        {NARI_MODELS.map((m) => (
-          <SheetRow
-            key={m.id}
-            icon="sparkles-outline"
-            label={m.label}
-            detail={m.blurb}
-            selected={m.id === model}
-            onPress={() => {
-              setModel(m.id);
-              setModelSheetOpen(false);
-              haptic.select();
-            }}
-          />
-        ))}
-      </Sheet>
+      {/* Model sheet — raw provider line-up */}
+      <Modal
+        visible={modelSheetOpen}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setModelSheetOpen(false)}
+      >
+        <View style={styles.drawerScrim}>
+          <View style={styles.modelPanel}>
+            <View style={styles.drawerHeader}>
+              <Text variant="titleSmall">Nari’s models</Text>
+              <Pressable
+                onPress={() => setModelSheetOpen(false)}
+                style={styles.headerBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Close model picker"
+              >
+                <Ionicons name="close" size={20} color={colors.textPrimary} />
+              </Pressable>
+            </View>
+            {NARI_MODELS.map((m) => {
+              const active = m.id === model;
+              return (
+                <Pressable
+                  key={m.id}
+                  onPress={() => {
+                    setModel(m.id);
+                    setModelSheetOpen(false);
+                    haptic.select();
+                    toast.show({ message: `Nari switched to ${m.label}`, tone: 'default' });
+                  }}
+                  style={[styles.modelRow, active ? styles.modelRowActive : null]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Use ${m.label}`}
+                >
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text variant="label">{m.label}</Text>
+                    <Text variant="caption" tone="secondary">
+                      {m.blurb}
+                    </Text>
+                  </View>
+                  {active ? <Ionicons name="checkmark" size={18} color={colors.accent} /> : null}
+                </Pressable>
+              );
+            })}
+            <Text variant="caption" tone="tertiary" style={{ padding: space.x3, paddingTop: space.x2 }}>
+              Nari answers straight from each provider through Hallyu’s secure gateway. Chats stay private to you.
+            </Text>
+          </View>
+        </View>
+      </Modal>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-    paddingHorizontal: space.x2,
-    paddingBottom: 6,
-  },
-  headerIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  titleBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: space.x2,
-    paddingVertical: 6,
-    borderRadius: radius.md,
-  },
-  list: { paddingHorizontal: space.x4, paddingTop: space.x3, paddingBottom: space.x6, gap: space.x5 },
-  emptyWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.x5, gap: space.x1 },
-  suggestGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: space.x2,
-    marginTop: space.x6,
-    width: '100%',
-    maxWidth: 560,
-  },
-  suggestCard: {
-    width: '48%',
-    gap: 4,
-    padding: space.x3,
+  bubbleWrap: { maxWidth: '88%', gap: 4 },
+  bubbleWrapMine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
+  bubbleWrapTheirs: { alignSelf: 'flex-start', alignItems: 'flex-start' },
+  bubble: {
+    paddingHorizontal: space.x3 + 2,
+    paddingVertical: space.x2 + 2,
     borderRadius: radius.lg,
-    backgroundColor: colors.surface1,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderStrong,
   },
-  jumpWrap: { position: 'absolute', bottom: space.x3, left: 0, right: 0, alignItems: 'center' },
-  jumpBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  bubbleMine: {
+    backgroundColor: colors.accent,
+    borderBottomRightRadius: 4,
+  },
+  bubbleTheirs: {
+    backgroundColor: colors.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+    borderBottomLeftRadius: 4,
+  },
+  thinkingRow: { flexDirection: 'row', alignItems: 'center', gap: space.x2, paddingVertical: 2 },
+  msgActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    paddingHorizontal: 4,
+  },
+  msgActionBtn: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  composerBar: {
+    flexDirection: 'row-reverse',
+    alignItems: 'flex-end',
+    gap: space.x2,
+    paddingHorizontal: space.margin,
+    paddingTop: space.x2,
+    backgroundColor: colors.canvas,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.borderSubtle,
+  },
+  input: {
+    flex: 1,
+    minHeight: 42,
+    maxHeight: 120,
+    paddingHorizontal: space.x3,
+    paddingVertical: 10,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface2,
+    color: colors.textPrimary,
+    fontSize: 15,
+  },
+  sendBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  headerBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.sm,
     backgroundColor: colors.surface2,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
+  modelChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: space.x2,
+    paddingVertical: 5,
+    borderRadius: radius.sm,
+    backgroundColor: 'rgba(225, 29, 72, 0.12)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(225, 29, 72, 0.3)',
+  },
+  emptyWrap: {
+    alignItems: 'center',
+    gap: space.x3,
+    paddingVertical: space.x10,
+  },
+  emptyOrb: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: 'rgba(225, 29, 72, 0.12)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(225, 29, 72, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  starterGrid: { width: '100%', maxWidth: 420, gap: space.x2, marginTop: space.x2 },
+  starterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x3,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+  },
+  drawerScrim: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'flex-start',
+  },
+  drawerPanel: {
+    width: '86%',
+    maxWidth: 360,
+    height: '100%',
+    backgroundColor: colors.canvas,
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderRightColor: colors.borderSubtle,
+    paddingTop: space.x10,
+  },
+  drawerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: space.margin,
+    paddingVertical: space.x3,
+  },
+  drawerAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: space.x2,
+    paddingVertical: 5,
+    borderRadius: radius.sm,
+    backgroundColor: colors.accent,
+  },
+  threadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: space.margin,
+    paddingVertical: space.x2,
+  },
+  threadMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.x2 },
+  threadDelete: { padding: space.x2 },
+  modelPanel: {
+    margin: space.margin,
+    marginTop: space.x16,
+    backgroundColor: colors.canvas,
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
+    overflow: 'hidden',
+  },
+  modelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x3,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.borderSubtle,
+  },
+  modelRowActive: { backgroundColor: colors.surface1 },
 });
