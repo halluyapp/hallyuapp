@@ -670,7 +670,7 @@ Deno.serve(async (request: Request) => {
         const providerRaw = String(body.provider ?? '');
         if (!isValidProviderId(providerRaw)) return errorResponse('valid provider required', 400);
         const provLookup = await restSelect('operator_provider', `select=model_id&provider=eq.${providerRaw}&limit=1`);
-        const model = String(body.model ?? firstRow(provLookup.data)?.model_id ?? 'gpt-6-luna');
+        const model = String(body.model ?? firstRow(provLookup.data)?.model_id ?? 'anthropic/claude-haiku-4.5');
         const probe = await probeProvider(providerRaw as ProviderId, model);
         await restPatch('operator_provider', `provider=eq.${providerRaw}`, {
           health: probe.ok ? 'healthy' : probe.status === 402 ? 'billing_error' : probe.status === 401 ? 'auth_error' : 'degraded',

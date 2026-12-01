@@ -185,7 +185,7 @@ function errorResponse(message, status = 400) {
 }
 
 // supabase/functions/_shared/operator/contracts.ts
-var VALID_PROVIDERS = /* @__PURE__ */ new Set(["coarena", "apinex", "gemini", "openai", "deepseek"]);
+var VALID_PROVIDERS = /* @__PURE__ */ new Set(["rork"]);
 function isValidProviderId(value) {
   return typeof value === "string" && VALID_PROVIDERS.has(value);
 }
@@ -258,12 +258,9 @@ var ProviderError = class extends Error {
     this.retryable = retryable;
   }
 };
+var TOOLKIT_BASE = (Deno.env.get("TOOLKIT_URL") ?? Deno.env.get("EXPO_PUBLIC_TOOLKIT_URL") ?? "https://toolkit.rork.com").replace(/\/+$/, "");
 var PROVIDERS = {
-  apinex: { id: "apinex", baseUrl: "https://api.apinex.bond/v1", apiKeyEnv: "APINEX_API_KEY", protocol: "openai_compatible" },
-  coarena: { id: "coarena", baseUrl: "https://coarena.ai/api/v1", apiKeyEnv: "COARENA_API_KEY", protocol: "openai_compatible" },
-  gemini: { id: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKeyEnv: "GEMINI_API_KEY", protocol: "gemini" },
-  openai: { id: "openai", baseUrl: "https://api.openai.com/v1", apiKeyEnv: "OPENAI_API_KEY", protocol: "openai_compatible" },
-  deepseek: { id: "deepseek", baseUrl: "https://api.deepseek.com/v1", apiKeyEnv: "DEEPSEEK_API_KEY", protocol: "openai_compatible" }
+  rork: { id: "rork", baseUrl: `${TOOLKIT_BASE}/v2/vercel/v1`, apiKeyEnv: "EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY", protocol: "openai_compatible" }
 };
 async function vaultCredential(provider) {
   const url = (Deno.env.get("SUPABASE_URL") ?? "").trim();
@@ -290,10 +287,6 @@ async function providerCredential(provider) {
   const runtime = PROVIDERS[provider];
   const envKey = (Deno.env.get(runtime.apiKeyEnv) ?? "").trim();
   if (envKey) return envKey;
-  if (provider === "gemini") {
-    const voiceKey = (Deno.env.get("GEMINI_VOICE_API_KEY") ?? "").trim();
-    if (voiceKey) return voiceKey;
-  }
   const vaultKey = await vaultCredential(provider);
   if (vaultKey) return vaultKey;
   throw new ProviderError(provider, `${runtime.apiKeyEnv} is not configured`, 0, "missing_credential", false);
@@ -307,19 +300,11 @@ async function probeProvider(provider, model) {
     const timer = setTimeout(() => controller.abort(), 15e3);
     let response;
     try {
-      if (runtime.protocol === "gemini") {
-        response = await fetch(`${runtime.baseUrl}/models/${encodeURIComponent(model)}`, {
-          method: "GET",
-          headers: { "x-goog-api-key": apiKey },
-          signal: controller.signal
-        });
-      } else {
-        response = await fetch(`${runtime.baseUrl}/models`, {
-          method: "GET",
-          headers: { Authorization: `Bearer ${apiKey}` },
-          signal: controller.signal
-        });
-      }
+      response = await fetch(`${runtime.baseUrl}/models`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: controller.signal
+      });
     } finally {
       clearTimeout(timer);
     }
@@ -1022,7 +1007,7 @@ Deno.serve(async (request) => {
         const providerRaw = String(body.provider ?? "");
         if (!isValidProviderId(providerRaw)) return errorResponse("valid provider required", 400);
         const provLookup = await restSelect("operator_provider", `select=model_id&provider=eq.${providerRaw}&limit=1`);
-        const model = String(body.model ?? firstRow(provLookup.data)?.model_id ?? "gpt-6-luna");
+        const model = String(body.model ?? firstRow(provLookup.data)?.model_id ?? "anthropic/claude-haiku-4.5");
         const probe = await probeProvider(providerRaw, model);
         await restPatch("operator_provider", `provider=eq.${providerRaw}`, {
           health: probe.ok ? "healthy" : probe.status === 402 ? "billing_error" : probe.status === 401 ? "auth_error" : "degraded",

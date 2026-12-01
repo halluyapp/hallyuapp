@@ -21,7 +21,7 @@ const HEADER = `// GENERATED FILE — do not edit by hand.
 for (const name of FUNCTIONS) {
   const out = `supabase/functions/_bundles/${name}.js`;
   execFileSync(
-    'npx',
+    'bunx',
     ['esbuild', '--bundle', '--format=esm', '--platform=neutral', '--target=es2022', `--outfile=${out}`, `supabase/functions/${name}/index.ts`],
     { stdio: 'inherit' },
   );

@@ -185,7 +185,7 @@ function errorResponse(message, status = 400) {
 }
 
 // supabase/functions/_shared/operator/contracts.ts
-var VALID_PROVIDERS = /* @__PURE__ */ new Set(["coarena", "apinex", "gemini", "openai", "deepseek"]);
+var VALID_PROVIDERS = /* @__PURE__ */ new Set(["rork"]);
 function isValidProviderId(value) {
   return typeof value === "string" && VALID_PROVIDERS.has(value);
 }
@@ -212,8 +212,8 @@ function resolveModelRoute(req) {
   const policyTarget = req.policyKey ? parseRouteTarget(req.policy.routingPolicies[req.policyKey]) : null;
   const fallbackTarget = parseRouteTarget(req.policy.routingPolicies.secondary_fallback);
   const defaultSpec = req.catalog.find((s) => s.enabled && !UNHEALTHY_PROVIDER_STATES.has(s.health)) ?? req.catalog[0];
-  const requestedProvider = (req.explicitProvider && isValidProviderId(req.explicitProvider) ? req.explicitProvider : null) ?? policyTarget?.provider ?? defaultSpec?.provider ?? "coarena";
-  const requestedModel = (req.explicitModel && req.explicitModel.trim() ? req.explicitModel.trim() : null) ?? (policyTarget && policyTarget.provider === requestedProvider ? policyTarget.model : null) ?? req.catalog.find((s) => s.provider === requestedProvider && s.enabled)?.model ?? defaultSpec?.model ?? "gpt-6-luna";
+  const requestedProvider = (req.explicitProvider && isValidProviderId(req.explicitProvider) ? req.explicitProvider : null) ?? policyTarget?.provider ?? defaultSpec?.provider ?? "rork";
+  const requestedModel = (req.explicitModel && req.explicitModel.trim() ? req.explicitModel.trim() : null) ?? (policyTarget && policyTarget.provider === requestedProvider ? policyTarget.model : null) ?? req.catalog.find((s) => s.provider === requestedProvider && s.enabled)?.model ?? defaultSpec?.model ?? "anthropic/claude-haiku-4.5";
   decisionPath.push(`requested:${requestedProvider}:${requestedModel}`);
   const primaryMatch = req.catalog.find(
     (s) => s.provider === requestedProvider && s.model === requestedModel
@@ -716,12 +716,9 @@ var ProviderError = class extends Error {
     this.retryable = retryable;
   }
 };
+var TOOLKIT_BASE = (Deno.env.get("TOOLKIT_URL") ?? Deno.env.get("EXPO_PUBLIC_TOOLKIT_URL") ?? "https://toolkit.rork.com").replace(/\/+$/, "");
 var PROVIDERS = {
-  apinex: { id: "apinex", baseUrl: "https://api.apinex.bond/v1", apiKeyEnv: "APINEX_API_KEY", protocol: "openai_compatible" },
-  coarena: { id: "coarena", baseUrl: "https://coarena.ai/api/v1", apiKeyEnv: "COARENA_API_KEY", protocol: "openai_compatible" },
-  gemini: { id: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKeyEnv: "GEMINI_API_KEY", protocol: "gemini" },
-  openai: { id: "openai", baseUrl: "https://api.openai.com/v1", apiKeyEnv: "OPENAI_API_KEY", protocol: "openai_compatible" },
-  deepseek: { id: "deepseek", baseUrl: "https://api.deepseek.com/v1", apiKeyEnv: "DEEPSEEK_API_KEY", protocol: "openai_compatible" }
+  rork: { id: "rork", baseUrl: `${TOOLKIT_BASE}/v2/vercel/v1`, apiKeyEnv: "EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY", protocol: "openai_compatible" }
 };
 function isProviderId(value) {
   return isValidProviderId(value);
@@ -751,10 +748,6 @@ async function providerCredential(provider) {
   const runtime = PROVIDERS[provider];
   const envKey = (Deno.env.get(runtime.apiKeyEnv) ?? "").trim();
   if (envKey) return envKey;
-  if (provider === "gemini") {
-    const voiceKey = (Deno.env.get("GEMINI_VOICE_API_KEY") ?? "").trim();
-    if (voiceKey) return voiceKey;
-  }
   const vaultKey = await vaultCredential(provider);
   if (vaultKey) return vaultKey;
   throw new ProviderError(provider, `${runtime.apiKeyEnv} is not configured`, 0, "missing_credential", false);
@@ -771,183 +764,6 @@ function classifyStatus(status, body) {
   if (status >= 500) return { code: "provider_unavailable", retryable: true };
   if (status >= 400) return { code: "bad_request", retryable: false };
   return { code: "unknown", retryable: false };
-}
-function toGeminiSchema(schema) {
-  const out = {};
-  for (const [k, v] of Object.entries(schema)) {
-    if (k === "additionalProperties" || k === "minLength" || k === "maxLength" || k === "minimum" || k === "maximum" || k === "minItems" || k === "maxItems" || k === "pattern") {
-      continue;
-    }
-    if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
-      const mappedProps = {};
-      for (const [pk, pv] of Object.entries(v)) {
-        if (pv && typeof pv === "object") mappedProps[pk] = toGeminiSchema(pv);
-      }
-      out.properties = mappedProps;
-    } else if (k === "items" && v && typeof v === "object") {
-      out.items = toGeminiSchema(v);
-    } else {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-async function callGeminiProvider(request, runtime, apiKey) {
-  const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 45e3, 5e3), 12e4);
-  const systemParts = request.messages.filter((m) => m.role === "system" && m.content).map((m) => ({ text: String(m.content) }));
-  const contents = [];
-  for (const m of request.messages) {
-    if (m.role === "system") continue;
-    if (m.role === "user") {
-      const parts2 = [];
-      if (m.attachments) {
-        for (const att of m.attachments) {
-          parts2.push({ inlineData: { mimeType: att.mimeType, data: att.base64Data } });
-        }
-      }
-      if (m.content) parts2.push({ text: m.content });
-      contents.push({ role: "user", parts: parts2 });
-    } else if (m.role === "assistant") {
-      const parts2 = [];
-      if (m.content) parts2.push({ text: m.content });
-      if (m.tool_calls) {
-        for (const tc of m.tool_calls) {
-          let argsObj = {};
-          try {
-            argsObj = JSON.parse(tc.function.arguments || "{}");
-          } catch {
-            argsObj = {};
-          }
-          parts2.push({
-            functionCall: {
-              name: tc.function.name.replace(/\./g, "__"),
-              args: argsObj
-            }
-          });
-        }
-      }
-      if (parts2.length > 0) contents.push({ role: "model", parts: parts2 });
-    } else if (m.role === "tool") {
-      let parsedResp = { result: m.content };
-      try {
-        parsedResp = m.content ? JSON.parse(m.content) : {};
-      } catch {
-        parsedResp = { result: m.content };
-      }
-      contents.push({
-        role: "user",
-        parts: [
-          {
-            functionResponse: {
-              name: (m.name ?? "tool").replace(/\./g, "__"),
-              response: parsedResp
-            }
-          }
-        ]
-      });
-    }
-  }
-  const dotMap = /* @__PURE__ */ new Map();
-  const functionDeclarations = (request.tools ?? []).map((t) => {
-    const encoded = t.function.name.replace(/\./g, "__");
-    dotMap.set(encoded, t.function.name);
-    return {
-      name: encoded,
-      description: t.function.description,
-      parameters: toGeminiSchema(t.function.parameters)
-    };
-  });
-  const payload = {
-    contents,
-    generationConfig: {
-      maxOutputTokens: request.maxTokens ?? 1600
-    }
-  };
-  if (systemParts.length > 0) {
-    payload.systemInstruction = { parts: systemParts };
-  }
-  if (functionDeclarations.length > 0) {
-    payload.tools = [{ functionDeclarations }];
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const startedAt = Date.now();
-  let response;
-  try {
-    response = await fetch(`${runtime.baseUrl}/models/${encodeURIComponent(request.model)}:generateContent`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-        "User-Agent": "aistudio-build"
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-  } catch (error) {
-    clearTimeout(timer);
-    const aborted = error instanceof Error && error.name === "AbortError";
-    throw new ProviderError(
-      "gemini",
-      aborted ? `request timed out after ${timeoutMs}ms` : `network error: ${error.message}`,
-      0,
-      aborted ? "timeout" : "network_error",
-      true
-    );
-  }
-  clearTimeout(timer);
-  const latencyMs = Date.now() - startedAt;
-  const text = await response.text().catch(() => "");
-  if (!response.ok) {
-    const { code, retryable } = classifyStatus(response.status, text);
-    throw new ProviderError("gemini", `gemini HTTP ${response.status}: ${text.slice(0, 400)}`, response.status, code, retryable);
-  }
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    throw new ProviderError("gemini", "gemini returned non-JSON", response.status, "bad_response", true);
-  }
-  const candidates = Array.isArray(data.candidates) ? data.candidates : [];
-  const first = candidates[0] ?? {};
-  const contentObj = first.content ?? {};
-  const parts = Array.isArray(contentObj.parts) ? contentObj.parts : [];
-  const textChunks = [];
-  const toolCalls = [];
-  let idx = 0;
-  for (const part of parts) {
-    if (typeof part.text === "string" && !part.thought) {
-      textChunks.push(part.text);
-    }
-    if (part.functionCall && typeof part.functionCall === "object") {
-      const fc = part.functionCall;
-      const encodedName = String(fc.name ?? "");
-      const restoredName = dotMap.get(encodedName) ?? encodedName.replace(/__/g, ".");
-      toolCalls.push({
-        id: `gem_call_${Date.now()}_${idx++}`,
-        type: "function",
-        function: {
-          name: restoredName,
-          arguments: JSON.stringify(fc.args ?? {})
-        }
-      });
-    }
-  }
-  const usageMeta = data.usageMetadata ?? {};
-  const input = Number(usageMeta.promptTokenCount ?? 0) || 0;
-  const output = Number(usageMeta.candidatesTokenCount ?? 0) || 0;
-  const total = Number(usageMeta.totalTokenCount ?? input + output) || input + output;
-  return {
-    provider: "gemini",
-    model: String(data.modelVersion ?? request.model),
-    content: textChunks.join("\n").trim(),
-    toolCalls,
-    usage: { input, output, total },
-    latencyMs,
-    httpStatus: response.status,
-    finishReason: String(first.finishReason ?? "STOP").toLowerCase(),
-    requestId: response.headers.get("x-request-id")
-  };
 }
 function toOpenAiMessages(messages) {
   return messages.map((m) => {
@@ -972,13 +788,10 @@ function toOpenAiMessages(messages) {
 }
 async function callProvider(request) {
   if (!isProviderId(request.provider)) {
-    throw new ProviderError("coarena", `unknown provider: ${String(request.provider)}`, 0, "unknown_provider", false);
+    throw new ProviderError("rork", `unknown provider: ${String(request.provider)}`, 0, "unknown_provider", false);
   }
   const runtime = PROVIDERS[request.provider];
   const apiKey = await providerCredential(request.provider);
-  if (runtime.protocol === "gemini") {
-    return callGeminiProvider(request, runtime, apiKey);
-  }
   const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 45e3, 5e3), 12e4);
   const body = {
     model: request.model,
@@ -2504,8 +2317,8 @@ async function loadProviderCatalog() {
         model: mid,
         label: String(p.label ?? mid),
         supportsTools: true,
-        supportsVision: pid === "gemini",
-        supportsAudio: pid === "gemini",
+        supportsVision: false,
+        supportsAudio: false,
         supportsStreaming: true,
         supportsJson: true,
         supportsReasoning: true,

@@ -4,7 +4,8 @@
 // routing, state-machine, approval-binding, SSRF, redaction, and deterministic campaign rule can
 // be executed both in Edge Functions and offline `node:test` suites.
 
-export type ProviderId = 'coarena' | 'apinex' | 'gemini' | 'openai' | 'deepseek';
+/** All AI now runs through Rork's own cloud gateway — one provider, no external keys. */
+export type ProviderId = 'rork';
 export type RoutingPolicyKey =
   | 'primary_reasoning'
   | 'secondary_fallback'
@@ -99,7 +100,7 @@ export interface RoutingDecision {
   errorCode?: string;
 }
 
-const VALID_PROVIDERS = new Set<ProviderId>(['coarena', 'apinex', 'gemini', 'openai', 'deepseek']);
+const VALID_PROVIDERS = new Set<ProviderId>(['rork']);
 
 export function isValidProviderId(value: unknown): value is ProviderId {
   return typeof value === 'string' && VALID_PROVIDERS.has(value as ProviderId);
@@ -141,14 +142,14 @@ export function resolveModelRoute(req: RoutingRequest): RoutingDecision {
     (req.explicitProvider && isValidProviderId(req.explicitProvider) ? req.explicitProvider : null) ??
     policyTarget?.provider ??
     defaultSpec?.provider ??
-    'coarena';
+    'rork';
 
   const requestedModel: string =
     (req.explicitModel && req.explicitModel.trim() ? req.explicitModel.trim() : null) ??
     (policyTarget && policyTarget.provider === requestedProvider ? policyTarget.model : null) ??
     req.catalog.find((s) => s.provider === requestedProvider && s.enabled)?.model ??
     defaultSpec?.model ??
-    'gpt-6-luna';
+    'anthropic/claude-haiku-4.5';
 
   decisionPath.push(`requested:${requestedProvider}:${requestedModel}`);
 

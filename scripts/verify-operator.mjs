@@ -43,18 +43,15 @@ const mig97 = await read('supabase/migrations/20261130010000_97_operator_reconci
 const mig98 = await read('supabase/migrations/20261130020000_98_hallyu_ai_2_0_architecture.sql');
 const operatorClient = await read('lib/api/operator.ts');
 
-// ── 1. Isolated Providers & Observable Routing ──────────────────────────────────────────────────
-if (!/apinex:\s*\{[^}]*baseUrl:\s*'https:\/\/api\.apinex\.bond\/v1'[^}]*apiKeyEnv:\s*'APINEX_API_KEY'/.test(providers)) {
-  fail('providers.ts: apinex base URL / credential env is not isolated');
-} else pass('apinex provider is fixed and credential-isolated');
+// ── 1. Single Rork Cloud Provider & Observable Routing ────────────────────────────────────────
+if (!has(providers, "id: 'rork'") || !has(providers, '/v2/vercel/v1') || !has(providers, "apiKeyEnv: 'EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY'")) {
+  fail('providers.ts: Rork cloud gateway runtime is not the single declared provider');
+} else pass('Rork AI Cloud is the single fixed provider, credential project-injected');
 
-if (!/coarena:\s*\{[^}]*baseUrl:\s*'https:\/\/coarena\.ai\/api\/v1'[^}]*apiKeyEnv:\s*'COARENA_API_KEY'/.test(providers)) {
-  fail('providers.ts: coarena base URL / credential env is not isolated');
-} else pass('coarena provider is fixed and credential-isolated');
-
-if (!/gemini:\s*\{[^}]*baseUrl:\s*'https:\/\/generativelanguage\.googleapis\.com\/v1beta'[^}]*apiKeyEnv:\s*'GEMINI_API_KEY'/.test(providers)) {
-  fail('providers.ts: gemini direct REST adapter or credential env is missing');
-} else pass('gemini direct provider is declared and credential-isolated');
+for (const legacy of ['api.apinex.bond', 'coarena.ai', 'generativelanguage.googleapis.com', 'api.openai.com', 'api.deepseek.com']) {
+  if (has(providers, legacy)) fail(`providers.ts: legacy external provider ${legacy} still present`);
+}
+if (!failures.some((f) => f.startsWith('providers.ts: legacy'))) pass('no legacy third-party provider endpoints remain');
 
 // ── 2. No silent unlogged cross-provider fallback ───────────────────────────────────────────────
 if (!has(providers, 'providerCredential') || !has(providers, 'callWithRouting') || !has(contracts, 'resolveModelRoute') || !has(contracts, 'fallbackUsed')) {
