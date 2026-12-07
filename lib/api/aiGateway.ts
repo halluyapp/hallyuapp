@@ -208,12 +208,17 @@ function attemptWeb(
   body: string,
   signal: AbortSignal | undefined,
   emit: (t: string) => void,
+  onEvent?: (json: Record<string, unknown>) => void,
 ): Promise<AttemptResult> {
   return (async (): Promise<AttemptResult> => {
     let started = false;
     const onDelta = (t: string) => {
       started = true;
       emit(t);
+    };
+    const handleEvent = (json: Record<string, unknown>) => {
+      if (json.tool_event) started = true;
+      onEvent?.(json);
     };
     let res: Response;
     try {
@@ -231,7 +236,7 @@ function attemptWeb(
     if (!type.includes('event-stream') || !res.body || typeof res.body.getReader !== 'function') {
       const text = await res.text();
       if (type.includes('event-stream')) {
-        const p = createSseParser(onDelta);
+        const p = createSseParser(onDelta, handleEvent);
         p.push(text);
         p.flush();
       } else {
@@ -242,7 +247,7 @@ function attemptWeb(
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    const parser = createSseParser(onDelta);
+    const parser = createSseParser(onDelta, handleEvent);
     try {
       for (;;) {
         const { value, done } = await reader.read();
@@ -264,6 +269,7 @@ function attemptNative(
   body: string,
   signal: AbortSignal | undefined,
   emit: (t: string) => void,
+  onEvent?: (json: Record<string, unknown>) => void,
 ): Promise<AttemptResult> {
   return new Promise<AttemptResult>((resolve, reject) => {
     let started = false;
@@ -271,8 +277,12 @@ function attemptNative(
       started = true;
       emit(t);
     };
+    const handleEvent = (json: Record<string, unknown>) => {
+      if (json.tool_event) started = true;
+      onEvent?.(json);
+    };
     const xhr = new XMLHttpRequest();
-    const parser = createSseParser(onDelta);
+    const parser = createSseParser(onDelta, handleEvent);
     let seen = 0;
     let isStream: boolean | null = null;
 
@@ -366,5 +376,94 @@ export async function gatewayChatStream(params: StreamParams): Promise<GatewayCh
     if (result.error.status !== 0 && result.error.status < 500 && result.error.status !== 429) break;
   }
   throw lastError ?? new GatewayError(0, 'AI request failed');
+}
+
+export interface AgentToolEvent {
+  tool: string;
+  status: 'running' | 'done' | 'error';
+  summary?: string;
+  undo_id?: string | null;
+}
+
+export interface AgentStreamParams {
+  model: string;
+  messages: GatewayMessage[];
+  images?: GatewayImageAttachment[];
+  temperature?: number;
+  maxTokens?: number;
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+  onDelta: (text: string) => void;
+  onToolEvent?: (event: AgentToolEvent) => void;
+}
+
+/**
+ * Stream a full-power unified Nari agent turn through `operator-voice` (`action: 'agent_stream'`),
+ * receiving real-time tool execution events (research, posting, polls, cleanup, undo) plus answer text.
+ */
+export async function agentChatStream(
+  params: AgentStreamParams,
+): Promise<GatewayChatResult & { toolEvents: AgentToolEvent[] }> {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    throw new GatewayError(0, 'Backend connection is not configured.');
+  }
+  const token = await ensureBackendSessionToken();
+  if (!token) {
+    throw new GatewayError(401, 'Sign in to use the Nari AI Agent.');
+  }
+
+  const key = params.idempotencyKey ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const url = `${SUPABASE_URL}/functions/v1/operator-voice`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+    apikey: SUPABASE_ANON_KEY,
+    Authorization: `Bearer ${token}`,
+    'idempotency-key': key,
+  };
+  const body = JSON.stringify({
+    action: 'agent_stream',
+    model: params.model,
+    messages: params.messages,
+    images: params.images ?? [],
+    temperature: params.temperature,
+    maxTokens: params.maxTokens ?? 1800,
+    stream: true,
+  });
+
+  let full = '';
+  const toolEvents: AgentToolEvent[] = [];
+  let streamError: GatewayError | null = null;
+
+  const emit = (t: string) => {
+    full += t;
+    params.onDelta(t);
+  };
+  const onEvent = (json: Record<string, unknown>) => {
+    const rawTool = json.tool_event as AgentToolEvent | undefined;
+    if (rawTool && typeof rawTool.tool === 'string') {
+      const idx = toolEvents.findIndex((t) => t.tool === rawTool.tool && t.status === 'running');
+      if (idx >= 0 && rawTool.status !== 'running') {
+        toolEvents[idx] = rawTool;
+      } else {
+        toolEvents.push(rawTool);
+      }
+      params.onToolEvent?.(rawTool);
+    }
+    const errObj = json.error as { message?: string } | string | undefined;
+    if (errObj) {
+      const msg = typeof errObj === 'string' ? errObj : errObj.message || 'Agent execution failed';
+      streamError = new GatewayError(500, msg);
+    }
+  };
+
+  const useWeb = typeof window !== 'undefined' && typeof document !== 'undefined' && typeof TextDecoder !== 'undefined';
+  const result = useWeb
+    ? await attemptWeb(url, headers, body, params.signal, emit, onEvent)
+    : await attemptNative(url, headers, body, params.signal, emit, onEvent);
+
+  if (!result.ok) throw result.error;
+  if (streamError && !full) throw streamError;
+  return { content: full, model: result.servedModel || params.model, toolEvents };
 }
 

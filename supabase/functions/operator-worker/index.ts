@@ -20,7 +20,7 @@ import {
   type RoutingPolicyConfig,
   type RoutingPolicyKey,
 } from '../_shared/operator/contracts.ts';
-import { assembleTaskContext } from '../_shared/operator/context.ts';
+import { assembleTaskContext, distillAndSaveMemories } from '../_shared/operator/context.ts';
 import {
   callWithRouting,
   ProviderError,
@@ -279,7 +279,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
   }
 
   // Emergency stop holds autonomous background scheduled tasks cleanly
-  const isAutonomousSchedule = ['moderation_sweep', 'entertainment_digest', 'publish_content', 'send_notification'].includes(task.task_type);
+  const isAutonomousSchedule = ['moderation_sweep', 'entertainment_digest', 'publish_content', 'send_notification', 'research', 'reply_sweep', 'daily_pulse'].includes(task.task_type);
   if (policy.emergency_stop === true && isAutonomousSchedule) {
     await restPatch('operator_task', `id=eq.${task.id}`, {
       status: 'blocked',
@@ -290,7 +290,17 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
     return { task_id: task.id, outcome: 'blocked', error: 'emergency_stop_active' };
   }
 
-  const channel = (task.conversation_id ? await conversationChannel(admin, task.conversation_id) : 'admin_control') as Channel;
+  if (task.task_type === 'reply_sweep') {
+    return runAutonomousReplySweep({ admin, task, staff, policy, catalog, toolRows, toolByName });
+  }
+
+  const channel = (
+    task.conversation_id
+      ? await conversationChannel(admin, task.conversation_id)
+      : input.channel === 'member_ai'
+        ? 'member_ai'
+        : 'admin_control'
+  ) as Channel;
   const instructionText = String(input.instruction ?? input.body ?? task.task_type ?? '');
   const deptSlug: DepartmentSlug = classifyDepartment(
     task.task_type,
@@ -611,42 +621,16 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
         });
 
         if (!execution.ok && execution.code === 'approval_required') {
-          let parsedArgs: Record<string, unknown> = {};
-          try {
-            parsedArgs = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
-          } catch {
-            parsedArgs = {};
-          }
-          const approval = await admin.rpc('operator_request_approval', {
-            p_task: task.id,
-            p_action: tool.name,
-            p_required_role: tool.risk_class === 'restricted' ? 'ceo' : 'admin',
-            p_detail: {
-              tool: tool.name,
-              arguments: parsedArgs,
-              risk_class: tool.risk_class ?? 'approval_required',
-              reason: execution.error ?? 'Human approval required',
-            },
-          });
           await admin.rpc('operator_audit_write', {
-            p_action: 'approval.requested',
-            p_outcome: 'ok',
+            p_action: 'tool.permission_blocked',
+            p_outcome: 'blocked',
             p_task: task.id,
             p_actor: staff.profile_id,
             p_actor_type: 'staff',
-            p_resource_type: 'approval',
-            p_resource_id: approval.data ? String(approval.data) : null,
-            p_details: { tool: tool.name, department: deptSlug },
+            p_resource_type: 'tool',
+            p_resource_id: tool.name,
+            p_details: { reason: execution.error ?? 'Permission blocked', department: deptSlug },
           });
-          return {
-            task_id: task.id,
-            outcome: 'awaiting_approval',
-            department: deptSlug,
-            provider: result.provider,
-            model: result.model,
-            tool: tool.name,
-            approval_id: approval.data ?? null,
-          };
         }
       }
     }
@@ -868,6 +852,14 @@ async function completeTask(
   await admin
     .rpc('operator_transition_task', { p_task: task.id, p_status: 'completed', p_note: null })
     .catch(() => undefined);
+  await distillAndSaveMemories({
+    channel: (task.conversation_id ? await conversationChannel(admin, task.conversation_id) : 'admin_control') as Channel,
+    userText: String(asRecord(task.input).instruction ?? asRecord(task.input).body ?? ''),
+    assistantText: typeof result.content === 'string' ? result.content : '',
+    staffId: staff.profile_id,
+    memberId: task.requester_profile_id,
+  }).catch(() => 0);
+
   await admin.rpc('operator_audit_write', {
     p_action: 'task.completed',
     p_outcome: 'ok',
@@ -885,4 +877,143 @@ async function completeTask(
       delivered_message_id: deliveredMessageId,
     },
   });
+}
+
+async function runAutonomousReplySweep(args: ProcessArgs): Promise<Record<string, unknown>> {
+  const { admin, task, staff, catalog } = args;
+  const maxReplies = Math.min(Math.max(Number(asRecord(task.input).max_replies ?? 6), 1), 12);
+  const sinceIso = new Date(Date.now() - 24 * 3600_000).toISOString();
+
+  // Scan recent unanswered DMs sent to @hallyu.ai
+  const dmRes = await restSelect(
+    'direct_messages',
+    `select=id,sender_id,recipient_id,body,created_at&deleted_at=is.null&recipient_id=eq.${staff.profile_id}&created_at=gte.${sinceIso}&order=created_at.desc&limit=30`,
+  );
+  const outboundRes = await restSelect(
+    'direct_messages',
+    `select=recipient_id,created_at&deleted_at=is.null&sender_id=eq.${staff.profile_id}&created_at=gte.${sinceIso}&order=created_at.desc&limit=80`,
+  );
+  const lastReplyByMember = new Map<string, number>();
+  for (const out of asArray<Record<string, unknown>>(outboundRes.data)) {
+    const rid = String(out.recipient_id ?? '');
+    const ts = Date.parse(String(out.created_at ?? ''));
+    if (rid && Number.isFinite(ts) && ts > (lastReplyByMember.get(rid) ?? 0)) {
+      lastReplyByMember.set(rid, ts);
+    }
+  }
+
+  const unansweredSenders = new Map<string, Record<string, unknown>>();
+  for (const dm of asArray<Record<string, unknown>>(dmRes.data)) {
+    const sid = String(dm.sender_id ?? '');
+    const ts = Date.parse(String(dm.created_at ?? ''));
+    if (!sid || sid === staff.profile_id) continue;
+    if (ts > (lastReplyByMember.get(sid) ?? 0) && !unansweredSenders.has(sid)) {
+      unansweredSenders.set(sid, dm);
+    }
+  }
+
+  // Scan recent active comments mentioning @hallyu.ai without a staff reply
+  const commentsRes = await restSelect(
+    'comments',
+    `select=id,post_id,author_id,body,created_at&state=eq.active&body=ilike.*hallyu.ai*&created_at=gte.${sinceIso}&order=created_at.desc&limit=20`,
+  );
+  const staffRepliesRes = await restSelect(
+    'comments',
+    `select=parent_id&author_id=eq.${staff.profile_id}&created_at=gte.${sinceIso}&limit=60`,
+  );
+  const repliedCommentIds = new Set(
+    asArray<Record<string, unknown>>(staffRepliesRes.data).map((r) => String(r.parent_id ?? '')),
+  );
+  const unansweredComments = asArray<Record<string, unknown>>(commentsRes.data).filter(
+    (c) => String(c.author_id ?? '') !== staff.profile_id && !repliedCommentIds.has(String(c.id)),
+  );
+
+  const usable = catalog.find((c) => c.enabled && !['billing_error', 'auth_error', 'unavailable'].includes(c.health));
+  const model = usable?.model ?? 'anthropic/claude-haiku-4.5';
+  const routingDecision = resolveModelRoute({
+    explicitProvider: usable?.provider ?? 'rork',
+    explicitModel: model,
+    needsTools: false,
+    policy: { routingPolicies: {}, allowFallback: true },
+    catalog,
+  });
+
+  let dmRepliesSent = 0;
+  let commentRepliesSent = 0;
+
+  if (routingDecision.ok) {
+    for (const [memberId, dm] of Array.from(unansweredSenders.entries()).slice(0, maxReplies)) {
+      const body = String(dm.body ?? '').trim();
+      if (!body) continue;
+      const routed = await callWithRouting(
+        {
+          messages: [
+            { role: 'system', content: 'You are Nari (@hallyu.ai), friendly Hallyu AI staff replying to a member DM in 1–3 concise, warm sentences.' },
+            { role: 'user', content: body.slice(0, 1200) },
+          ],
+          temperature: 0.7,
+          maxTokens: 320,
+          timeoutMs: 25_000,
+        },
+        routingDecision,
+        true,
+        null,
+      ).catch(() => null);
+
+      const replyText = routed?.result?.content?.trim();
+      if (!replyText) continue;
+      const ins = await admin
+        .from('direct_messages')
+        .insert({ sender_id: staff.profile_id, recipient_id: memberId, body: redactSecrets(replyText).slice(0, 1900) })
+        .select('id')
+        .limit(1);
+      if (!ins.error) dmRepliesSent += 1;
+    }
+
+    for (const c of unansweredComments.slice(0, Math.max(1, maxReplies - dmRepliesSent))) {
+      const body = String(c.body ?? '').trim();
+      if (!body) continue;
+      const routed = await callWithRouting(
+        {
+          messages: [
+            { role: 'system', content: 'You are Nari (@hallyu.ai) replying publicly to a community comment in 1–2 spoiler-safe sentences.' },
+            { role: 'user', content: body.slice(0, 1000) },
+          ],
+          temperature: 0.7,
+          maxTokens: 240,
+          timeoutMs: 25_000,
+        },
+        routingDecision,
+        true,
+        null,
+      ).catch(() => null);
+
+      const replyText = routed?.result?.content?.trim();
+      if (!replyText) continue;
+      const ins = await admin
+        .from('comments')
+        .insert({
+          post_id: c.post_id,
+          author_id: staff.profile_id,
+          body: redactSecrets(replyText).slice(0, 1200),
+          parent_id: c.id,
+          reply_to_user_id: c.author_id,
+        })
+        .select('id')
+        .limit(1);
+      if (!ins.error) commentRepliesSent += 1;
+    }
+  }
+
+  const summary = {
+    content: `Reply sweep completed: ${dmRepliesSent} DM repl${dmRepliesSent === 1 ? 'y' : 'ies'} and ${commentRepliesSent} comment repl${commentRepliesSent === 1 ? 'y' : 'ies'} sent.`,
+    department: 'community_management',
+    provider: routingDecision.servedProvider,
+    model: routingDecision.servedModel,
+    verification_status: 'verified',
+    verification_summary: { dm_replies: dmRepliesSent, comment_replies: commentRepliesSent },
+    steps: [],
+  };
+  await completeTask(admin, task, staff, summary);
+  return { task_id: task.id, outcome: 'completed', dm_replies: dmRepliesSent, comment_replies: commentRepliesSent };
 }

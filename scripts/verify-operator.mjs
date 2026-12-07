@@ -102,10 +102,10 @@ if (!has(contracts, 'isSafeResearchUrl') || !has(research, 'isSafeResearchUrl') 
 } else pass('external research enforces SSRF blocking and UNTRUSTED_DATA prompt isolation');
 
 // ── 6. Engine, Voice, Scheduler & Departments ───────────────────────────────────────────────────
-for (const needle of ['operator_verify_worker', 'operator_claim_task', 'operator_fail_task', 'MAX_TOOL_ROUNDS', 'operator_request_approval', 'isTaskCancelled']) {
+for (const needle of ['operator_verify_worker', 'operator_claim_task', 'operator_fail_task', 'MAX_TOOL_ROUNDS', 'distillAndSaveMemories', 'isTaskCancelled']) {
   if (!has(worker, needle)) fail(`operator-worker is missing ${needle}`);
 }
-if (!failures.some((f) => f.includes('operator-worker'))) pass('worker verifies, claims, checks cancellation, bounds rounds & escalates');
+if (!failures.some((f) => f.includes('operator-worker'))) pass('worker verifies, claims, checks cancellation, bounds rounds & distills memories');
 
 if (!has(voice, 'transcription-model') || !has(voice, 'speech-model') || !has(voice, 'degraded_to_text') || !has(voice, 'GATEWAY_KEY') || /generativelanguage\.googleapis\.com/.test(voice)) {
   fail('operator-voice/index.ts must route STT/TTS through the Rork gateway (no direct Gemini REST) with honest text degradation');

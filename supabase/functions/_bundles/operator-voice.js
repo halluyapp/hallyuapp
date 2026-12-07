@@ -1,6 +1,3 @@
-// GENERATED FILE — do not edit by hand.
-// Source: supabase/functions/operator-voice/index.ts (plus its imports from supabase/functions/_shared).
-// Regenerate with: node scripts/build-operator-bundles.mjs
 // supabase/functions/_shared/supabase.ts
 var SUPABASE_URL = (Deno.env.get("SUPABASE_URL") ?? "").replace(/\/$/, "");
 var SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -171,7 +168,7 @@ function adminClient() {
 // supabase/functions/_shared/cors.ts
 var corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, idempotency-key, accept",
   "Access-Control-Allow-Methods": "POST, OPTIONS"
 };
 function jsonResponse(body, status = 200) {

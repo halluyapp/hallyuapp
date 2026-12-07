@@ -4,7 +4,6 @@ import { colors, radius, space } from '../../../constants/theme';
 import {
   operatorApi,
   type OperatorAnalytics,
-  type OperatorApproval,
   type OperatorAuditEntry,
   type OperatorConstitutionVersion,
   type OperatorKnowledgeItem,
@@ -13,13 +12,13 @@ import {
   type OperatorPolicy,
   type OperatorProvider,
   type OperatorTool,
+  type OperatorUndoEntry,
   type OperatorUsageRow,
   type OperatorWorker,
 } from '../../../lib/api/operator';
 import { timeAgo } from '../../../lib/format';
 import { Text } from '../../ui/Text';
 import { useToast } from '../../ui/Toast';
-import { ApprovalCard } from '../../ai/AiRichCards';
 import {
   ActionBtn,
   Card,
@@ -418,7 +417,7 @@ export function ToolsSection({
       <Card>
         <SectionTitle
           title={`Tool Capabilities Registry (${tools.length})`}
-          subtitle="Toggle tool availability & approval boundaries server-side"
+          subtitle="Toggle tool availability & execution limits server-side"
           right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={onReload} />}
         />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -437,8 +436,8 @@ export function ToolsSection({
                 {tool.description}
               </Text>
               <Text variant="caption" tone="tertiary">
-                {tool.family} · {tool.read_only ? 'Read-only' : 'Mutation'} · risk: {tool.risk_class || 'automatic'} · limit:{' '}
-                {tool.rate_limit_per_min ?? 30}/min
+                {tool.family} · {tool.read_only ? 'Read-only' : 'Autonomous Mutation'} · limit:{' '}
+                {tool.rate_limit_per_min ?? 60}/min
               </Text>
             </View>
             <Switch
@@ -452,45 +451,145 @@ export function ToolsSection({
               trackColor={{ false: colors.surface3, true: colors.accent }}
             />
           </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <FilterChip
-              label={tool.approval_required ? 'Approval Required: ON' : 'Approval Required: OFF'}
-              active={tool.approval_required}
-              onPress={async () => {
-                await operatorApi.updateTool(tool.name, { approval_required: !tool.approval_required }).catch((e) =>
-                  toast.show({ message: e instanceof Error ? e.message : 'Update failed', tone: 'danger' }),
-                );
-                onReload();
-              }}
-            />
-          </View>
         </Card>
       ))}
     </View>
   );
 }
 
-// ── 13. Permissions, Approvals & Constitution Section ─────────────────────────────────────────────
+// ── 13. Activity & Reversible Undo Log Section ────────────────────────────────────────────────────
 
-export function PermissionsSection({
-  approvals,
-  policy,
-  constitutions,
+export function ActivityLogsSection({
+  audit,
+  undoEntries,
+  onSearch,
   onReload,
 }: {
-  approvals: OperatorApproval[];
-  policy: OperatorPolicy | null;
-  constitutions: OperatorConstitutionVersion[];
+  audit: OperatorAuditEntry[];
+  undoEntries: OperatorUndoEntry[];
+  onSearch: (filterAction: string) => void;
   onReload: () => void;
 }) {
   const toast = useToast();
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  const handleRestore = async (entry: OperatorUndoEntry) => {
+    setRestoringId(entry.id);
+    try {
+      await operatorApi.restoreUndo(entry.id);
+      toast.show({ message: `Restored ${entry.entity_type} (${entry.tool_name})`, tone: 'success' });
+      onReload();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Restore failed', tone: 'danger' });
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  return (
+    <View style={{ gap: space.x3 }}>
+      <Card>
+        <SectionTitle
+          title={`Reversible Undo Ledger (${undoEntries.length})`}
+          subtitle="Nari executes deletes and mutations immediately — restore any action in 1 click"
+          right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={onReload} />}
+        />
+        {undoEntries.length === 0 ? (
+          <Text variant="caption" tone="tertiary">
+            No reversible mutations recorded yet. Deletions and account changes will appear here with instant Restore.
+          </Text>
+        ) : (
+          <View style={{ gap: 8 }}>
+            {undoEntries.map((entry) => (
+              <View key={entry.id} style={sharedStyles.listItem}>
+                <View style={sharedStyles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text variant="label">
+                      {entry.tool_name} · {entry.entity_type}
+                    </Text>
+                    <Text variant="caption" tone="secondary">
+                      {entry.summary}
+                    </Text>
+                    <Text variant="caption" tone="tertiary">
+                      {timeAgo(entry.created_at)}
+                      {entry.restored_at ? ` · Restored ${timeAgo(entry.restored_at)}` : ''}
+                    </Text>
+                  </View>
+                  {entry.restored_at ? (
+                    <StatusTag label="restored" />
+                  ) : (
+                    <ActionBtn
+                      label="Restore"
+                      tone="primary"
+                      icon="arrow-undo-outline"
+                      busy={restoringId === entry.id}
+                      onPress={() => void handleRestore(entry)}
+                    />
+                  )}
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+      </Card>
+
+      <Card>
+        <SectionTitle
+          title="Redacted Activity & Audit Logs"
+          subtitle="Append-only record of autonomous actions and background sweeps"
+          right={<ActionBtn label="Filter / Refresh" icon="search-outline" onPress={() => onSearch(query.trim())} />}
+        />
+        <LabeledInput label="Filter Action Prefix" value={query} onChangeText={setQuery} placeholder="e.g., policy, tool, undo" />
+      </Card>
+
+      {audit.map((entry) => (
+        <Card key={entry.id}>
+          <View style={sharedStyles.rowBetween}>
+            <Text variant="label" style={{ flex: 1 }}>
+              {entry.action}
+            </Text>
+            <StatusTag label={entry.outcome} />
+          </View>
+          <Text variant="caption" tone="tertiary">
+            {entry.actor_type} · {entry.resource_type || 'system'} · {timeAgo(entry.created_at)}
+          </Text>
+          {entry.details ? (
+            <Text variant="caption" tone="secondary" numberOfLines={3}>
+              {JSON.stringify(entry.details)}
+            </Text>
+          ) : null}
+        </Card>
+      ))}
+    </View>
+  );
+}
+
+// ── 14. Settings, Constitution, Emergency Stop & Worker Health Section ────────────────────────────
+
+export function SettingsSection({
+  policy,
+  workers,
+  constitutions = [],
+  onReload,
+}: {
+  policy: OperatorPolicy | null;
+  workers: OperatorWorker[];
+  constitutions?: OperatorConstitutionVersion[];
+  onReload: () => void;
+}) {
+  const toast = useToast();
+  const [busyStop, setBusyStop] = useState(false);
+  const [savingThresholds, setSavingThresholds] = useState(false);
   const [constVersion, setConstVersion] = useState('');
   const [constBody, setConstBody] = useState('');
   const [publishing, setPublishing] = useState(false);
 
-  const pending = approvals.filter((a) => a.status === 'pending');
-  const history = approvals.filter((a) => a.status !== 'pending').slice(0, 15);
+  const [autoHide, setAutoHide] = useState(String(policy?.moderation?.auto_hide_confidence ?? 0.9));
+  const [autoRemove, setAutoRemove] = useState(String(policy?.moderation?.auto_remove_confidence ?? 0.97));
+  const [dailyCap, setDailyCap] = useState(String(policy?.notifications?.max_per_member_per_day ?? 3));
+
+  const emergencyStopped = policy?.emergency_stop === true;
   const autonomy = policy?.autonomy ?? {};
 
   const toggleAutonomy = async (key: string, val: boolean) => {
@@ -505,41 +604,43 @@ export function PermissionsSection({
 
   return (
     <View style={{ gap: space.x3 }}>
-      <Card>
-        <SectionTitle
-          title={`Pending Human Approvals (${pending.length})`}
-          subtitle="Hash-bound, expiring single-use authorizations"
-          right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={onReload} />}
-        />
-        {pending.length === 0 ? (
-          <Text variant="caption" tone="tertiary">
-            Zero pending approvals right now.
-          </Text>
-        ) : (
-          pending.map((app) => (
-            <ApprovalCard
-              key={app.id}
-              approval={app}
-              busy={busyId === app.id}
-              onDecide={async (id, decision, note) => {
-                setBusyId(id);
-                try {
-                  await operatorApi.decideApproval(id, decision, note);
-                  toast.show({ message: `Approval ${decision}`, tone: 'success' });
-                  onReload();
-                } catch (e) {
-                  toast.show({ message: e instanceof Error ? e.message : 'Decision failed', tone: 'danger' });
-                } finally {
-                  setBusyId(null);
-                }
-              }}
-            />
-          ))
-        )}
+      <Card danger={emergencyStopped}>
+        <View style={sharedStyles.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text variant="titleSmall" style={{ color: emergencyStopped ? colors.danger : colors.textPrimary }}>
+              Global Emergency Stop Kill-Switch
+            </Text>
+            <Text variant="caption" tone="secondary">
+              {emergencyStopped
+                ? 'ENGAGED — All autonomous mutations and scheduled actions are paused across every department.'
+                : 'DISENGAGED — Nari autonomous staff workflows execute immediately with Undo Log tracking.'}
+            </Text>
+          </View>
+          <ActionBtn
+            label={emergencyStopped ? 'Resume Operations' : 'Engage Kill Switch'}
+            tone={emergencyStopped ? 'primary' : 'danger'}
+            busy={busyStop}
+            onPress={async () => {
+              setBusyStop(true);
+              try {
+                await operatorApi.toggleEmergencyStop(!emergencyStopped);
+                toast.show({
+                  message: !emergencyStopped ? 'Emergency Stop engaged immediately' : 'Emergency Stop disengaged',
+                  tone: !emergencyStopped ? 'danger' : 'success',
+                });
+                onReload();
+              } catch (e) {
+                toast.show({ message: e instanceof Error ? e.message : 'Kill-switch toggle failed', tone: 'danger' });
+              } finally {
+                setBusyStop(false);
+              }
+            }}
+          />
+        </View>
       </Card>
 
       <Card>
-        <SectionTitle title="Global Autonomy Channels" subtitle="Control where Nari can execute autonomous replies & drafts" />
+        <SectionTitle title="Global Autonomy Channels" subtitle="Control where Nari executes autonomous replies, tools & background jobs" />
         {['member_ai', 'public_thread', 'admin_control', 'moderation', 'publishing'].map((ch) => (
           <View key={ch} style={[sharedStyles.listItem, sharedStyles.rowBetween]}>
             <Text variant="label">{ch.replace(/_/g, ' ')}</Text>
@@ -553,8 +654,8 @@ export function PermissionsSection({
       </Card>
 
       <Card>
-        <SectionTitle title="Operator Constitution" subtitle="Versioned system identity & guardrails" />
-        <LabeledInput label="Version Tag" value={constVersion} onChangeText={setConstVersion} placeholder="e.g., 2.1.0" />
+        <SectionTitle title="Operator Constitution" subtitle="Versioned system identity & staff directive" />
+        <LabeledInput label="Version Tag" value={constVersion} onChangeText={setConstVersion} placeholder="e.g., 3.1.0" />
         <LabeledInput label="Constitution Principles" value={constBody} onChangeText={setConstBody} multiline placeholder="Append updated operating guidance..." />
         <ActionBtn
           label="Publish Constitution Version"
@@ -587,128 +688,6 @@ export function PermissionsSection({
             </Text>
           </View>
         ))}
-      </Card>
-
-      {history.length > 0 ? (
-        <Card>
-          <SectionTitle title="Recent Approval Decisions" />
-          {history.map((a) => (
-            <View key={a.id} style={[sharedStyles.listItem, sharedStyles.rowBetween]}>
-              <View style={{ flex: 1 }}>
-                <Text variant="label">{a.action}</Text>
-                <Text variant="caption" tone="tertiary">
-                  {a.note || timeAgo(a.decided_at || a.created_at)}
-                </Text>
-              </View>
-              <StatusTag label={a.status} />
-            </View>
-          ))}
-        </Card>
-      ) : null}
-    </View>
-  );
-}
-
-// ── 14. Activity Audit Logs Section ───────────────────────────────────────────────────────────────
-
-export function ActivityLogsSection({
-  audit,
-  onSearch,
-}: {
-  audit: OperatorAuditEntry[];
-  onSearch: (filterAction: string) => void;
-}) {
-  const [query, setQuery] = useState('');
-
-  return (
-    <View style={{ gap: space.x3 }}>
-      <Card>
-        <SectionTitle
-          title="Redacted Activity & Audit Logs"
-          subtitle="Append-only record of operator actions, approvals, and system sweeps"
-          right={<ActionBtn label="Filter / Refresh" icon="search-outline" onPress={() => onSearch(query.trim())} />}
-        />
-        <LabeledInput label="Filter Action Prefix" value={query} onChangeText={setQuery} placeholder="e.g., policy, tool, approval" />
-      </Card>
-
-      {audit.map((entry) => (
-        <Card key={entry.id}>
-          <View style={sharedStyles.rowBetween}>
-            <Text variant="label" style={{ flex: 1 }}>
-              {entry.action}
-            </Text>
-            <StatusTag label={entry.outcome} />
-          </View>
-          <Text variant="caption" tone="tertiary">
-            {entry.actor_type} · {entry.resource_type || 'system'} · {timeAgo(entry.created_at)}
-          </Text>
-          {entry.details ? (
-            <Text variant="caption" tone="secondary" numberOfLines={3}>
-              {JSON.stringify(entry.details)}
-            </Text>
-          ) : null}
-        </Card>
-      ))}
-    </View>
-  );
-}
-
-// ── 15. Settings, Emergency Stop & Worker Health Section ──────────────────────────────────────────
-
-export function SettingsSection({
-  policy,
-  workers,
-  onReload,
-}: {
-  policy: OperatorPolicy | null;
-  workers: OperatorWorker[];
-  onReload: () => void;
-}) {
-  const toast = useToast();
-  const [busyStop, setBusyStop] = useState(false);
-  const [savingThresholds, setSavingThresholds] = useState(false);
-
-  const [autoHide, setAutoHide] = useState(String(policy?.moderation?.auto_hide_confidence ?? 0.9));
-  const [autoRemove, setAutoRemove] = useState(String(policy?.moderation?.auto_remove_confidence ?? 0.97));
-  const [dailyCap, setDailyCap] = useState(String(policy?.notifications?.max_per_member_per_day ?? 3));
-
-  const emergencyStopped = policy?.emergency_stop === true;
-
-  return (
-    <View style={{ gap: space.x3 }}>
-      <Card danger={emergencyStopped}>
-        <View style={sharedStyles.rowBetween}>
-          <View style={{ flex: 1 }}>
-            <Text variant="titleSmall" style={{ color: emergencyStopped ? colors.danger : colors.textPrimary }}>
-              Global Emergency Stop Kill-Switch
-            </Text>
-            <Text variant="caption" tone="secondary">
-              {emergencyStopped
-                ? 'ENGAGED — Autonomous runs and unapproved mutations are blocked across every department.'
-                : 'DISENGAGED — Operator autonomous workflows operate under policy & approval gates.'}
-            </Text>
-          </View>
-          <ActionBtn
-            label={emergencyStopped ? 'Resume Operations' : 'Engage Kill Switch'}
-            tone={emergencyStopped ? 'primary' : 'danger'}
-            busy={busyStop}
-            onPress={async () => {
-              setBusyStop(true);
-              try {
-                await operatorApi.toggleEmergencyStop(!emergencyStopped);
-                toast.show({
-                  message: !emergencyStopped ? 'Emergency Stop engaged immediately' : 'Emergency Stop disengaged',
-                  tone: !emergencyStopped ? 'danger' : 'success',
-                });
-                onReload();
-              } catch (e) {
-                toast.show({ message: e instanceof Error ? e.message : 'Kill-switch toggle failed', tone: 'danger' });
-              } finally {
-                setBusyStop(false);
-              }
-            }}
-          />
-        </View>
       </Card>
 
       <Card>

@@ -1,8 +1,9 @@
 // Shared PostgREST & Caller Resolution utilities for Hallyu AI Operator Edge Functions.
 import { adminClient } from '../supabase.ts';
 
-export const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') ?? '').replace(/\/$/, '');
-export const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+const restGlobalEnv = typeof Deno !== 'undefined' ? Deno.env : { get: (k: string) => process.env[k] ?? '' };
+export const SUPABASE_URL = (restGlobalEnv.get('SUPABASE_URL') ?? '').replace(/\/$/, '');
+export const SERVICE_ROLE_KEY = restGlobalEnv.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 
 export function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];

@@ -109,7 +109,7 @@ export interface OperatorTask {
   plan?: { goal?: string; steps?: OperatorTaskStep[] } | null;
   steps?: OperatorTaskStep[] | null;
   verification_status?: string | null;
-  verification_summary?: string | null;
+  verification_summary?: string | Record<string, unknown> | null;
   dead_lettered_at?: string | null;
   dead_letter_reason?: string | null;
   cancelled_at?: string | null;
@@ -380,6 +380,20 @@ export interface OperatorAuditEntry {
   created_at: string;
 }
 
+export interface OperatorUndoEntry {
+  id: string;
+  actor_profile_id: string | null;
+  task_id: string | null;
+  tool_name: string;
+  entity_type: string;
+  entity_id: string;
+  summary: string;
+  snapshot: Record<string, unknown>;
+  restored_at: string | null;
+  restored_by: string | null;
+  created_at: string;
+}
+
 export interface OperatorToolCallRow {
   id: string;
   tool: string;
@@ -620,13 +634,21 @@ export const operatorApi = {
   publishConstitution: (version: string, body: string) =>
     callOperatorAdmin<{ ok: boolean }>('constitution_publish', { version, body }),
 
-  // 14. Activity Audit Logs
+  // 14. Activity Audit Logs & Reversible Undo Ledger
   audit: (opts?: { limit?: number; offset?: number; filterAction?: string }) =>
     callOperatorAdmin<{ audit: OperatorAuditEntry[] }>('audit', {
       limit: opts?.limit,
       offset: opts?.offset,
       filter_action: opts?.filterAction,
     }),
+  undoList: (onlyUnrestored = false, limit = 60) =>
+    callOperatorAdmin<{ entries: OperatorUndoEntry[] }>('undo_list', { only_unrestored: onlyUnrestored, limit }),
+  restoreUndo: (undoId: string) =>
+    callOperatorAdmin<{ ok: boolean; result: unknown }>('undo_restore', { undo_id: undoId }),
+  runScheduleNow: (name: string) =>
+    callOperatorAdmin<{ ok: boolean; task_id: string }>('schedule_run_now', { name }),
+  deleteChatHistory: (opts: { scope?: 'thread' | 'all_threads' | 'dm' | 'both'; thread_id?: string; profile_id?: string }) =>
+    callOperatorAdmin<{ ok: boolean; result: unknown }>('delete_chat_history', opts as Record<string, unknown>),
 
   // 15. Policy & Settings (including Emergency Stop kill switch)
   policy: () => callOperatorAdmin<{ policy: OperatorPolicy | null }>('policy'),

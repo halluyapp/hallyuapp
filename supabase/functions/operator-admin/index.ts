@@ -918,6 +918,72 @@ Deno.serve(async (request: Request) => {
         return jsonResponse({ providers: providers.data ?? [], workers: workers.data ?? [], task_counts: counts });
       }
 
+      case 'undo_list': {
+        const limit = Math.min(Math.max(Number(body.limit ?? 60), 1), 150);
+        const res = await restSelect(
+          'operator_undo_log',
+          `select=id,actor_id,task_id,tool_name,entity_type,entity_id,summary,snapshot,restored_at,restored_by,created_at&order=created_at.desc&limit=${limit}`,
+        );
+        if (!res.ok) return errorResponse(res.error ?? 'failed loading undo log', 500);
+        return jsonResponse({ entries: res.data ?? [] });
+      }
+
+      case 'undo_restore': {
+        const undoId = String(body.undo_id ?? '').trim();
+        if (!undoId) return errorResponse('undo_id required', 400);
+        const res = await admin.rpc('operator_restore_undo', {
+          p_undo_id: undoId,
+          p_actor: caller.profileId,
+        });
+        if (res.error) return errorResponse(res.error.message, 400);
+        return jsonResponse({ ok: true, result: res.data });
+      }
+
+      case 'schedule_run_now': {
+        const name = String(body.name ?? '').trim();
+        if (!name) return errorResponse('schedule name required', 400);
+        const schedRes = await restSelect('operator_schedule', `select=*&name=eq.${encodeURIComponent(name)}&limit=1`);
+        const sched = firstRow(schedRes.data);
+        if (!sched) return errorResponse('schedule not found', 404);
+        const task = await admin.rpc<string>('operator_create_task', {
+          p_task_type: String(sched.task_type ?? 'research'),
+          p_input: { ...(asRecord(sched.payload)), schedule_name: name, channel: 'system_schedule', manual_trigger: true },
+          p_conversation: null,
+          p_requester: caller.profileId,
+          p_destination_type: null,
+          p_destination_id: null,
+          p_idempotency_key: `manual:${name}:${Date.now()}`,
+          p_priority: 2,
+          p_source_event: null,
+        });
+        if (task.error) return errorResponse(task.error.message, 500);
+        await restPatch('operator_schedule', `id=eq.${String(sched.id)}`, {
+          last_run_at: new Date().toISOString(),
+          last_task_id: task.data,
+          last_status: 'triggered_now',
+        });
+        // Trigger cron redispatcher immediately if available
+        await admin.rpc('operator_redispatch_queued', { p_limit: 3 }).catch(() => 0);
+        return jsonResponse({ ok: true, task_id: task.data });
+      }
+
+      case 'delete_chat_history': {
+        const threadId = body.thread_id ? String(body.thread_id).trim() : '';
+        if (threadId) {
+          const res = await admin.rpc('operator_delete_nari_thread', { p_thread_id: threadId, p_actor: caller.profileId });
+          if (res.error) return errorResponse(res.error.message, 400);
+          return jsonResponse({ ok: true, result: res.data });
+        }
+        const targetProfile = body.profile_id ? String(body.profile_id).trim() : caller.profileId;
+        const res = await admin.rpc('operator_clear_dm_history', {
+          p_profile_a: targetProfile,
+          p_profile_b: 'a1111111-1111-4111-8111-111111111111',
+          p_actor: caller.profileId,
+        });
+        if (res.error) return errorResponse(res.error.message, 400);
+        return jsonResponse({ ok: true, result: res.data });
+      }
+
       default:
         return errorResponse(`unknown action: ${action || '(none)'}`, 400);
     }

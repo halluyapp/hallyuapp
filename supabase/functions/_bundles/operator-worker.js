@@ -1,6 +1,3 @@
-// GENERATED FILE — do not edit by hand.
-// Source: supabase/functions/operator-worker/index.ts (plus its imports from supabase/functions/_shared).
-// Regenerate with: node scripts/build-operator-bundles.mjs
 // supabase/functions/_shared/supabase.ts
 var SUPABASE_URL = (Deno.env.get("SUPABASE_URL") ?? "").replace(/\/$/, "");
 var SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -171,7 +168,7 @@ function adminClient() {
 // supabase/functions/_shared/cors.ts
 var corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, idempotency-key, accept",
   "Access-Control-Allow-Methods": "POST, OPTIONS"
 };
 function jsonResponse(body, status = 200) {
@@ -553,6 +550,12 @@ function validateCampaignWindows(input) {
     return { valid: false, error: "voting cannot open before nomination phase ends" };
   }
   return { valid: true };
+}
+function encodeToolName(name) {
+  return name.replace(/[^a-zA-Z0-9_-]/g, "__");
+}
+function matchesApiToolName(canonicalName, apiName) {
+  return canonicalName === apiName || encodeToolName(canonicalName) === apiName;
 }
 
 // supabase/functions/_shared/operator/rest.ts
@@ -2159,14 +2162,11 @@ async function rateLimitExceeded(ctx, tool) {
   const perTaskCap = Math.max(rpm * 3, 10);
   return result.data.length >= perTaskCap;
 }
-function encodeToolName(name) {
-  return name.replace(/[^a-zA-Z0-9_-]/g, "__");
-}
 function resolveToolByApiName(map, apiName) {
   const exact = map.get(apiName);
   if (exact) return exact;
   for (const row of map.values()) {
-    if (encodeToolName(row.name) === apiName) return row;
+    if (matchesApiToolName(row.name, apiName)) return row;
   }
   return void 0;
 }

@@ -10,7 +10,14 @@ function jwt(sub, expired = false) {
   return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ sub, email: `${sub}@example.test`, exp: Math.floor(Date.now() / 1000) + (expired ? -3600 : 3600) })}.signature`;
 }
 
-function loadRork({ fetchImpl, delays = {}, browserResult = { type: 'cancel' }, platform = 'android', window }) {
+function loadRork({
+  fetchImpl,
+  delays = {},
+  browserResult = { type: 'cancel' },
+  platform = 'android',
+  window,
+  env = { EXPO_PUBLIC_RORK_APP_KEY: 'test-app', EXPO_PUBLIC_RORK_AUTH_URL: 'https://auth.example.test' },
+}) {
   const values = new Map();
   const writes = [];
   const secure = {
@@ -51,7 +58,7 @@ function loadRork({ fetchImpl, delays = {}, browserResult = { type: 'cancel' }, 
     console, Buffer, TextDecoder, Uint8Array, URL, Date, JSON, Promise, setTimeout, clearTimeout, setInterval, clearInterval, window,
     atob: (value) => Buffer.from(value, 'base64').toString('binary'),
     fetch: fetchImpl,
-    process: { env: { EXPO_PUBLIC_RORK_APP_KEY: 'test-app', EXPO_PUBLIC_RORK_AUTH_URL: 'https://auth.example.test' } },
+    process: { env },
   });
   context.globalThis = context;
   new vm.Script(`(function(exports, require, module) { ${output}\n})`, { filename }).runInContext(context)(
@@ -204,6 +211,68 @@ test('web popup success uses only the newly exchanged identity and cleans up lis
   assert.equal(identity.sub, 'new-web-account');
   assert.equal(values.get('hallyu.rork.refresh_token'), 'new-web-refresh');
   assert.equal(listeners.size, 0);
+});
+
+test('web auth-broker mode works without client EXPO_PUBLIC_RORK_APP_KEY', async () => {
+  const popup = { closed: false, location: { href: 'about:blank', replace(next) { this.href = next; } }, close() { this.closed = true; } };
+  const listeners = new Set();
+  const window = {
+    location: { origin: 'https://preview.example.test' },
+    open: () => popup,
+    addEventListener: (_type, fn) => listeners.add(fn),
+    removeEventListener: (_type, fn) => listeners.delete(fn),
+    emit(event) { for (const fn of [...listeners]) fn(event); },
+  };
+  const seen = [];
+  const { auth } = loadRork({
+    platform: 'web',
+    window,
+    env: { EXPO_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co' },
+    fetchImpl: async (url, init) => {
+      seen.push({ url, body: JSON.parse(init.body) });
+      if (url === 'https://proj.supabase.co/functions/v1/auth-broker/initiate') {
+        return response(200, { auth_url: 'https://oauth.rork.com/auth/v1/authorize?provider=google' });
+      }
+      if (url === 'https://proj.supabase.co/functions/v1/auth-broker/token') {
+        return response(200, { access_token: jwt('broker-google-user'), refresh_token: 'broker-refresh' });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    },
+  });
+  assert.equal(auth.rorkAuthConfigured(), true);
+  const signingIn = auth.startGoogleSignIn();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(popup.location.href, 'https://oauth.rork.com/auth/v1/authorize?provider=google');
+  window.emit({ origin: 'https://api.rork.com', source: popup, data: { type: 'rork_auth_callback', code: 'broker-code' } });
+  const identity = await signingIn;
+  assert.equal(identity.sub, 'broker-google-user');
+  assert.equal(seen[0].body.app_key, undefined);
+  assert.equal(seen[1].body.app_key, undefined);
+});
+
+test('popup callback hands off authorization code to opener without racing token exchange', async () => {
+  const posted = [];
+  let tokenCalls = 0;
+  const window = {
+    location: { origin: 'https://preview.example.test' },
+    opener: { postMessage(msg, origin) { posted.push({ msg, origin }); } },
+  };
+  const { auth } = loadRork({
+    platform: 'web',
+    window,
+    env: { EXPO_PUBLIC_SUPABASE_URL: 'https://proj.supabase.co' },
+    fetchImpl: async () => {
+      tokenCalls += 1;
+      return response(200, {});
+    },
+  });
+  const res = await auth.completePendingRorkRedirect('handoff-code-123');
+  assert.equal(res, null);
+  assert.equal(tokenCalls, 0);
+  assert.equal(
+    JSON.stringify(posted),
+    JSON.stringify([{ msg: { type: 'rork_auth_callback', code: 'handoff-code-123' }, origin: 'https://preview.example.test' }]),
+  );
 });
 
 function loadProvisioning() {

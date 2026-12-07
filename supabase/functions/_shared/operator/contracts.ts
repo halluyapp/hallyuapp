@@ -382,6 +382,7 @@ const READ_ONLY_PERMISSIONS = new Set([
   'content.read',
   'ops.read',
   'memory.read',
+  'message.read',
 ]);
 
 const PROHIBITED_TOOLS = new Set([
@@ -406,7 +407,10 @@ export function evaluateToolPermission(input: PermissionRuleInput): {
     return { allowed: false, requiresApproval: false, reason: 'emergency_stop_active' };
   }
 
-  if (input.departmentEnabled === false || input.departmentAutonomyMode === 'paused') {
+  if (input.channel !== 'admin_control' && input.departmentEnabled === false) {
+    return { allowed: false, requiresApproval: false, reason: 'department_paused' };
+  }
+  if (input.departmentAutonomyMode === 'paused') {
     return { allowed: false, requiresApproval: false, reason: 'department_paused' };
   }
 
@@ -416,21 +420,14 @@ export function evaluateToolPermission(input: PermissionRuleInput): {
     !input.departmentAllowedTools.includes(input.toolName) &&
     !READ_ONLY_PERMISSIONS.has(input.permission)
   ) {
-    // Allow cross-department read-only lookups; restrict writes outside department scope unless admin_control
+    // Allow cross-department operations on admin_control so unified staff Nari can combine research, posting, polls, and cleanup freely
     if (input.channel !== 'admin_control') {
       return { allowed: false, requiresApproval: false, reason: 'outside_department_scope' };
     }
   }
 
-  const mustApprove =
-    input.approvalRequired ||
-    input.riskClass === 'approval_required' ||
-    input.riskClass === 'restricted' ||
-    input.permission === 'moderation.reverse';
-
-  if (mustApprove && !input.hasApprovedActionForTool) {
-    return { allowed: false, requiresApproval: true, reason: 'approval_required' };
-  }
+  // On admin_control (CEO / Staff / Background Schedule), autonomous writes execute immediately with Undo Log tracking
+  const isStaffAutonomous = input.channel === 'admin_control';
 
   if (READ_ONLY_PERMISSIONS.has(input.permission)) {
     return { allowed: true, requiresApproval: false };
@@ -439,37 +436,45 @@ export function evaluateToolPermission(input: PermissionRuleInput): {
   const a = input.autonomy;
   switch (input.permission) {
     case 'message.send':
-      if (input.channel === 'admin_control') return { allowed: true, requiresApproval: false };
+      if (isStaffAutonomous) return { allowed: true, requiresApproval: false };
       if (input.channel === 'member_ai') {
-        return a.reply_member_dm === true
+        return a.reply_member_dm !== false
           ? { allowed: true, requiresApproval: false }
           : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:reply_member_dm' };
       }
       if (input.channel === 'public_thread') {
-        return a.reply_public_mention === true
+        return a.reply_public_mention !== false
           ? { allowed: true, requiresApproval: false }
           : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:reply_public_mention' };
       }
       return { allowed: false, requiresApproval: false, reason: 'channel_not_permitted' };
 
+    case 'message.delete':
+      if (isStaffAutonomous || input.channel === 'member_ai' || input.hasApprovedActionForTool) {
+        return { allowed: true, requiresApproval: false };
+      }
+      return { allowed: false, requiresApproval: false, reason: 'channel_not_permitted' };
+
     case 'content.write':
-      return a.publish_content === true || input.toolName === 'post.draft' || input.hasApprovedActionForTool
+      return isStaffAutonomous || a.publish_content === true || input.toolName === 'post.draft' || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: true, reason: 'approval_required' };
 
     case 'campaign.write':
     case 'campaign.manage':
       if (input.toolName === 'campaign.list') return { allowed: true, requiresApproval: false };
-      return a.publish_content === true || input.hasApprovedActionForTool
+      return isStaffAutonomous || a.publish_content === true || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: true, reason: 'approval_required' };
 
     case 'notification.send':
-      return a.send_notifications === true || input.hasApprovedActionForTool
+      return isStaffAutonomous || a.send_notifications === true || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: true, reason: 'approval_required' };
 
+    case 'moderation.moderate':
     case 'moderation.enforce':
+      if (isStaffAutonomous) return { allowed: true, requiresApproval: false };
       if (input.toolName === 'moderation.suspend' || input.toolName === 'moderation.ban') {
         return a.suspend_or_ban === true || input.hasApprovedActionForTool
           ? { allowed: true, requiresApproval: false }
@@ -480,23 +485,23 @@ export function evaluateToolPermission(input: PermissionRuleInput): {
         : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:moderation' };
 
     case 'moderation.reverse':
-      return input.hasApprovedActionForTool
+      return isStaffAutonomous || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: true, reason: 'approval_required' };
 
     case 'research.write':
-      return a.research === true
+      return isStaffAutonomous || a.research !== false
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:research' };
 
     case 'memory.write':
-      return input.channel === 'admin_control' || a.memory_write !== false
+      return isStaffAutonomous || a.memory_write !== false
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:memory' };
 
     case 'ops.write':
     case 'ops.manage':
-      return input.channel === 'admin_control' || input.hasApprovedActionForTool
+      return isStaffAutonomous || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: false, reason: 'admin_channel_only' };
 

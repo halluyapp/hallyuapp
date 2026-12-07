@@ -1,7 +1,7 @@
 // Scoped Context Assembly & 4-Class ACL-Enforced Memory Loader (Hallyu AI 2.0).
 import type { AdminClient } from '../supabase.ts';
 import type { Channel } from './contracts.ts';
-import { asArray, asRecord, restSelect } from './rest.ts';
+import { asArray, asRecord, restInsert, restPatch, restSelect } from './rest.ts';
 
 export interface ScopedMemoryItem {
   id: string;
@@ -139,4 +139,71 @@ export async function assembleTaskContext(params: {
     preferredModel: typeof convRow.preferred_model === 'string' ? convRow.preferred_model : null,
     allowFailover: convRow.allow_failover === true,
   };
+}
+
+/**
+ * Automatically distill explicit standing directives, user preferences, or recurring
+ * operational facts into `operator_memory` so Nari retains durable memory across threads.
+ */
+export async function distillAndSaveMemories(params: {
+  channel: Channel;
+  userText: string;
+  assistantText?: string;
+  staffId: string;
+  memberId?: string | null;
+}): Promise<number> {
+  const text = params.userText.trim();
+  if (text.length < 12) return 0;
+
+  const isDirective =
+    /\b(remember|from now on|always|never|prefer|call me|my favorite|my favourite|don't forget|make sure you)\b/i.test(text);
+  if (!isDirective) return 0;
+
+  const keyBase = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 5)
+    .join('_');
+  if (!keyBase) return 0;
+
+  const isAdmin = params.channel === 'admin_control';
+  const key = `${isAdmin ? 'ceo_directive' : 'member_pref'}_${keyBase}`.slice(0, 96);
+  const scope = isAdmin ? 'operational' : 'member';
+  const aclRole = isAdmin ? 'admin' : 'member';
+  const visibility = isAdmin ? 'admin_only' : 'owner_only';
+  const scopeId = isAdmin ? null : (params.memberId || params.staffId);
+
+  try {
+    const existing = await restSelect(
+      'operator_memory',
+      `select=id&key=eq.${encodeURIComponent(key)}&archived_at=is.null&limit=1`,
+    );
+    const match = asArray<Record<string, unknown>>(existing.data)[0];
+    const valuePayload = { text: text.slice(0, 800), noted_at: new Date().toISOString() };
+    if (match?.id) {
+      await restPatch('operator_memory', `id=eq.${String(match.id)}`, {
+        value: valuePayload,
+        updated_at: new Date().toISOString(),
+      });
+      return 1;
+    }
+    const ins = await restInsert('operator_memory', {
+      scope,
+      scope_id: scopeId,
+      key,
+      value: valuePayload,
+      category: isAdmin ? 'directive' : 'preference',
+      memory_class: isAdmin ? 'operational' : 'community_context',
+      provenance_kind: 'user_stated',
+      acl_role: aclRole,
+      visibility,
+      confirmed_by_owner: isAdmin,
+      created_by: params.staffId,
+    });
+    return ins.ok ? 1 : 0;
+  } catch {
+    return 0;
+  }
 }

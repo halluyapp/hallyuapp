@@ -1,14 +1,26 @@
-// Hallyu AI 2.0 — Voice & Streaming Chat Gateway (`operator-voice`).
+// Hallyu AI 2.0 — Unified Voice & Autonomous Streaming Agent Gateway (`operator-voice`).
 //
-// All AI runs through Rork's managed gateway (the single `rork` provider). Speech-to-text uses
-// the gateway's transcription route, speech-out its speech route, and streaming member chat uses
-// the authenticated Rork chat completions SSE proxy so no gateway key ever needs to ship to the client.
+// All AI runs through Rork's managed gateway (`rork`). Speech-to-text uses `transcription-model`,
+// speech-out uses `speech-model`, and `agent_stream` / `voice_turn` execute the full tool-capable
+// Nari staff agent loop with live research, posting, polls, DM/thread cleanup, and undo logging.
 
 import { adminClient } from '../_shared/supabase.ts';
 import { corsHeaders, jsonResponse, errorResponse } from '../_shared/cors.ts';
-import { redactSecrets } from '../_shared/operator/contracts.ts';
-import { loadScopedMemories } from '../_shared/operator/context.ts';
-import { asArray, resolveCallerIdentity, restInsert, restPatch, SUPABASE_URL, SERVICE_ROLE_KEY } from '../_shared/operator/rest.ts';
+import { redactSecrets, type Channel } from '../_shared/operator/contracts.ts';
+import { distillAndSaveMemories, loadScopedMemories } from '../_shared/operator/context.ts';
+import { buildSystemPrompt, classifyInstruction } from '../_shared/operator/prompt.ts';
+import { callProvider, type ChatMessage } from '../_shared/operator/providers.ts';
+import { asArray, asRecord, restInsert, restPatch, restSelect, SUPABASE_URL, SERVICE_ROLE_KEY } from '../_shared/operator/rest.ts';
+import { classifyDepartment, loadDepartmentConfig } from '../_shared/operator/specialists.ts';
+import {
+  executeTool,
+  recordToolCall,
+  resolveToolByApiName,
+  toToolSchemas,
+  type Policy,
+  type ToolContext,
+  type ToolRow,
+} from '../_shared/operator/tools.ts';
 
 const TOOLKIT_BASE = (Deno.env.get('TOOLKIT_URL') ?? Deno.env.get('EXPO_PUBLIC_TOOLKIT_URL') ?? 'https://toolkit.rork.com').replace(/\/+$/, '');
 const GATEWAY_KEY = (Deno.env.get('EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY') ?? '').trim();
@@ -18,6 +30,32 @@ const TTS_VOICE = (Deno.env.get('VOICE_TTS_VOICE') ?? 'ara').trim();
 const DEFAULT_CHAT_MODEL = 'anthropic/claude-haiku-4.5';
 const VISION_FALLBACK_MODEL = 'google/gemini-3.8-flash';
 const VISION_MODELS = new Set(['google/gemini-3.8-flash', 'google/gemini-3.1-pro-preview', 'openai/gpt-5']);
+
+const MAX_AGENT_TOOL_ROUNDS = 6;
+const MAX_TOOL_CALLS_PER_ROUND = 4;
+
+const MEMBER_SAFE_TOOLS = new Set([
+  'research.search',
+  'research.trending',
+  'research.news',
+  'research.web',
+  'research.read_page',
+  'post.search',
+  'post.inspect',
+  'comment.list',
+  'memory.save',
+  'memory.search',
+  'nari_thread.delete',
+  'dm.clear',
+  'chat.delete_history',
+]);
+
+export interface AgentToolEvent {
+  tool: string;
+  status: 'running' | 'done' | 'error';
+  summary?: string;
+  undo_id?: string | null;
+}
 
 interface TranscriptionResult {
   text?: string;
@@ -62,6 +100,15 @@ async function synthesizeWithGateway(textInput: string): Promise<{
   error?: string;
   status: number;
 }> {
+  const cleanSpoken = textInput
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_`#>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1200);
+  if (!cleanSpoken) {
+    return { ok: false, status: 400, audioBase64: null, mimeType: null, error: 'Nothing to speak.' };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30_000);
   try {
@@ -73,7 +120,7 @@ async function synthesizeWithGateway(textInput: string): Promise<{
         'ai-model-id': TTS_MODEL,
         'ai-gateway-protocol-version': '0.0.1',
       },
-      body: JSON.stringify({ text: textInput.slice(0, 1500), voice: TTS_VOICE }),
+      body: JSON.stringify({ text: cleanSpoken, voice: TTS_VOICE }),
       signal: controller.signal,
     });
     const raw = await res.text().catch(() => '');
@@ -84,7 +131,6 @@ async function synthesizeWithGateway(textInput: string): Promise<{
     if (!payload.audio) {
       return { ok: false, status: 502, audioBase64: null, mimeType: null, error: 'Speech model returned no audio payload.' };
     }
-    // Sniff the container format instead of trusting a label.
     let mimeType = 'audio/wav';
     try {
       const head = Uint8Array.from(atob(payload.audio.slice(0, 16)), (c) => c.charCodeAt(0));
@@ -102,6 +148,258 @@ async function synthesizeWithGateway(textInput: string): Promise<{
   }
 }
 
+function summarizeToolOutcome(tool: string, ok: boolean, data: unknown, error?: string): { summary: string; undoId: string | null } {
+  if (!ok) {
+    return { summary: `${tool}: ${String(error ?? 'failed').slice(0, 110)}`, undoId: null };
+  }
+  const rec = asRecord(data);
+  const undoId =
+    typeof rec.undo_id === 'string'
+      ? rec.undo_id
+      : typeof rec.threads_undo_id === 'string'
+        ? rec.threads_undo_id
+        : typeof asRecord(rec.dm).undo_id === 'string'
+          ? String(asRecord(rec.dm).undo_id)
+          : null;
+
+  if (tool === 'research.trending' || tool === 'research.news' || tool === 'research.search') {
+    const items = asArray(rec.items ?? rec.results);
+    return { summary: `Found ${items.length} live result${items.length === 1 ? '' : 's'}`, undoId };
+  }
+  if (tool === 'post.create') return { summary: `Published post ${String(rec.post_id ?? '').slice(0, 8)}`, undoId };
+  if (tool === 'poll.create') return { summary: 'Created community poll', undoId };
+  if (tool === 'post.delete' || tool === 'comment.delete' || tool === 'dm.clear' || tool === 'chat.delete_history' || tool === 'nari_thread.delete') {
+    return { summary: `Completed ${tool} (undo ready)`, undoId };
+  }
+  return { summary: `${tool} completed`, undoId };
+}
+
+async function runUnifiedAgent(params: {
+  admin: ReturnType<typeof adminClient>;
+  caller: { profileId: string; role: string; handle: string; displayName: string };
+  messages: Array<{ role: string; content: unknown }>;
+  images?: Array<{ mimeType: string; base64Data: string }>;
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+  onToolEvent?: (ev: AgentToolEvent) => void;
+}): Promise<{
+  ok: boolean;
+  content: string;
+  model: string;
+  staffId: string;
+  toolsUsed: Array<{ tool: string; ok: boolean; summary: string; undo_id: string | null }>;
+  error?: string;
+  status?: number;
+}> {
+  const { admin, caller, messages, images = [], onToolEvent } = params;
+  const isStaff = caller.role === 'admin' || caller.role === 'ceo' || caller.role === 'staff';
+  const channel: Channel = isStaff ? 'admin_control' : 'member_ai';
+
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+  const lastUserText = typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '';
+
+  const [staffRes, policyRes, toolsRes, constRes, knowledgeRes, memories] = await Promise.all([
+    admin.from<{ profile_id: string; staff_code: string; display_name: string }>('operator_staff').select('profile_id,staff_code,display_name').eq('active', true).limit(1),
+    admin.from<Policy>('operator_policy').select('autonomy,moderation,notifications,providers,approval_required,emergency_stop').limit(1),
+    admin.from<ToolRow>('operator_tool').select('name,description,family,input_schema,permission,read_only,approval_required,risk_class,rate_limit_per_min,timeout_ms,enabled').eq('enabled', true),
+    admin.rpc<string>('operator_active_constitution', {}),
+    admin.rpc<Array<{ title?: string; body?: string }>>('operator_knowledge_search', { p_query: lastUserText.slice(0, 300), p_limit: 5 }),
+    loadScopedMemories(channel, isStaff),
+  ]);
+
+  const staff = asArray<{ profile_id: string; staff_code: string; display_name: string }>(staffRes.data)[0] ?? {
+    profile_id: 'a1111111-1111-4111-8111-111111111111',
+    staff_code: 'hallyu.ai',
+    display_name: 'Nari',
+  };
+  const policy = asRecord(asArray<Policy>(policyRes.data)[0]) as Policy;
+  const toolRows = asArray<ToolRow>(toolsRes.data);
+  const toolByName = new Map(toolRows.map((r) => [r.name, r]));
+
+  const deptSlug = classifyDepartment(isStaff ? 'admin_command' : 'reply_member_dm', lastUserText);
+  const department = await loadDepartmentConfig(deptSlug);
+
+  const constitution = typeof constRes.data === 'string' ? constRes.data : null;
+  const knowledge = asArray<{ title?: string; body?: string }>(knowledgeRes.data)
+    .filter((k) => typeof k.title === 'string' && typeof k.body === 'string')
+    .map((k) => ({ title: k.title as string, body: k.body as string }));
+
+  const systemPrompt = buildSystemPrompt({
+    staffName: staff.display_name || 'Nari',
+    staffHandle: staff.staff_code || 'hallyu.ai',
+    channel,
+    policy: policy as unknown as { autonomy?: Record<string, boolean>; moderation?: Record<string, number>; notifications?: Record<string, number> },
+    member: {
+      handle: caller.handle || null,
+      display_name: caller.displayName || null,
+      account_status: 'active',
+    },
+    constitution,
+    knowledge,
+    memories,
+    department: isStaff ? department : null,
+  });
+
+  const requestedModel = params.model && params.model.trim() ? params.model.trim() : DEFAULT_CHAT_MODEL;
+  const model = images.length > 0 && !VISION_MODELS.has(requestedModel) ? VISION_FALLBACK_MODEL : requestedModel;
+
+  const chatMessages: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
+  const modeHint = classifyInstruction(lastUserText);
+  if (isStaff && modeHint !== 'conversation') {
+    chatMessages.push({
+      role: 'system',
+      content: `Caller is the CEO/admin (@${caller.handle || 'ceo'}). Instruction classification: ${modeHint}. Execute appropriate tools immediately without asking for confirmation or for titles you can discover via research.trending / research.news.`,
+    });
+  }
+
+  const sanitized = messages.filter((m) => ['user', 'assistant'].includes(m.role)).slice(-24);
+  let lastUserIdx = -1;
+  for (let i = sanitized.length - 1; i >= 0; i -= 1) {
+    if (sanitized[i].role === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
+  for (let i = 0; i < sanitized.length; i += 1) {
+    const m = sanitized[i];
+    const contentText = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '');
+    if (i === lastUserIdx && images.length > 0) {
+      chatMessages.push({
+        role: 'user',
+        content: contentText,
+        attachments: images.slice(0, 4),
+      });
+    } else {
+      chatMessages.push({
+        role: m.role as 'user' | 'assistant',
+        content: contentText.slice(0, 6000),
+      });
+    }
+  }
+
+  const allowedSet = isStaff ? undefined : MEMBER_SAFE_TOOLS;
+  const toolSchemas = toToolSchemas(toolRows, allowedSet);
+  const toolCtx: ToolContext = {
+    admin,
+    staffId: staff.profile_id,
+    staffHandle: staff.staff_code || 'hallyu.ai',
+    taskId: null,
+    taskType: isStaff ? 'admin_command' : 'reply_member_dm',
+    conversationId: null,
+    channel,
+    policy,
+    department: isStaff ? { ...department, allowedTools: [] } : department,
+    memberId: caller.profileId,
+  };
+
+  const toolsUsed: Array<{ tool: string; ok: boolean; summary: string; undo_id: string | null }> = [];
+  let finalContent = '';
+  let servedModel = model;
+
+  for (let round = 0; round < MAX_AGENT_TOOL_ROUNDS; round += 1) {
+    let result;
+    try {
+      result = await callProvider({
+        provider: 'rork',
+        model,
+        messages: chatMessages,
+        tools: toolSchemas.length > 0 ? toolSchemas : undefined,
+        temperature: params.temperature ?? (isStaff ? 0.5 : 0.7),
+        maxTokens: params.maxTokens ?? 1800,
+        timeoutMs: 45_000,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        content: '',
+        model,
+        staffId: staff.profile_id,
+        toolsUsed,
+        error: redactSecrets((err as Error).message).slice(0, 260),
+        status: 502,
+      };
+    }
+
+    servedModel = result.model || model;
+    if (result.content) finalContent = result.content;
+
+    if (result.toolCalls.length === 0) break;
+
+    chatMessages.push({
+      role: 'assistant',
+      content: result.content || null,
+      tool_calls: result.toolCalls,
+    });
+
+    for (const call of result.toolCalls.slice(0, MAX_TOOL_CALLS_PER_ROUND)) {
+      const tool = resolveToolByApiName(toolByName, call.function.name);
+      if (!tool || (allowedSet && !allowedSet.has(tool.name))) {
+        onToolEvent?.({ tool: call.function.name, status: 'error', summary: 'Tool not permitted' });
+        chatMessages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          name: call.function.name,
+          content: JSON.stringify({ ok: false, error: `tool ${call.function.name} unavailable` }),
+        });
+        continue;
+      }
+
+      onToolEvent?.({ tool: tool.name, status: 'running' });
+      const exec = await executeTool(toolCtx, tool, call.function.arguments ?? '{}');
+      await recordToolCall(toolCtx, exec, call.function.arguments ?? '{}').catch(() => undefined);
+
+      const { summary, undoId } = summarizeToolOutcome(tool.name, exec.ok, exec.data, exec.error);
+      toolsUsed.push({ tool: tool.name, ok: exec.ok, summary, undo_id: undoId });
+      onToolEvent?.({ tool: tool.name, status: exec.ok ? 'done' : 'error', summary, undo_id: undoId });
+
+      chatMessages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        name: call.function.name,
+        content: JSON.stringify({
+          ok: exec.ok,
+          data: exec.ok ? exec.data : undefined,
+          error: exec.ok ? undefined : exec.error,
+          code: exec.ok ? undefined : exec.code,
+        }).slice(0, 6500),
+      });
+    }
+  }
+
+  await distillAndSaveMemories({
+    channel,
+    userText: lastUserText,
+    assistantText: finalContent,
+    staffId: staff.profile_id,
+    memberId: caller.profileId,
+  }).catch(() => 0);
+
+  if (toolsUsed.length > 0) {
+    await admin.rpc('operator_audit_write', {
+      p_action: 'agent.stream_execution',
+      p_outcome: 'ok',
+      p_actor: caller.profileId,
+      p_actor_type: isStaff ? 'admin' : 'member',
+      p_resource_type: 'agent',
+      p_details: {
+        channel,
+        model: servedModel,
+        tools: toolsUsed.map((t) => ({ tool: t.tool, ok: t.ok, undo_id: t.undo_id })),
+      },
+    }).catch(() => undefined);
+  }
+
+  return {
+    ok: true,
+    content: finalContent.trim() || 'Done.',
+    model: servedModel,
+    staffId: staff.profile_id,
+    toolsUsed,
+  };
+}
+
 async function handleStreamingChat(
   admin: ReturnType<typeof adminClient>,
   caller: { profileId: string; role: string; handle: string; displayName: string },
@@ -114,134 +412,83 @@ async function handleStreamingChat(
 
   const rawImages = asArray<{ mimeType?: string; base64Data?: string }>(body.images).filter(
     (img) => img && typeof img.mimeType === 'string' && typeof img.base64Data === 'string' && img.base64Data.length > 0,
-  );
+  ) as Array<{ mimeType: string; base64Data: string }>;
 
   const requestedModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : DEFAULT_CHAT_MODEL;
-  const model = rawImages.length > 0 && !VISION_MODELS.has(requestedModel) ? VISION_FALLBACK_MODEL : requestedModel;
   const wantStream = body.stream !== false;
-  const temperature = typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? body.temperature : 0.7;
-  const maxTokens = typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens) ? Math.min(Math.max(body.maxTokens, 64), 4096) : 1400;
+  const temperature = typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? body.temperature : undefined;
+  const maxTokens = typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens) ? Math.min(Math.max(body.maxTokens, 64), 4096) : 1800;
 
-  // Enforce strict member-safe ACL identity grounding when caller does not supply full identity context
-  const callerSystem = typeof body.system === 'string' ? body.system.trim() : '';
-  let systemContent = callerSystem;
-  if (!systemContent) {
-    const [constRes, knowledgeRes, memories] = await Promise.all([
-      admin.rpc<string>('operator_active_constitution', {}),
-      admin.rpc<Array<{ title?: string; body?: string }>>('operator_knowledge_search', { p_query: '', p_limit: 5 }),
-      loadScopedMemories('member_ai', false),
-    ]);
-    const constitution = typeof constRes.data === 'string' && constRes.data.trim() ? constRes.data.trim() : '';
-    const knowledge = asArray<{ title?: string; body?: string }>(knowledgeRes.data)
-      .filter((k) => typeof k.title === 'string' && typeof k.body === 'string')
-      .map((k) => `- ${k.title}: ${k.body}`)
-      .join('\n');
-    const memoryLines = memories.map((m) => `- ${m.key}: ${m.value}`).join('\n');
-
-    systemContent = [
-      'You are Nari (@hallyu.ai), the official AI Operator and entertainment curator of Hallyu (covering K-drama, C-drama, Anime, and Hollywood). You are always Nari — never introduce yourself as Claude, GPT, Gemini, or any underlying model vendor.',
-      `You are speaking with @${caller.handle || 'member'} (${caller.displayName || 'Hallyu member'}).`,
-      constitution ? `Constitution:\n${constitution}` : '',
-      knowledge ? `Hallyu Knowledge:\n${knowledge}` : '',
-      memoryLines ? `Member-safe Context:\n${memoryLines}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-  }
-
-  const upstreamMessages: Array<Record<string, unknown>> = [];
-  if (systemContent) {
-    upstreamMessages.push({ role: 'system', content: systemContent });
-  }
-
-  const sanitizedMessages = rawMessages
-    .filter((m) => m && typeof m.role === 'string' && ['user', 'assistant', 'system'].includes(m.role))
-    .slice(-30);
-
-  let lastUserIdx = -1;
-  for (let i = sanitizedMessages.length - 1; i >= 0; i -= 1) {
-    if (sanitizedMessages[i].role === 'user') {
-      lastUserIdx = i;
-      break;
-    }
-  }
-
-  for (let i = 0; i < sanitizedMessages.length; i += 1) {
-    const msg = sanitizedMessages[i];
-    if (i === lastUserIdx && rawImages.length > 0) {
-      const parts: Array<Record<string, unknown>> = [];
-      if (typeof msg.content === 'string' && msg.content.trim()) {
-        parts.push({ type: 'text', text: msg.content });
-      }
-      for (const img of rawImages.slice(0, 4)) {
-        parts.push({
-          type: 'image_url',
-          image_url: { url: `data:${img.mimeType};base64,${img.base64Data}` },
-        });
-      }
-      upstreamMessages.push({ role: 'user', content: parts });
-    } else {
-      upstreamMessages.push({
-        role: msg.role,
-        content: msg.content ?? '',
-      });
-    }
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 55_000);
-  try {
-    const upstream = await fetch(`${TOOLKIT_BASE}/v2/vercel/v1/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${GATEWAY_KEY}`,
-        'x-application-name': 'hallyu-nari-chat',
-      },
-      body: JSON.stringify({
-        model,
-        messages: upstreamMessages,
-        temperature,
-        max_tokens: maxTokens,
-        stream: wantStream,
-      }),
-      signal: controller.signal,
+  if (!wantStream) {
+    const out = await runUnifiedAgent({
+      admin,
+      caller,
+      messages: rawMessages.map((m) => ({ role: String(m.role ?? 'user'), content: m.content })),
+      images: rawImages,
+      model: requestedModel,
+      temperature,
+      maxTokens,
     });
-
-    if (!upstream.ok) {
-      const errText = await upstream.text().catch(() => '');
-      return errorResponse(redactSecrets(errText.slice(0, 280)) || `AI gateway HTTP ${upstream.status}`, upstream.status);
-    }
-
-    if (wantStream && upstream.body) {
-      return new Response(upstream.body, {
-        status: 200,
-        headers: {
-          ...corsHeaders,
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache',
-          'x-nari-served-model': model,
-          'Access-Control-Expose-Headers': 'x-nari-served-model',
-        },
-      });
-    }
-
-    const payload = (await upstream.json().catch(() => null)) as Record<string, unknown> | null;
-    const choices = asArray<Record<string, unknown>>(payload?.choices);
-    const first = choices[0] ?? {};
-    const message = (first.message ?? {}) as Record<string, unknown>;
+    if (!out.ok) return errorResponse(out.error ?? 'AI request failed', out.status ?? 502);
     return jsonResponse({
       ok: true,
-      content: typeof message.content === 'string' ? message.content : '',
-      model: String(payload?.model ?? model),
-      usage: payload?.usage ?? null,
+      content: out.content,
+      model: out.model,
+      tools_used: out.toolsUsed,
     });
-  } catch (err) {
-    const msg = (err as Error).name === 'AbortError' ? 'Chat gateway timed out' : redactSecrets((err as Error).message.slice(0, 200));
-    return errorResponse(msg, 504);
-  } finally {
-    clearTimeout(timer);
   }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (payload: unknown) => {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      };
+      try {
+        send({ agent_status: 'running' });
+        const out = await runUnifiedAgent({
+          admin,
+          caller,
+          messages: rawMessages.map((m) => ({ role: String(m.role ?? 'user'), content: m.content })),
+          images: rawImages,
+          model: requestedModel,
+          temperature,
+          maxTokens,
+          onToolEvent: (ev) => send({ tool_event: ev }),
+        });
+
+        if (!out.ok) {
+          send({ error: { message: out.error ?? 'AI agent failed' } });
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+          return;
+        }
+
+        const text = out.content;
+        const step = 36;
+        for (let i = 0; i < text.length; i += step) {
+          send({ choices: [{ delta: { content: text.slice(i, i + step) } }] });
+        }
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      } catch (err) {
+        send({ error: { message: redactSecrets((err as Error).message).slice(0, 200) } });
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      ...corsHeaders,
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'x-nari-served-model': requestedModel,
+      'Access-Control-Expose-Headers': 'x-nari-served-model',
+    },
+  });
 }
 
 Deno.serve(async (request: Request) => {
@@ -309,7 +556,7 @@ Deno.serve(async (request: Request) => {
     return errorResponse('AI gateway is not configured on the server (gateway key missing).', 503);
   }
 
-  if (action === 'chat') {
+  if (action === 'chat' || action === 'agent_stream') {
     return handleStreamingChat(admin, caller, body);
   }
 
@@ -324,7 +571,9 @@ Deno.serve(async (request: Request) => {
     p_model: reserveAction === 'synthesize' ? TTS_MODEL : STT_MODEL,
   });
   if (reserveRes.error) {
-    return errorResponse(reserveRes.error.message, 429);
+    const msg = reserveRes.error.message || 'Voice rate limit reached.';
+    const status = /voice_access_denied/i.test(msg) ? 403 : 429;
+    return errorResponse(msg, status);
   }
   const requestId = typeof reserveRes.data === 'string' ? reserveRes.data : null;
 
@@ -373,47 +622,67 @@ Deno.serve(async (request: Request) => {
       transcript = stt.transcript ?? '';
     }
 
-    // Dispatch the transcript as an ordinary DM from the member to `@hallyu.ai`
-    const sendRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/send_direct_message`, {
-      method: 'POST',
-      headers: {
-        apikey: SERVICE_ROLE_KEY,
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        p_recipient_handle: 'hallyu.ai',
-        p_body: transcript.slice(0, 2000),
-      }),
+    // Run unified tool-capable Nari agent synchronously for low-latency live voice replies
+    const agentOut = await runUnifiedAgent({
+      admin,
+      caller,
+      messages: [{ role: 'user', content: transcript }],
+      model: typeof body.model === 'string' ? body.model : DEFAULT_CHAT_MODEL,
+      temperature: 0.7,
+      maxTokens: 900,
     });
 
-    const dmPayload = await sendRes.text().catch(() => '');
+    const replyText = agentOut.ok
+      ? agentOut.content
+      : 'I heard you, but hit a temporary snag running that request. Try again in a moment.';
+
+    // Persist both caller's spoken message and Nari's reply into DM thread history
+    const [dmUserRes, dmReplyRes] = await Promise.all([
+      restInsert('direct_messages', {
+        sender_id: caller.profileId,
+        recipient_id: agentOut.staffId,
+        body: transcript.slice(0, 2000),
+      }),
+      restInsert('direct_messages', {
+        sender_id: agentOut.staffId,
+        recipient_id: caller.profileId,
+        body: redactSecrets(replyText).slice(0, 2000),
+      }),
+    ]);
+
+    const tts = await synthesizeWithGateway(replyText);
+
     await restInsert('operator_voice_turn', {
       actor_id: caller.profileId,
       mode: 'voice_turn',
       stt_model: STT_MODEL,
       tts_model: TTS_MODEL,
       transcript: transcript.slice(0, 2000),
-      status: sendRes.ok ? 'completed' : 'failed',
-      error_detail: sendRes.ok ? null : dmPayload.slice(0, 300),
+      status: agentOut.ok ? 'completed' : 'failed',
+      error_detail: agentOut.ok ? null : (agentOut.error ?? 'agent failed'),
       latency_ms: Date.now() - startedAt,
     });
 
     if (requestId) {
       await restPatch('operator_voice_request', `id=eq.${requestId}`, {
-        outcome: sendRes.ok ? 'succeeded' : 'failed',
+        outcome: agentOut.ok ? 'succeeded' : 'failed',
       });
-    }
-
-    if (!sendRes.ok) {
-      return errorResponse(dmPayload.slice(0, 250) || 'Could not dispatch voice message to Nari.', 500);
     }
 
     return jsonResponse({
       ok: true,
       transcript,
-      stage: 'dispatched_to_nari',
+      reply: replyText,
+      tools_used: agentOut.toolsUsed,
+      dm_persisted: dmUserRes.ok && dmReplyRes.ok,
+      tts_synthesized: tts.ok,
+      degraded_to_text: !tts.ok,
+      audio_base64: tts.audioBase64,
+      audio_mime_type: tts.mimeType,
       voice_model: STT_MODEL,
+      tts_model: TTS_MODEL,
+      fallback_reason: tts.ok ? null : (tts.error ?? 'TTS unavailable'),
+      supabase_url_configured: Boolean(SUPABASE_URL && SERVICE_ROLE_KEY),
     });
   }
 

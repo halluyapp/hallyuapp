@@ -11,13 +11,11 @@ export type SectionKey =
   | 'departments'
   | 'campaigns'
   | 'content'
-  | 'community'
   | 'automations'
   | 'intelligence'
   | 'memory'
   | 'providers'
   | 'tools'
-  | 'permissions'
   | 'audit'
   | 'settings';
 
@@ -38,17 +36,15 @@ export const COMMAND_SECTIONS: SectionDefinition[] = [
 
   { key: 'campaigns', group: 'GROWTH & STUDIO', label: 'Campaigns', short: 'Campaigns', icon: 'megaphone-outline', subtitle: 'Deterministic campaigns, ballots & scheduled series' },
   { key: 'content', group: 'GROWTH & STUDIO', label: 'Content Studio', short: 'Studio', icon: 'create-outline', subtitle: 'AI draft workbench & published stories' },
-  { key: 'community', group: 'GROWTH & STUDIO', label: 'Community', short: 'Community', icon: 'shield-outline', subtitle: 'Report queue & moderation case decisions' },
   { key: 'automations', group: 'GROWTH & STUDIO', label: 'Automations', short: 'Automations', icon: 'timer-outline', subtitle: 'Recurring schedules & entertainment research digests' },
 
   { key: 'intelligence', group: 'INTELLIGENCE', label: 'Intelligence', short: 'Analytics', icon: 'stats-chart-outline', subtitle: 'Verified growth, worlds & model usage telemetry' },
   { key: 'memory', group: 'INTELLIGENCE', label: 'Memory & KB', short: 'Memory', icon: 'hardware-chip-outline', subtitle: '4-class ACL memory & staff knowledge base' },
   { key: 'providers', group: 'INTELLIGENCE', label: 'Providers', short: 'Providers', icon: 'git-network-outline', subtitle: 'Isolated credentials, live probes & active model routing' },
 
-  { key: 'tools', group: 'GOVERNANCE', label: 'Tools', short: 'Tools', icon: 'construct-outline', subtitle: 'Typed tool registry, risk classes & approval gates' },
-  { key: 'permissions', group: 'GOVERNANCE', label: 'Approvals & Constitution', short: 'Approvals', icon: 'shield-checkmark-outline', subtitle: 'Hash-bound single-use approvals & constitution' },
-  { key: 'audit', group: 'GOVERNANCE', label: 'Activity Logs', short: 'Audit', icon: 'receipt-outline', subtitle: 'Redacted immutable operator audit ledger' },
-  { key: 'settings', group: 'GOVERNANCE', label: 'Settings & Kill Switch', short: 'Settings', icon: 'settings-outline', subtitle: 'Emergency stop, safety thresholds & worker health' },
+  { key: 'tools', group: 'GOVERNANCE', label: 'Tools', short: 'Tools', icon: 'construct-outline', subtitle: 'Typed tool registry & autonomous execution limits' },
+  { key: 'audit', group: 'GOVERNANCE', label: 'Activity & Undo Log', short: 'Undo & Logs', icon: 'receipt-outline', subtitle: 'Reversible undo ledger & redacted operator audit trail' },
+  { key: 'settings', group: 'GOVERNANCE', label: 'Settings & Kill Switch', short: 'Settings', icon: 'settings-outline', subtitle: 'Emergency stop kill-switch, constitution, caps & worker health' },
 ];
 
 export function statusColor(status: string | undefined | null): string {

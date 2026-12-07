@@ -7,8 +7,6 @@ import {
   type OperatorCampaign,
   type OperatorCampaignAction,
   type OperatorContentDraft,
-  type OperatorModerationCase,
-  type OperatorModerationQueueItem,
   type OperatorResearchItem,
   type OperatorSchedule,
 } from '../../../lib/api/operator';
@@ -353,113 +351,7 @@ export function ContentStudioSection({
   );
 }
 
-// ── 7. Community & Moderation Section ─────────────────────────────────────────────────────────────
-
-export function CommunitySection({
-  queue,
-  cases,
-  onReload,
-}: {
-  queue: OperatorModerationQueueItem[];
-  cases: OperatorModerationCase[];
-  onReload: () => void;
-}) {
-  const toast = useToast();
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  const act = async (targetType: string, targetId: string, modAction: 'hide' | 'remove' | 'restore') => {
-    setBusyId(`${modAction}:${targetId}`);
-    try {
-      await operatorApi.decideModeration({
-        target_type: targetType,
-        target_id: targetId,
-        mod_action: modAction,
-        reason: `Staff moderation action (${modAction}) from Command Centre`,
-      });
-      toast.show({ message: `Moderation action ${modAction} applied`, tone: 'success' });
-      onReload();
-    } catch (err) {
-      toast.show({ message: err instanceof Error ? err.message : 'Moderation failed', tone: 'danger' });
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  return (
-    <View style={{ gap: space.x3 }}>
-      <Card>
-        <SectionTitle
-          title="Live Moderation Queue"
-          subtitle={`${queue.length} open report(s) requiring inspection`}
-          right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={onReload} />}
-        />
-        {queue.length === 0 ? (
-          <Text variant="caption" tone="tertiary">
-            Report queue is clean.
-          </Text>
-        ) : (
-          queue.map((item, idx) => {
-            const targetId = String(item.target_id || item.report_id || idx);
-            const targetType = String(item.target_type || 'post');
-            return (
-              <View key={targetId} style={sharedStyles.listItem}>
-                <View style={sharedStyles.rowBetween}>
-                  <Text variant="label">
-                    {targetType.toUpperCase()} · {String(item.reason || 'Report')}
-                  </Text>
-                  {item.created_at ? <Text variant="caption" tone="tertiary">{timeAgo(String(item.created_at))}</Text> : null}
-                </View>
-                {item.target_excerpt ? (
-                  <Text variant="caption" tone="secondary" numberOfLines={3}>
-                    {String(item.target_excerpt)}
-                  </Text>
-                ) : null}
-                <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-                  <ActionBtn
-                    label="Hide"
-                    busy={busyId === `hide:${targetId}`}
-                    onPress={() => void act(targetType, targetId, 'hide')}
-                  />
-                  <ActionBtn
-                    label="Remove"
-                    tone="danger"
-                    busy={busyId === `remove:${targetId}`}
-                    onPress={() => void act(targetType, targetId, 'remove')}
-                  />
-                </View>
-              </View>
-            );
-          })
-        )}
-      </Card>
-
-      <Card>
-        <SectionTitle title="Recent Operator Moderation Cases" subtitle="Audited decisions & appeal states" />
-        {cases.length === 0 ? (
-          <Text variant="caption" tone="tertiary">
-            No operator moderation cases logged yet.
-          </Text>
-        ) : (
-          cases.slice(0, 15).map((c) => (
-            <View key={c.id} style={sharedStyles.listItem}>
-              <View style={sharedStyles.rowBetween}>
-                <Text variant="label">
-                  {c.target_type} · {c.rule_code}
-                </Text>
-                <StatusTag label={c.decision} />
-              </View>
-              <Text variant="caption" tone="secondary">
-                {c.rule_text}
-              </Text>
-            </View>
-          ))
-        )}
-      </Card>
-    </View>
-  );
-}
-
-// ── 8. Automations & Research Digests Section ─────────────────────────────────────────────────────
+// ── 7. Automations & Research Digests Section ─────────────────────────────────────────────────────
 
 export function AutomationsSection({
   schedules,
@@ -510,16 +402,42 @@ export function AutomationsSection({
                   {s.next_run_at ? timeAgo(s.next_run_at) : 'unscheduled'}
                 </Text>
               </View>
-              <Switch
-                value={s.enabled}
-                onValueChange={async (val) => {
-                  await operatorApi.toggleSchedule(s.name, val).catch((e) =>
-                    toast.show({ message: e instanceof Error ? e.message : 'Toggle failed', tone: 'danger' }),
-                  );
-                  onReload();
-                }}
-                trackColor={{ false: colors.surface3, true: colors.accent }}
-              />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <ActionBtn
+                  label="Run Now"
+                  tone="secondary"
+                  icon="play-outline"
+                  busy={busyId === `run:${s.name}`}
+                  onPress={async () => {
+                    setBusyId(`run:${s.name}`);
+                    try {
+                      const res = await operatorApi.runScheduleNow(s.name);
+                      toast.show({
+                        message: `Triggered ${s.label || s.name} (${res.task_id.slice(0, 8)})`,
+                        tone: 'success',
+                      });
+                      onReload();
+                    } catch (e) {
+                      toast.show({
+                        message: e instanceof Error ? e.message : 'Run failed',
+                        tone: 'danger',
+                      });
+                    } finally {
+                      setBusyId(null);
+                    }
+                  }}
+                />
+                <Switch
+                  value={s.enabled}
+                  onValueChange={async (val) => {
+                    await operatorApi.toggleSchedule(s.name, val).catch((e) =>
+                      toast.show({ message: e instanceof Error ? e.message : 'Toggle failed', tone: 'danger' }),
+                    );
+                    onReload();
+                  }}
+                  trackColor={{ false: colors.surface3, true: colors.accent }}
+                />
+              </View>
             </View>
           ))
         )}

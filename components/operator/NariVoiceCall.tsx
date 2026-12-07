@@ -114,44 +114,8 @@ export function NariVoiceCall({
     }
   }, [setPhase]);
 
-  const finishTurn = useCallback(async () => {
-    if (phaseRef.current !== 'listening') return;
-    setPhase('sending');
-    setLevel(0);
-    haptic.light();
-    try {
-      const clip = await stopVoiceNote();
-      if (!activeRef.current) return;
-      if (clip.durationMs < 600) {
-        void startListening();
-        return;
-      }
-      awaitingFromRef.current = latestRef.current?.id ?? null;
-      setPhase('thinking');
-      const res = await voiceApi.turn({ audioBase64: clip.audioBase64, mimeType: clip.mimeType });
-      if (!activeRef.current) return;
-      if (res.ok === false && res.error) throw new Error(res.error);
-      if (res.transcript) setCaption({ who: 'you', text: res.transcript });
-      onTurnSent();
-      later(() => {
-        if (phaseRef.current === 'thinking' && activeRef.current) {
-          awaitingFromRef.current = undefined;
-          setCaption({ who: 'system', text: "Nari is taking longer than usual. Her reply will show up in the chat." });
-          void startListening();
-        }
-      }, REPLY_TIMEOUT_MS);
-    } catch (err) {
-      awaitingFromRef.current = undefined;
-      if (!activeRef.current) return;
-      setPhase('paused');
-      setCaption({ who: 'system', text: err instanceof Error ? err.message : 'That turn could not be sent.' });
-    }
-  }, [onTurnSent, setPhase, startListening]);
-
-  finishTurnRef.current = () => void finishTurn();
-
-  const speak = useCallback(
-    async (text: string) => {
+  const speakTextOrAudio = useCallback(
+    async (text: string, preloadedAudio?: { base64?: string | null; mimeType?: string | null; synthesized?: boolean }) => {
       setPhase('speaking');
       setCaption({ who: 'nari', text });
       const spoken = plainText(text).slice(0, 1500);
@@ -160,6 +124,12 @@ export function NariVoiceCall({
           if (phaseRef.current === 'speaking') void startListening();
         }, Math.min(8000, 1500 + spoken.split(' ').length * 220));
       try {
+        if (preloadedAudio?.synthesized && preloadedAudio.base64) {
+          await playVoiceAudio(preloadedAudio.base64, preloadedAudio.mimeType || 'audio/wav', () => {
+            if (phaseRef.current === 'speaking') void startListening();
+          });
+          return;
+        }
         const res = await voiceApi.synthesize(spoken);
         if (!activeRef.current || phaseRef.current !== 'speaking') return;
         if (res.tts_synthesized && res.audio_base64) {
@@ -174,6 +144,60 @@ export function NariVoiceCall({
       }
     },
     [setPhase, startListening],
+  );
+
+  const finishTurn = useCallback(async () => {
+    if (phaseRef.current !== 'listening') return;
+    setPhase('sending');
+    setLevel(0);
+    haptic.light();
+    try {
+      const clip = await stopVoiceNote();
+      if (!activeRef.current) return;
+      if (clip.durationMs < 500) {
+        void startListening();
+        return;
+      }
+      awaitingFromRef.current = latestRef.current?.id ?? null;
+      setPhase('thinking');
+      const res = await voiceApi.turn({ audioBase64: clip.audioBase64, mimeType: clip.mimeType });
+      if (!activeRef.current) return;
+      if (res.ok === false && res.error) throw new Error(res.error);
+      if (res.transcript) setCaption({ who: 'you', text: res.transcript });
+
+      if (typeof res.reply === 'string' && res.reply.trim()) {
+        awaitingFromRef.current = undefined;
+        clearTimers();
+        onTurnSent();
+        await speakTextOrAudio(res.reply, {
+          synthesized: Boolean(res.tts_synthesized),
+          base64: res.audio_base64 ?? null,
+          mimeType: res.audio_mime_type ?? null,
+        });
+        return;
+      }
+
+      onTurnSent();
+      later(() => {
+        if (phaseRef.current === 'thinking' && activeRef.current) {
+          awaitingFromRef.current = undefined;
+          setCaption({ who: 'system', text: "Nari is taking longer than usual. Her reply will show up in the chat." });
+          void startListening();
+        }
+      }, REPLY_TIMEOUT_MS);
+    } catch (err) {
+      awaitingFromRef.current = undefined;
+      if (!activeRef.current) return;
+      setPhase('paused');
+      setCaption({ who: 'system', text: err instanceof Error ? err.message : 'That turn could not be sent.' });
+    }
+  }, [onTurnSent, setPhase, speakTextOrAudio, startListening]);
+
+  finishTurnRef.current = () => void finishTurn();
+
+  const speak = useCallback(
+    async (text: string) => speakTextOrAudio(text),
+    [speakTextOrAudio],
   );
 
   // Nari's reply lands in the thread → speak it.

@@ -27,7 +27,7 @@ function fmt(ms: number): string {
 }
 
 /**
- * Nari's composer card. Idle: text field with attach (+), photo (image), optional admin Ops mode,
+ * Nari's composer card. Idle: text field with attach (+), photo (image),
  * voice note (mic) and voice chat buttons; the right button becomes Stop while streaming or Send when
  * text/attachment is present. Recording: live voice-note recorder with timer, waveform, discard and send.
  */
@@ -44,8 +44,6 @@ export function OperatorComposer({
   imageAttachment = null,
   onAttachImage,
   onRemoveImage,
-  opsMode = false,
-  onToggleOpsMode,
   voicePhase,
   levels,
   recordMs,
@@ -54,7 +52,7 @@ export function OperatorComposer({
   onSendVoice,
   onOpenCall,
   bottomInset,
-  placeholder = 'Message Nari',
+  placeholder = 'Ask Nari to research, post, create polls, or chat…',
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -68,8 +66,6 @@ export function OperatorComposer({
   imageAttachment?: ComposerImageAttachment | null;
   onAttachImage?: () => void;
   onRemoveImage?: () => void;
-  opsMode?: boolean;
-  onToggleOpsMode?: () => void;
   voicePhase: VoicePhase;
   levels: number[];
   recordMs: number;
@@ -172,7 +168,7 @@ export function OperatorComposer({
             <TextInput
               value={value}
               onChangeText={onChange}
-              placeholder={opsMode ? 'Run an Operator task…' : placeholder}
+              placeholder={placeholder}
               placeholderTextColor={colors.textTertiary}
               multiline
               style={[styles.input, { height: Math.min(MAX_H, Math.max(MIN_H, height)) }]}
@@ -208,21 +204,6 @@ export function OperatorComposer({
                   accessibilityLabel="Attach an image"
                 >
                   <Ionicons name="image-outline" size={20} color={imageAttachment ? colors.accent : colors.textPrimary} />
-                </Pressable>
-              ) : null}
-              {onToggleOpsMode ? (
-                <Pressable
-                  onPress={onToggleOpsMode}
-                  hitSlop={6}
-                  style={[styles.modeBtn, opsMode && styles.modeBtnActive]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: opsMode }}
-                  accessibilityLabel="Toggle Operator task execution mode"
-                >
-                  <Ionicons name="terminal-outline" size={14} color={opsMode ? colors.accent : colors.textSecondary} />
-                  <Text variant="caption" style={{ color: opsMode ? colors.accent : colors.textSecondary, fontWeight: '600' }}>
-                    {opsMode ? 'Ops Task' : 'Chat'}
-                  </Text>
                 </Pressable>
               ) : null}
               <View style={{ flex: 1 }} />
@@ -317,20 +298,5 @@ const styles = StyleSheet.create({
     height: 36,
     borderRadius: radius.xs,
     backgroundColor: colors.surface3,
-  },
-  modeBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    backgroundColor: colors.surface2,
-  },
-  modeBtnActive: {
-    borderColor: 'rgba(225, 29, 72, 0.45)',
-    backgroundColor: 'rgba(225, 29, 72, 0.12)',
   },
 });

@@ -17,18 +17,19 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, space } from '../../constants/theme';
-import { describeTaskStage, filterMessagesByQuery } from '../../lib/ai/parsers';
+import { filterMessagesByQuery } from '../../lib/ai/parsers';
 import {
+  agentChatStream,
   GatewayError,
   NARI_DEFAULT_MODEL,
   NARI_MODELS,
-  gatewayChatStream,
+  type AgentToolEvent,
   type GatewayMessage,
 } from '../../lib/api/aiGateway';
-import { toUiErrorKind } from '../../lib/api/errors';
-import { fetchDirectMessages, markConversationReadOnServer, sendDirectMessage, subscribeDirectMessages } from '../../lib/api/features';
+import { fetchDirectMessages, markConversationReadOnServer, subscribeDirectMessages } from '../../lib/api/features';
 import { pickImageAttachment } from '../../lib/api/imagePick';
 import {
+  clearAllNariThreads,
   createNariThread,
   deleteNariThread,
   listNariMessages,
@@ -38,14 +39,11 @@ import {
   type NariChatMessage,
   type NariThread,
 } from '../../lib/api/nariChat';
-import { buildNariSystemPrompt, fetchNariIdentity, type NariIdentity } from '../../lib/api/nariIdentity';
 import {
   operatorApi,
   type OperatorActiveModelInfo,
-  type OperatorApproval,
   type OperatorConversation,
   type OperatorModelOption,
-  type OperatorTask,
 } from '../../lib/api/operator';
 import { cancelVoiceNote, startVoiceNote, stopVoiceNote, stopVoicePlayback, voiceApi } from '../../lib/api/voice';
 import { timeAgo } from '../../lib/format';
@@ -53,20 +51,17 @@ import { haptic, useApp, useRequireMember } from '../../lib/hooks';
 import type { DirectMessage, Drama } from '../../lib/model';
 import { hasAdminAccess } from '../../lib/roles';
 import { AiModelSelectorSheet } from '../ai/AiModelSelectorSheet';
-import { ApprovalCard, TaskProgressCard } from '../ai/AiRichCards';
 import { DramaPickerSheet } from '../create/pickers';
 import { NariOrb } from '../nari/NariOrb';
 import { Snowfall } from '../seasonal/Snowfall';
 import { Screen } from '../ui/Screen';
 import { Sheet } from '../ui/Sheet';
-import { ErrorState } from '../ui/States';
 import { Text } from '../ui/Text';
 import { TextField } from '../ui/TextField';
 import { useToast } from '../ui/Toast';
 import { NariVoiceCall } from './NariVoiceCall';
 import { OperatorComposer, type ComposerImageAttachment, type VoicePhase } from './OperatorComposer';
 import { NariTurn, UserTurn } from './OperatorMessage';
-import { OperatorWorking } from './OperatorWorking';
 import { VoiceGlyph } from './VoiceBars';
 
 const WAVE_BARS = 32;
@@ -75,14 +70,15 @@ type ChatUiItem = DirectMessage & {
   imageUri?: string | null;
   model?: string | null;
   liveStreaming?: boolean;
+  toolEvents?: AgentToolEvent[];
 };
 
 type Suggestion = { icon: keyof typeof Ionicons.glyphMap; title: string; prompt: string; admin?: boolean };
 const SUGGESTIONS: Suggestion[] = [
-  { icon: 'film-outline', title: 'Find my next K-drama', prompt: 'Recommend a top-rated K-drama to start tonight' },
-  { icon: 'trending-up-outline', title: "What's trending", prompt: 'What worlds and dramas are trending on Hallyu right now?' },
-  { icon: 'newspaper-outline', title: 'Latest Hallyu news', prompt: 'Give me the latest verified K-drama and K-pop news' },
-  { icon: 'pulse-outline', title: 'Platform pulse', prompt: 'Summarize platform pulse and open moderation reports', admin: true },
+  { icon: 'film-outline', title: 'Latest K-drama trends', prompt: 'Research the latest trending K-dramas right now and summarize what fans are watching.' },
+  { icon: 'create-outline', title: 'Research & post update', prompt: 'Research the latest verified K-drama news and publish a fresh post with a fan poll.', admin: true },
+  { icon: 'newspaper-outline', title: 'Latest Hallyu news', prompt: 'Give me the latest verified K-drama and K-pop news.' },
+  { icon: 'pulse-outline', title: 'Platform pulse', prompt: 'Summarize live platform analytics, trending worlds, and recent activity.', admin: true },
 ];
 
 function greeting(name: string | null): string {
@@ -108,19 +104,12 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   const insets = useSafeAreaInsets();
   const toast = useToast();
   const requireMember = useRequireMember();
-  const { me, state } = useApp();
+  const { me } = useApp();
   const { width } = useWindowDimensions();
   const wide = width >= 820;
   const isAdmin = hasAdminAccess(me.role);
-  const peer = useMemo(
-    () => Object.values(state.users).find((u) => u.handle.toLowerCase() === handle.toLowerCase()),
-    [state.users, handle],
-  );
 
-  // Mode: 'chat' uses fast SSE streaming + nari_chat_threads; 'ops' uses DM + Operator Worker tasks (admin)
-  const [opsMode, setOpsMode] = useState(false);
-
-  // Streaming Multi-Chat state
+  // Unified Streaming Multi-Chat Agent state
   const [threadId, setThreadId] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatUiItem[]>([]);
   const [chatModel, setChatModel] = useState(NARI_DEFAULT_MODEL);
@@ -129,14 +118,9 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
   const chatMessagesRef = useRef<ChatUiItem[]>([]);
-  const identityRef = useRef<NariIdentity | null>(null);
 
-  // Live DM / Ops state
+  // Live DM thread (for Voice Call sync)
   const [dmMessages, setDmMessages] = useState<DirectMessage[]>([]);
-  const [dmLoading, setDmLoading] = useState(true);
-  const [dmLoadError, setDmLoadError] = useState<{ kind: ReturnType<typeof toUiErrorKind>; message: string } | null>(null);
-  const [streamingDmIds, setStreamingDmIds] = useState<Set<string>>(new Set());
-  const [awaitingSince, setAwaitingSince] = useState<number | null>(null);
 
   // Shared composer & attachments
   const [draft, setDraft] = useState('');
@@ -163,10 +147,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   const [opModels, setOpModels] = useState<OperatorModelOption[]>([]);
   const [opModelLoading, setOpModelLoading] = useState(false);
   const [opModelSwitching, setOpModelSwitching] = useState(false);
-  const [tasks, setTasks] = useState<OperatorTask[]>([]);
-  const [approvals, setApprovals] = useState<OperatorApproval[]>([]);
   const [sessions, setSessions] = useState<OperatorConversation[]>([]);
-  const [cardBusy, setCardBusy] = useState<string | null>(null);
 
   const listRef = useRef<FlatList<ChatUiItem>>(null);
   const knownIds = useRef<Set<string> | null>(null);
@@ -179,12 +160,6 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     chatMessagesRef.current = chatMessages;
   }, [chatMessages]);
 
-  useEffect(() => {
-    void fetchNariIdentity().then((identity) => {
-      identityRef.current = identity;
-    });
-  }, []);
-
   const refreshThreads = useCallback(async () => {
     setThreadsLoading(true);
     try {
@@ -196,50 +171,27 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     }
   }, []);
 
-  // ── DM / Ops Data ───────────────────────────────────────────────────────────────────────────
   const loadMeta = useCallback(async () => {
     if (!isAdmin) return;
-    const [activeRes, statusRes] = await Promise.all([
-      operatorApi.activeModel().catch(() => ({ active: null })),
-      operatorApi.threadStatus().catch(() => ({ tasks: [], pending_approvals: [] })),
-    ]);
+    const activeRes = await operatorApi.activeModel().catch(() => ({ active: null }));
     if (activeRes?.active) setActiveModel(activeRes.active);
-    setTasks(statusRes.tasks ?? []);
-    setApprovals(statusRes.pending_approvals ?? []);
   }, [isAdmin]);
 
   const loadDmThread = useCallback(async () => {
     if (!handle) return;
-    setDmLoadError(null);
     try {
       const data = await fetchDirectMessages(handle);
       if (knownIds.current === null) {
         knownIds.current = new Set(data.map((m) => m.id));
       } else {
-        const fresh = data.filter((m) => !knownIds.current!.has(m.id) && m.senderId !== me.id && !m.id.startsWith('local-'));
         data.forEach((m) => knownIds.current!.add(m.id));
-        if (fresh.length) {
-          setStreamingDmIds((prev) => {
-            const next = new Set(prev);
-            fresh.forEach((m) => next.add(m.id));
-            return next;
-          });
-          haptic.light();
-        }
       }
-      setDmMessages((prev) => {
-        const pendingLocal = prev.filter((m) => m.id.startsWith('local-'));
-        return pendingLocal.length && !data.some((d) => pendingLocal.some((p) => p.body === d.body && d.senderId === me.id))
-          ? [...data, ...pendingLocal]
-          : data;
-      });
+      setDmMessages(data);
       void markConversationReadOnServer(handle);
-    } catch (err) {
-      setDmLoadError({ kind: toUiErrorKind(err), message: err instanceof Error ? err.message : 'Unable to load Nari.' });
-    } finally {
-      setDmLoading(false);
+    } catch {
+      // ignore background DM sync failures
     }
-  }, [handle, me.id]);
+  }, [handle]);
 
   useEffect(() => {
     void loadDmThread();
@@ -250,38 +202,6 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
       void loadMeta();
     });
   }, [loadDmThread, loadMeta, refreshThreads, me.id]);
-
-  const lastDm = dmMessages[dmMessages.length - 1];
-  const waitingOnNariDm = opsMode && Boolean(lastDm && lastDm.senderId === me.id);
-  useEffect(() => {
-    if (!waitingOnNariDm) {
-      setAwaitingSince(null);
-      return;
-    }
-    setAwaitingSince((s) => s ?? Math.max(new Date(lastDm!.createdAt).getTime(), Date.now() - 60_000));
-  }, [waitingOnNariDm, lastDm]);
-
-  const activeTask = useMemo(() => tasks.find((t) => describeTaskStage(t).active) ?? null, [tasks]);
-  useEffect(() => {
-    if (!waitingOnNariDm && !activeTask) return;
-    const started = Date.now();
-    const t: ReturnType<typeof setInterval> = setInterval(() => {
-      if (Date.now() - started > 180_000) {
-        clearInterval(t);
-        return;
-      }
-      void loadDmThread();
-      void loadMeta();
-    }, 3500);
-    return () => clearInterval(t);
-  }, [waitingOnNariDm, activeTask, loadDmThread, loadMeta]);
-
-  const visibleTask = useMemo(() => {
-    const head = tasks[0];
-    if (!head) return null;
-    const stage = describeTaskStage(head);
-    return stage.active || stage.failed ? head : null;
-  }, [tasks]);
 
   // ── Scrolling ───────────────────────────────────────────────────────────────────────────────
   const scrollToEnd = useCallback((animated = true) => {
@@ -299,10 +219,9 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     }
   };
 
-  // ── Multi-Chat Streaming Actions ────────────────────────────────────────────────────────────
+  // ── Multi-Chat Unified Agent Actions ────────────────────────────────────────────────────────
   const startNewChat = useCallback(() => {
     chatAbortRef.current?.abort();
-    setOpsMode(false);
     setThreadId(null);
     setChatMessages([]);
     setStreamingMsgId(null);
@@ -314,7 +233,6 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     async (thread: NariThread) => {
       chatAbortRef.current?.abort();
       setHistoryOpen(false);
-      setOpsMode(false);
       haptic.select();
       try {
         const rows = await listNariMessages(thread.id);
@@ -341,6 +259,19 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     [me.id, scrollToEnd, toast],
   );
 
+  const handleUndo = useCallback(
+    async (undoId: string) => {
+      try {
+        await operatorApi.restoreUndo(undoId);
+        haptic.success();
+        toast.show({ message: 'Action undone and restored', tone: 'success' });
+      } catch (err) {
+        toast.show({ message: err instanceof Error ? err.message : 'Could not undo action', tone: 'danger' });
+      }
+    },
+    [toast],
+  );
+
   const runChatStream = useCallback(
     async (
       historyMsgs: ChatUiItem[],
@@ -362,6 +293,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
           model: chatModel,
           createdAt: new Date().toISOString(),
           liveStreaming: true,
+          toolEvents: [],
         },
       ]);
       pinnedRef.current = true;
@@ -390,23 +322,36 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
           content: idx === arr.length - 1 && m.senderId === me.id ? `${m.body}${extraContext}` : m.body,
         }));
 
-        const result = await gatewayChatStream({
+        const result = await agentChatStream({
           model: chatModel,
-          system: buildNariSystemPrompt(identityRef.current),
-          history: gatewayHistory,
+          messages: gatewayHistory,
           images: opts?.image ? [{ mimeType: opts.image.mimeType, base64Data: opts.image.base64Data }] : undefined,
           signal: controller.signal,
           idempotencyKey: `nari-dm-${tid}-${Date.now()}`,
+          onToolEvent: (ev) => {
+            setChatMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const existing = [...(m.toolEvents ?? [])];
+                const idx = existing.findIndex((t) => t.tool === ev.tool && t.status === 'running');
+                if (idx >= 0 && ev.status !== 'running') existing[idx] = ev;
+                else existing.push(ev);
+                return { ...m, toolEvents: existing };
+              }),
+            );
+          },
           onDelta: (delta) => {
             setChatMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, body: m.body + delta } : m)));
           },
         });
 
-        const finalBody = result.content.trim() || '…';
+        const finalBody = result.content.trim() || 'Done.';
         const servedModel = result.model || chatModel;
         setChatMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId ? { ...m, body: finalBody, model: servedModel, liveStreaming: false } : m,
+            m.id === assistantId
+              ? { ...m, body: finalBody, model: servedModel, liveStreaming: false, toolEvents: result.toolEvents }
+              : m,
           ),
         );
         scrollToEnd();
@@ -445,81 +390,45 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     [chatModel, me.id, refreshThreads, scrollToEnd, toast],
   );
 
-  // ── Send Dispatcher (Chat Mode vs Ops Task Mode) ────────────────────────────────────────────
+  // ── Unified Send Dispatcher ─────────────────────────────────────────────────────────────────
   const send = async (override?: string) => {
     const raw = override ?? draft;
     const text = raw.trim() || (attached ? `Tell me about ${attached.title}` : imageAttachment ? 'What is in this image?' : '');
     if (!text || sending) return;
 
-    if (!opsMode) {
-      haptic.light();
-      const prevAttached = attached;
-      const prevImage = imageAttachment;
-      if (override === undefined) setDraft('');
-      setAttached(null);
-      setImageAttachment(null);
-      const userMsg: ChatUiItem = {
-        id: `local-user-${Date.now()}`,
-        senderId: me.id,
-        recipientId: 'nari',
-        body: text,
-        sharedDramaId: prevAttached?.id,
-        imageUri: prevImage?.uri ?? null,
-        createdAt: new Date().toISOString(),
-      };
-      const nextHistory = [...chatMessages, userMsg];
-      setChatMessages(nextHistory);
-      await runChatStream(nextHistory, threadId, text, {
-        saveUser: true,
-        image: prevImage,
-        sharedDrama: prevAttached,
-      });
-      return;
-    }
-
-    // Ops Task mode (Admins): tracked Operator Worker task + DM thread
-    setSending(true);
     haptic.light();
-    const optimistic: DirectMessage = {
-      id: `local-${Date.now()}`,
-      senderId: me.id,
-      recipientId: peer?.id ?? 'nari',
-      body: text,
-      sharedDramaId: attached?.id,
-      createdAt: new Date().toISOString(),
-    };
-    const prevDraft = draft;
     const prevAttached = attached;
-    setDmMessages((prev) => [...prev, optimistic]);
-    setAwaitingSince(Date.now());
+    const prevImage = imageAttachment;
     if (override === undefined) setDraft('');
     setAttached(null);
-    pinnedRef.current = true;
-    scrollToEnd();
-    try {
-      const saved = await sendDirectMessage(handle, text, { sharedDramaId: prevAttached?.id });
-      knownIds.current?.add(saved.id);
-      setDmMessages((prev) => prev.map((m) => (m.id === optimistic.id ? saved : m)));
-      if (isAdmin) setTimeout(() => void loadMeta(), 900);
-    } catch (err) {
-      setDmMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
-      if (override === undefined && prevDraft) setDraft((cur) => cur || prevDraft);
-      if (prevAttached) setAttached((cur) => cur ?? prevAttached);
-      toast.show({ message: err instanceof Error ? err.message : 'Message failed to send', tone: 'danger' });
-    } finally {
-      setSending(false);
-    }
+    setImageAttachment(null);
+    const userMsg: ChatUiItem = {
+      id: `local-user-${Date.now()}`,
+      senderId: me.id,
+      recipientId: 'nari',
+      body: text,
+      sharedDramaId: prevAttached?.id,
+      imageUri: prevImage?.uri ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    const nextHistory = [...chatMessages, userMsg];
+    setChatMessages(nextHistory);
+    await runChatStream(nextHistory, threadId, text, {
+      saveUser: true,
+      image: prevImage,
+      sharedDrama: prevAttached,
+    });
   };
 
   const handleRetryLatest = useCallback(() => {
-    if (sending || opsMode) return;
+    if (sending) return;
     const lastUserIdx = chatMessages.map((m) => m.senderId === me.id).lastIndexOf(true);
     if (lastUserIdx === -1) return;
     const lastUser = chatMessages[lastUserIdx];
     const truncated = chatMessages.slice(0, lastUserIdx + 1);
     haptic.medium();
     void runChatStream(truncated, threadId, lastUser.body, { saveUser: false });
-  }, [chatMessages, me.id, opsMode, runChatStream, sending, threadId]);
+  }, [chatMessages, me.id, runChatStream, sending, threadId]);
 
   const handleStopStream = useCallback(() => {
     chatAbortRef.current?.abort();
@@ -565,23 +474,12 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     haptic.light();
     try {
       const clip = await stopVoiceNote();
-      if (!opsMode) {
-        const res = await voiceApi.transcribe(clip.audioBase64, clip.mimeType);
-        const transcript = res.transcript?.trim();
-        if (!transcript) throw new Error('Could not hear speech clearly. Try again.');
-        setVoicePhase('idle');
-        await send(transcript);
-        return;
-      }
-      setAwaitingSince(Date.now());
-      const result = await voiceApi.turn({ audioBase64: clip.audioBase64, mimeType: clip.mimeType });
-      if (result.ok === false && result.error) throw new Error(result.error);
-      await loadDmThread();
-      if (isAdmin) void loadMeta();
-      pinnedRef.current = true;
-      scrollToEnd();
+      const res = await voiceApi.transcribe(clip.audioBase64, clip.mimeType);
+      const transcript = res.transcript?.trim();
+      if (!transcript) throw new Error('Could not hear speech clearly. Try again.');
+      setVoicePhase('idle');
+      await send(transcript);
     } catch (err) {
-      setAwaitingSince(null);
       toast.show({ message: err instanceof Error ? err.message : 'The voice note could not be sent', tone: 'danger' });
     } finally {
       setVoicePhase('idle');
@@ -640,36 +538,13 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   };
 
   const openHistory = () => {
-    setHistoryTab(opsMode ? 'search' : 'chats');
+    setHistoryTab('chats');
     setHistoryOpen(true);
     void refreshThreads();
     if (isAdmin) operatorApi.conversations().then((r) => setSessions(r.conversations ?? [])).catch(() => {});
   };
 
-  const withCard = async (key: string, run: () => Promise<unknown>, ok: string) => {
-    setCardBusy(key);
-    try {
-      await run();
-      haptic.success();
-      toast.show({ message: ok, tone: 'success' });
-      await loadMeta();
-    } catch (err) {
-      toast.show({ message: err instanceof Error ? err.message : 'That did not go through', tone: 'danger' });
-    } finally {
-      setCardBusy(null);
-    }
-  };
-
-  const onDmStreamDone = useCallback((id: string) => {
-    setStreamingDmIds((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-  }, []);
-
-  const activeMessages: ChatUiItem[] = opsMode ? dmMessages : chatMessages;
+  const activeMessages: ChatUiItem[] = chatMessages;
   const latestDmNari = useMemo(() => [...dmMessages].reverse().find((m) => m.senderId !== me.id) ?? null, [dmMessages, me.id]);
   const lastChatNariId = useMemo(() => {
     for (let i = chatMessages.length - 1; i >= 0; i -= 1) {
@@ -686,17 +561,11 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
 
   // ── Render ──────────────────────────────────────────────────────────────────────────────────
   const column = wide ? { width: '100%' as const, maxWidth: 760, alignSelf: 'center' as const } : null;
-  const isInitialLoading = opsMode ? dmLoading : false;
-  const activeLoadError = opsMode ? dmLoadError : null;
-  const empty = !isInitialLoading && !activeLoadError && activeMessages.length === 0;
+  const empty = activeMessages.length === 0;
   const activeChatMeta = NARI_MODELS.find((m) => m.id === chatModel) ?? NARI_MODELS[0];
-  const subtitle = opsMode
-    ? activeModel
-      ? `Ops · ${activeModel.label || activeModel.model_id}`
-      : 'Operator Task Mode'
-    : activeChatMeta.label;
+  const subtitle = isAdmin ? `${activeChatMeta.label} · Autonomous Staff` : activeChatMeta.label;
   const name = me?.displayName && me.displayName.toLowerCase() !== 'guest' ? me.displayName : null;
-  const working = Boolean(streamingMsgId) || (opsMode && awaitingSince !== null) || voicePhase === 'sending';
+  const working = Boolean(streamingMsgId) || voicePhase === 'sending';
 
   const renderItem = ({ item, index }: { item: ChatUiItem; index: number }) => {
     if (item.senderId === me.id) {
@@ -706,11 +575,13 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     return (
       <NariTurn
         message={item}
-        streaming={opsMode ? streamingDmIds.has(item.id) : false}
-        liveStreaming={!opsMode && Boolean(item.liveStreaming)}
-        modelLabel={!opsMode ? modelLabelFor(item.model) : undefined}
-        onStreamDone={onDmStreamDone}
-        onRetry={!opsMode && item.id === lastChatNariId && !sending ? handleRetryLatest : undefined}
+        streaming={false}
+        liveStreaming={Boolean(item.liveStreaming)}
+        modelLabel={modelLabelFor(item.model)}
+        toolEvents={item.toolEvents}
+        onUndo={isAdmin ? (undoId) => void handleUndo(undoId) : undefined}
+        onStreamDone={() => {}}
+        onRetry={item.id === lastChatNariId && !sending ? handleRetryLatest : undefined}
         showHeader={!prev || prev.senderId === me.id}
       />
     );
@@ -730,7 +601,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
             <Ionicons name="chevron-back" size={22} color={colors.textPrimary} />
           </Pressable>
           <Pressable
-            onPress={() => (opsMode && isAdmin ? void openOperatorModels() : setModelSheetOpen(true))}
+            onPress={() => setModelSheetOpen(true)}
             style={({ pressed }) => [styles.titleBtn, pressed && { backgroundColor: colors.surface2 }]}
             accessibilityRole="button"
             accessibilityLabel={`Nari, using ${subtitle}. Switch model`}
@@ -763,32 +634,16 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
       }
     >
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        {isInitialLoading ? (
-          <View style={styles.centerFill}>
-            <ActivityIndicator color={colors.textSecondary} />
-          </View>
-        ) : activeLoadError ? (
-          <View style={styles.centerFill}>
-            <ErrorState
-              kind={activeLoadError.kind}
-              title="Couldn't reach Nari"
-              body={activeLoadError.message}
-              onRetry={() => {
-                setDmLoading(true);
-                void loadDmThread();
-              }}
-            />
-          </View>
-        ) : empty ? (
+        {empty ? (
           <View style={[styles.emptyWrap, column]}>
             <Snowfall intensity="light" />
             <NariOrb size={64} alive />
             <Text variant="headline" align="center" style={{ marginTop: space.x5 }}>
               {greeting(name)}
             </Text>
-            <Text variant="body" tone="secondary" align="center" style={{ maxWidth: 340 }}>
-              {opsMode
-                ? 'Operator Task Mode · dispatch verified platform actions, research, moderation, and analytics.'
+            <Text variant="body" tone="secondary" align="center" style={{ maxWidth: 360 }}>
+              {isAdmin
+                ? "I'm Nari, your autonomous Hallyu AI staff. Ask me to research live K-dramas, publish posts & polls, manage DMs/comments, or clean up chats."
                 : "I'm Nari, your Hallyu AI companion. Ask anything, upload a screenshot, send a voice note, or talk to me."}
             </Text>
             <View style={styles.suggestGrid}>
@@ -797,7 +652,6 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                   key={s.title}
                   onPress={() =>
                     requireMember('message Nari', () => {
-                      if (s.admin && isAdmin && !opsMode) setOpsMode(true);
                       void send(s.prompt);
                     })
                   }
@@ -835,45 +689,6 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                 if (pinnedRef.current) scrollToEnd(false);
               }}
               removeClippedSubviews={false}
-              ListFooterComponent={
-                opsMode ? (
-                  <View style={{ gap: space.x3 }}>
-                    {awaitingSince !== null || voicePhase === 'sending' ? (
-                      <OperatorWorking since={awaitingSince ?? Date.now()} label={voicePhase === 'sending' ? 'Listening to your voice note' : undefined}>
-                        {visibleTask ? (
-                          <TaskProgressCard
-                            task={visibleTask}
-                            busy={cardBusy === `task:${visibleTask.id}`}
-                            onCancel={(id) => void withCard(`task:${id}`, () => operatorApi.cancelTask(id, 'Cancelled from Nari'), 'Task cancelled')}
-                            onRetry={(id) => void withCard(`task:${id}`, () => operatorApi.retryTask(id), 'Task re-queued')}
-                          />
-                        ) : null}
-                      </OperatorWorking>
-                    ) : visibleTask ? (
-                      <TaskProgressCard
-                        task={visibleTask}
-                        busy={cardBusy === `task:${visibleTask.id}`}
-                        onCancel={(id) => void withCard(`task:${id}`, () => operatorApi.cancelTask(id, 'Cancelled from Nari'), 'Task cancelled')}
-                        onRetry={(id) => void withCard(`task:${id}`, () => operatorApi.retryTask(id), 'Task re-queued')}
-                      />
-                    ) : null}
-                    {approvals.slice(0, 2).map((a) => (
-                      <ApprovalCard
-                        key={a.id}
-                        approval={a}
-                        busy={cardBusy === `approval:${a.id}`}
-                        onDecide={(id, decision, note) =>
-                          void withCard(
-                            `approval:${id}`,
-                            () => operatorApi.decideApproval(id, decision, note),
-                            decision === 'approved' ? 'Approved and queued' : 'Rejected',
-                          )
-                        }
-                      />
-                    ))}
-                  </View>
-                ) : null
-              }
             />
             <Animated.View
               pointerEvents={showJump ? 'auto' : 'none'}
@@ -905,18 +720,9 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
             attachment={attached}
             onAttach={() => setPickerOpen(true)}
             onRemoveAttachment={() => setAttached(null)}
-            imageAttachment={!opsMode ? imageAttachment : null}
-            onAttachImage={!opsMode ? handleAttachImage : undefined}
+            imageAttachment={imageAttachment}
+            onAttachImage={handleAttachImage}
             onRemoveImage={() => setImageAttachment(null)}
-            opsMode={opsMode}
-            onToggleOpsMode={
-              isAdmin
-                ? () => {
-                    haptic.select();
-                    setOpsMode((v) => !v);
-                  }
-                : undefined
-            }
             voicePhase={voicePhase}
             levels={levels}
             recordMs={recordMs}
@@ -937,7 +743,6 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
         }}
         latestNari={latestDmNari}
         onTurnSent={() => {
-          setAwaitingSince(Date.now());
           void loadDmThread();
         }}
       />
@@ -1082,8 +887,31 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                   {historyQuery.trim() ? 'No saved chats match your filter.' : 'No saved chats yet — start typing to create one.'}
                 </Text>
               ) : (
-                filteredThreads.map((t) => {
-                  const isCurrent = !opsMode && t.id === threadId;
+                <>
+                  {threads.length > 0 ? (
+                    <Pressable
+                      onPress={() => {
+                        const ids = threads.map((x) => x.id);
+                        void clearAllNariThreads(ids)
+                          .then(() => {
+                            setThreads([]);
+                            startNewChat();
+                            toast.show({ message: 'Cleared all saved chats (undoable in Admin Activity Log)', tone: 'success' });
+                          })
+                          .catch(() => toast.show({ message: 'Could not clear chats', tone: 'danger' }));
+                      }}
+                      style={styles.clearAllBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel="Clear all saved chats"
+                    >
+                      <Ionicons name="trash-outline" size={14} color={colors.danger} />
+                      <Text variant="caption" style={{ color: colors.danger, fontWeight: '700' }}>
+                        Clear All Chats ({threads.length})
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {filteredThreads.map((t) => {
+                  const isCurrent = t.id === threadId;
                   const isEditing = renamingId === t.id;
                   return (
                     <View key={t.id} style={[styles.historyRow, isCurrent && { borderColor: colors.accent }]}>
@@ -1156,34 +984,23 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                       )}
                     </View>
                   );
-                })
+                })}
+                </>
               )
             ) : historyTab === 'ops' && isAdmin ? (
               <View style={{ gap: space.x2 }}>
                 <Pressable
                   onPress={() => {
-                    setOpsMode(true);
                     setHistoryOpen(false);
+                    router.push('/admin?section=operator' as never);
                   }}
                   style={[styles.historyRow, { borderColor: colors.accent }]}
                 >
                   <Text variant="label" style={{ color: colors.accent }}>
-                    Switch view to Live Ops DM & Tasks
+                    Open Full Operator Command Centre
                   </Text>
                   <Text variant="caption" tone="secondary">
-                    Shows real-time direct_messages & Worker execution approvals
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => {
-                    setHistoryOpen(false);
-                    router.push('/operator' as never);
-                  }}
-                  style={styles.historyRow}
-                >
-                  <Text variant="label">Open Full Operator Command Centre</Text>
-                  <Text variant="caption" tone="secondary">
-                    Departments, Automations, Governance, Memory & Audit
+                    Automations, Schedules, Memory, Activity & Undo Log
                   </Text>
                 </Pressable>
                 {sessions.map((conv) => (
@@ -1360,5 +1177,16 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: radius.sm,
     backgroundColor: colors.surface2,
+  },
+  clearAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    backgroundColor: 'rgba(239, 68, 68, 0.08)',
   },
 });

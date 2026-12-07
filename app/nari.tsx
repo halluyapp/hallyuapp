@@ -22,10 +22,16 @@ import { Text } from '../components/ui/Text';
 import { useToast } from '../components/ui/Toast';
 import { TopBar } from '../components/ui/TopBar';
 import { colors, radius, space } from '../constants/theme';
-import { NARI_DEFAULT_MODEL, NARI_MODELS, gatewayChatStream, GatewayError } from '../lib/api/aiGateway';
-import { pickImageAttachment } from '../lib/api/imagePick';
-import { buildNariSystemPrompt, fetchNariIdentity, type NariIdentity } from '../lib/api/nariIdentity';
 import {
+  agentChatStream,
+  GatewayError,
+  NARI_DEFAULT_MODEL,
+  NARI_MODELS,
+  type AgentToolEvent,
+} from '../lib/api/aiGateway';
+import { pickImageAttachment } from '../lib/api/imagePick';
+import {
+  clearAllNariThreads,
   createNariThread,
   deleteNariThread,
   listNariMessages,
@@ -35,9 +41,11 @@ import {
   type NariChatMessage,
   type NariThread,
 } from '../lib/api/nariChat';
+import { operatorApi } from '../lib/api/operator';
 import { cancelVoiceNote, startVoiceNote, stopVoiceNote, stopVoicePlayback, voiceApi } from '../lib/api/voice';
 import { timeAgo } from '../lib/format';
-import { haptic, useRequireMember } from '../lib/hooks';
+import { haptic, useApp, useRequireMember } from '../lib/hooks';
+import { hasAdminAccess } from '../lib/roles';
 
 type UiMessage = {
   id: string;
@@ -46,12 +54,15 @@ type UiMessage = {
   model?: string | null;
   imageUri?: string | null;
   pending?: boolean;
+  toolEvents?: AgentToolEvent[];
 };
 
 export default function NariChatScreen() {
   const insets = useSafeAreaInsets();
   const toast = useToast();
   const requireMember = useRequireMember();
+  const { me } = useApp();
+  const isAdmin = hasAdminAccess(me.role);
 
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<UiMessage[]>([]);
@@ -68,10 +79,10 @@ export default function NariChatScreen() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [undoneIds, setUndoneIds] = useState<Set<string>>(() => new Set());
 
   const listRef = useRef<FlatList<UiMessage>>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const identityRef = useRef<NariIdentity | null>(null);
   const messagesRef = useRef<UiMessage[]>([]);
 
   const activeModelMeta = useMemo(
@@ -84,9 +95,6 @@ export default function NariChatScreen() {
   }, [messages]);
 
   useEffect(() => {
-    void fetchNariIdentity().then((identity) => {
-      identityRef.current = identity;
-    });
     return () => {
       abortRef.current?.abort();
       void cancelVoiceNote();
@@ -176,7 +184,7 @@ export default function NariChatScreen() {
     ) => {
       setSending(true);
       const assistantId = `local-assistant-${Date.now()}`;
-      setMessages([...history, { id: assistantId, role: 'assistant', content: '', model, pending: true }]);
+      setMessages([...history, { id: assistantId, role: 'assistant', content: '', model, pending: true, toolEvents: [] }]);
       scrollToEnd();
 
       const controller = new AbortController();
@@ -191,13 +199,24 @@ export default function NariChatScreen() {
         }
         if (saveUser) await saveNariMessage(tid, 'user', userText);
 
-        const result = await gatewayChatStream({
+        const result = await agentChatStream({
           model,
-          system: buildNariSystemPrompt(identityRef.current),
-          history: history.slice(-24).map((m) => ({ role: m.role, content: m.content })),
+          messages: history.slice(-24).map((m) => ({ role: m.role, content: m.content })),
           images: attachedImg ? [{ mimeType: attachedImg.mimeType, base64Data: attachedImg.base64Data }] : undefined,
           signal: controller.signal,
           idempotencyKey: `nari-${tid}-${Date.now()}`,
+          onToolEvent: (ev) => {
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const existing = [...(m.toolEvents ?? [])];
+                const idx = existing.findIndex((t) => t.tool === ev.tool && t.status === 'running');
+                if (idx >= 0 && ev.status !== 'running') existing[idx] = ev;
+                else existing.push(ev);
+                return { ...m, toolEvents: existing };
+              }),
+            );
+          },
           onDelta: (text) => {
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + text } : m)),
@@ -205,10 +224,14 @@ export default function NariChatScreen() {
           },
         });
 
-        const content = result.content.trim() || '…';
+        const content = result.content.trim() || 'Done.';
         const servedModel = result.model || model;
         setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, content, pending: false, model: servedModel } : m)),
+          prev.map((m) =>
+            m.id === assistantId
+              ? { ...m, content, pending: false, model: servedModel, toolEvents: result.toolEvents }
+              : m,
+          ),
         );
         scrollToEnd();
 
@@ -349,6 +372,52 @@ export default function NariChatScreen() {
     const label = NARI_MODELS.find((m) => m.id === (item.model || model))?.label ?? activeModelMeta.label;
     return (
       <View style={[styles.bubbleWrap, styles.bubbleWrapTheirs]}>
+        {item.toolEvents && item.toolEvents.length > 0 ? (
+          <View style={styles.toolList}>
+            {item.toolEvents.map((ev, idx) => {
+              const undoId = ev.undo_id || null;
+              const undone = undoId ? undoneIds.has(undoId) : false;
+              return (
+                <View key={`${ev.tool}-${idx}`} style={styles.toolRow}>
+                  {ev.status === 'running' ? (
+                    <ActivityIndicator size="small" color={colors.accent} />
+                  ) : (
+                    <Ionicons
+                      name={ev.status === 'error' ? 'alert-circle-outline' : 'checkmark-circle'}
+                      size={13}
+                      color={ev.status === 'error' ? colors.danger : colors.success}
+                    />
+                  )}
+                  <Text variant="caption" tone="secondary" style={{ flex: 1, fontSize: 11 }} numberOfLines={2}>
+                    <Text variant="caption" style={{ fontWeight: '700', color: colors.textPrimary, fontSize: 11 }}>
+                      {ev.tool}
+                    </Text>
+                    {ev.summary ? ` · ${ev.summary}` : ev.status === 'running' ? ' · running…' : ''}
+                  </Text>
+                  {undoId && isAdmin && !undone ? (
+                    <Pressable
+                      onPress={() => {
+                        setUndoneIds((prev) => new Set([...prev, undoId]));
+                        void operatorApi
+                          .restoreUndo(undoId)
+                          .then(() => toast.show({ message: 'Action undone', tone: 'success' }))
+                          .catch((e) => toast.show({ message: e instanceof Error ? e.message : 'Undo failed', tone: 'danger' }));
+                      }}
+                      hitSlop={6}
+                      style={styles.undoBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Undo ${ev.tool}`}
+                    >
+                      <Text variant="caption" style={{ color: colors.accentText, fontWeight: '700', fontSize: 10 }}>
+                        Undo
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
         <View style={[styles.bubble, styles.bubbleTheirs]}>
           {item.content ? (
             <Markdown source={item.content} />
@@ -356,7 +425,7 @@ export default function NariChatScreen() {
             <View style={styles.thinkingRow}>
               <ActivityIndicator size="small" color={colors.accent} />
               <Text variant="caption" tone="secondary">
-                Nari is thinking…
+                {item.toolEvents?.some((t) => t.status === 'running') ? 'Executing action…' : 'Nari is thinking…'}
               </Text>
             </View>
           )}
@@ -573,6 +642,28 @@ export default function NariChatScreen() {
             <View style={styles.drawerHeader}>
               <Text variant="titleSmall">Your chats</Text>
               <View style={{ flexDirection: 'row', gap: space.x2 }}>
+                {threads.length > 0 ? (
+                  <Pressable
+                    onPress={() => {
+                      const ids = threads.map((t) => t.id);
+                      void clearAllNariThreads(ids)
+                        .then(() => {
+                          setThreads([]);
+                          startNewChat();
+                          toast.show({ message: 'All chats cleared', tone: 'success' });
+                        })
+                        .catch((err) => toast.show({ message: err instanceof Error ? err.message : 'Could not clear chats', tone: 'danger' }));
+                    }}
+                    style={[styles.drawerAction, { backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.danger }]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear all saved chats"
+                  >
+                    <Ionicons name="trash-outline" size={14} color={colors.danger} />
+                    <Text variant="caption" style={{ color: colors.danger, fontWeight: '700' }}>
+                      Clear
+                    </Text>
+                  </Pressable>
+                ) : null}
                 <Pressable
                   onPress={startNewChat}
                   style={styles.drawerAction}
@@ -770,6 +861,24 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 4,
   },
   thinkingRow: { flexDirection: 'row', alignItems: 'center', gap: space.x2, paddingVertical: 2 },
+  toolList: { gap: 4, marginBottom: 4, width: '100%' },
+  toolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: space.x2 + 2,
+    paddingVertical: 5,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+  },
+  undoBtn: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radius.xs,
+    backgroundColor: colors.accentSoft,
+  },
   msgActions: {
     flexDirection: 'row',
     alignItems: 'center',

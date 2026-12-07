@@ -51,9 +51,9 @@ interface StoredTokens {
   refreshToken: string;
 }
 
-/** True when this build carries the Rork Auth app key. */
+/** True when this build carries the Rork Auth app key or can reach the web auth-broker edge function. */
 export function rorkAuthConfigured(): boolean {
-  return Boolean(APP_KEY);
+  return Boolean(APP_KEY || AUTH_BROKER_URL);
 }
 
 /** The deep link the OAuth browser returns to (declared in app.json `scheme`). */
@@ -223,10 +223,16 @@ async function authPost(action: AuthAction, body: Record<string, unknown>): Prom
       if (res.status !== 404 && res.status !== 405) {
         await parseError(res, `Rork Auth rejected the request (HTTP ${res.status}).`);
       }
-      // 404/405: this backend has not deployed the broker yet — use the direct call.
+      // 404/405: this backend has not deployed the broker yet — use the direct call when APP_KEY exists.
     } catch (error) {
       if (error instanceof AuthTransportError) throw error;
+      if (!APP_KEY) {
+        throw new AuthTransportError('Google sign-in service could not be reached. Try email sign-in.', 503);
+      }
       // The broker itself was unreachable (offline, not deployed): fall through to the direct call.
+    }
+    if (!APP_KEY) {
+      throw new AuthTransportError('Google sign-in broker is unavailable on this backend. Try email sign-in.', 503);
     }
   }
   const res = await fetch(`${AUTH_URL}/oauth/${action}`, {
@@ -245,12 +251,14 @@ async function authPost(action: AuthAction, body: Record<string, unknown>): Prom
 async function requestAccessTokenRefresh(): Promise<StoredTokens | null> {
   const generation = custodyGeneration;
   const stored = await readStoredTokens();
-  if (!stored || !APP_KEY || generation !== custodyGeneration) return null;
+  if (!stored || (!APP_KEY && !AUTH_BROKER_URL) || generation !== custodyGeneration) return null;
   const previousIdentity = identityFromStoredToken(stored.accessToken);
   if (!previousIdentity) return null;
   let data: { access_token?: string; refresh_token?: string };
   try {
-    data = (await authPost('refresh', { app_key: APP_KEY, refresh_token: stored.refreshToken })) as {
+    const refreshBody: Record<string, unknown> = { refresh_token: stored.refreshToken };
+    if (APP_KEY) refreshBody.app_key = APP_KEY;
+    data = (await authPost('refresh', refreshBody)) as {
       access_token?: string;
       refresh_token?: string;
     };
@@ -347,30 +355,36 @@ export function hasPendingRorkRedirect(): boolean {
  * closing a popup cleanly: hands the auth code to `opener` if present, or exchanges the code directly
  * under the saved PKCE verifier.
  */
-export async function completePendingRorkRedirect(code: string): Promise<RorkIdentity> {
-  if (!APP_KEY) throw new Error('Google sign-in is not configured in this build.');
+export async function completePendingRorkRedirect(code: string): Promise<RorkIdentity | null> {
+  if (!APP_KEY && !AUTH_BROKER_URL) throw new Error('Google sign-in is not configured in this build.');
   const cleanCode = code.trim();
   if (!cleanCode) throw new Error('Google sign-in returned no authorization code.');
 
-  // If this window was opened as a popup, notify the opener across all safe channels first.
-  try {
-    if (typeof window !== 'undefined' && window.opener && window.opener !== window) {
-      try {
-        window.opener.postMessage({ type: 'rork_auth_callback', code: cleanCode }, window.location?.origin || '*');
-      } catch {
-        // Ignore cross-origin opener postMessage restriction
-      }
+  // If this window was opened as a popup, hand the authorization code back to the opener that owns
+  // the PKCE verifier and avoid racing it to exchange the same single-use code twice.
+  if (typeof window !== 'undefined' && window.opener && window.opener !== window) {
+    try {
+      window.opener.postMessage({ type: 'rork_auth_callback', code: cleanCode }, window.location?.origin || '*');
+    } catch {
+      // Ignore cross-origin opener postMessage restriction
+    }
+    try {
       if (typeof BroadcastChannel === 'function') {
         const ch = new BroadcastChannel(CALLBACK_CHANNEL);
         ch.postMessage({ type: 'rork_auth_callback', code: cleanCode });
         ch.close();
       }
+    } catch {
+      // Ignore
+    }
+    try {
       if (window.localStorage) {
         window.localStorage.setItem(CALLBACK_STORAGE_KEY, JSON.stringify({ code: cleanCode, at: Date.now() }));
       }
+    } catch {
+      // Ignore
     }
-  } catch {
-    // Fallback to direct exchange below.
+    return null;
   }
 
   const verifier = readPendingVerifier();
@@ -392,30 +406,78 @@ export async function completePendingRorkRedirect(code: string): Promise<RorkIde
  * identity; throws an Error the screens can show verbatim.
  */
 export async function startGoogleSignIn(): Promise<RorkIdentity> {
-  if (!APP_KEY) {
+  if (!APP_KEY && !AUTH_BROKER_URL) {
     throw new Error('Google sign-in is not configured in this build (missing EXPO_PUBLIC_RORK_APP_KEY).');
   }
-  const verifier = await randomVerifier();
-  const challenge = await sha256Base64Url(verifier);
-  writePendingVerifier(verifier);
 
-  const initiated = (await authPost('initiate', {
-    app_key: APP_KEY,
-    provider: 'google',
-    code_challenge: challenge,
-    target: Platform.OS === 'web' ? 'web' : 'rn',
-    env: Platform.OS === 'web' ? 'preview' : 'native',
-  })) as { auth_url?: string };
-  const authUrl = initiated.auth_url ?? '';
-  if (!authUrl) {
+  // Open the popup synchronously on the user's tap gesture on web so Safari/Chrome/iframes don't block it
+  // after the async `initiate` fetch resolves.
+  const preOpenedPopup =
+    Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.open === 'function'
+      ? window.open('about:blank', '_blank', 'width=500,height=650')
+      : null;
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && !preOpenedPopup) {
+    throw new Error('Google sign-in popup was blocked. Allow popups or try Gmail login.');
+  }
+
+  const closePreOpened = () => {
+    if (!preOpenedPopup) return;
+    try {
+      preOpenedPopup.close();
+    } catch {
+      // Ignore
+    }
+  };
+
+  let verifier: string;
+  let authUrl: string;
+  try {
+    verifier = await randomVerifier();
+    const challenge = await sha256Base64Url(verifier);
+    writePendingVerifier(verifier);
+
+    const initiateBody: Record<string, unknown> = {
+      provider: 'google',
+      code_challenge: challenge,
+      target: Platform.OS === 'web' ? 'web' : 'rn',
+      env: Platform.OS === 'web' ? 'preview' : 'native',
+    };
+    if (APP_KEY) initiateBody.app_key = APP_KEY;
+
+    const initiated = (await authPost('initiate', initiateBody)) as { auth_url?: string };
+    authUrl = initiated.auth_url ?? '';
+    if (!authUrl) {
+      clearPendingVerifier();
+      closePreOpened();
+      throw new Error('Google sign-in did not return a consent URL. Try Gmail login.');
+    }
+  } catch (error) {
     clearPendingVerifier();
-    throw new Error('Google sign-in did not return a consent URL. Try Gmail login.');
+    closePreOpened();
+    throw error;
   }
 
   if (Platform.OS === 'web') {
+    if (preOpenedPopup) {
+      if (preOpenedPopup.closed) {
+        clearPendingVerifier();
+        throw new Error('cancelled');
+      }
+      try {
+        if (preOpenedPopup.location) {
+          if (typeof preOpenedPopup.location.replace === 'function') {
+            preOpenedPopup.location.replace(authUrl);
+          } else {
+            preOpenedPopup.location.href = authUrl;
+          }
+        }
+      } catch {
+        // Test mocks or restricted windows may not expose popup.location.
+      }
+    }
     // Browser preview: only the tokens returned by THIS popup exchange may establish identity.
     // Falling back to SecureStore here could silently sign in the previous account after a cancel.
-    const tokens = await exchangeViaPopup(authUrl, verifier);
+    const tokens = await exchangeViaPopup(authUrl, verifier, preOpenedPopup);
     clearPendingVerifier();
     const identity = identityFromAccessToken(tokens.accessToken);
     if (!identity) throw new Error('Google sign-in returned an unreadable session — try Gmail login.');
@@ -440,7 +502,9 @@ export async function startGoogleSignIn(): Promise<RorkIdentity> {
 }
 
 async function exchangeCode(code: string, verifier: string): Promise<StoredTokens> {
-  const data = (await authPost('token', { app_key: APP_KEY, code, code_verifier: verifier })) as {
+  const tokenBody: Record<string, unknown> = { code, code_verifier: verifier };
+  if (APP_KEY) tokenBody.app_key = APP_KEY;
+  const data = (await authPost('token', tokenBody)) as {
     access_token?: string;
     refresh_token?: string;
   };
@@ -454,12 +518,17 @@ async function exchangeCode(code: string, verifier: string): Promise<StoredToken
 
 const POPUP_TIMEOUT_MS = 120_000;
 
-async function exchangeViaPopup(authUrl: string, verifier: string): Promise<StoredTokens> {
-  const popup = window.open(authUrl, '_blank', 'width=500,height=650');
+async function exchangeViaPopup(authUrl: string, verifier: string, existingPopup?: Window | null): Promise<StoredTokens> {
+  const popup = existingPopup ?? window.open(authUrl, '_blank', 'width=500,height=650');
   if (!popup) {
     throw new Error('Google sign-in popup was blocked. Allow popups or try Gmail login.');
   }
-  const allowedOrigins = new Set([new URL(authUrl).origin, new URL(AUTH_URL).origin]);
+  const allowedOrigins = new Set([
+    new URL(authUrl).origin,
+    new URL(AUTH_URL).origin,
+    'https://api.rork.com',
+    'https://oauth.rork.com',
+  ]);
   try {
     if (typeof window !== 'undefined' && window.location?.origin) {
       allowedOrigins.add(window.location.origin);
@@ -547,25 +616,6 @@ async function exchangeViaPopup(authUrl: string, verifier: string): Promise<Stor
     }
     const poll = setInterval(() => {
       if (exchanging) return;
-      // Check whether the popup redirected back to our own origin with ?code= in URL.
-      try {
-        const href = popup.location?.href;
-        if (href && typeof window !== 'undefined' && window.location?.origin && href.startsWith(window.location.origin)) {
-          const parsedUrl = new URL(href);
-          const urlCode = parsedUrl.searchParams.get('code');
-          if (urlCode) {
-            try {
-              popup.close();
-            } catch {
-              // Ignore
-            }
-            handleCode(urlCode);
-            return;
-          }
-        }
-      } catch {
-        // Cross-origin while on Google consent page — expected.
-      }
       if (popup.closed) fail(new Error('cancelled'));
     }, 250);
     const timeout = setTimeout(() => {

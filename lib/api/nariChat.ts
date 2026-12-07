@@ -29,6 +29,7 @@ export async function listNariThreads(limit = 60): Promise<NariThread[]> {
   const { data, error } = await getClient()
     .from('nari_chat_threads')
     .select('id, title, model, created_at, updated_at')
+    .is('deleted_at', null)
     .order('updated_at', { ascending: false })
     .limit(limit);
   if (error) throw error;
@@ -53,12 +54,16 @@ export async function renameNariThread(threadId: string, title: string): Promise
   if (error) throw error;
 }
 
-export async function deleteNariThread(threadId: string): Promise<void> {
-  const { error } = await getClient()
-    .from('nari_chat_threads')
-    .delete()
-    .eq('id', threadId);
+export async function deleteNariThread(threadId: string): Promise<{ undo_id?: string | null }> {
+  const { data, error } = await getClient().rpc('operator_delete_nari_thread', {
+    p_thread_id: threadId,
+  });
   if (error) throw error;
+  return (data ?? {}) as { undo_id?: string | null };
+}
+
+export async function clearAllNariThreads(threadIds: string[]): Promise<void> {
+  await Promise.all(threadIds.map((id) => deleteNariThread(id)));
 }
 
 export async function listNariMessages(threadId: string, limit = 200): Promise<NariChatMessage[]> {

@@ -2117,6 +2117,27 @@ export type Database = {
         };
         Relationships: [];
       };
+      profile_auth_links: {
+        Row: {
+          auth_sub: string;
+          created_at: string;
+          profile_id: string;
+          provider: string;
+        };
+        Insert: {
+          auth_sub: string;
+          created_at?: string;
+          profile_id: string;
+          provider?: string;
+        };
+        Update: {
+          auth_sub?: string;
+          created_at?: string;
+          profile_id?: string;
+          provider?: string;
+        };
+        Relationships: [];
+      };
       recognition_audit_log: {
         Row: {
           action: string;
@@ -3680,6 +3701,7 @@ export type Database = {
         Row: {
           id: boolean;
           autonomy: Json;
+          emergency_stop: boolean;
           moderation: Json;
           notifications: Json;
           providers: Json;
@@ -3690,6 +3712,7 @@ export type Database = {
         Insert: {
           id?: boolean;
           autonomy?: Json;
+          emergency_stop?: boolean;
           moderation?: Json;
           notifications?: Json;
           providers?: Json;
@@ -3700,6 +3723,7 @@ export type Database = {
         Update: {
           id?: boolean;
           autonomy?: Json;
+          emergency_stop?: boolean;
           moderation?: Json;
           notifications?: Json;
           providers?: Json;

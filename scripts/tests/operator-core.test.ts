@@ -28,6 +28,7 @@ import {
   extractCitationsAndLinks,
   filterMessagesByQuery,
   formatApprovalExpiry,
+  formatVerificationSummary,
   summarizeApprovalPayload,
 } from '../../lib/ai/parsers';
 
@@ -359,5 +360,20 @@ test('SSE parser extracts chunked OpenAI/proxy deltas, handles CRLF and malforme
   parser.push('data: [DONE]\ndata: {"content":"ignored"}\n');
   parser.flush();
   assert.equal(received.join(''), 'Hello Nari');
+});
+
+test('formatVerificationSummary renders JSONB telemetry objects cleanly without crashing React', () => {
+  assert.equal(formatVerificationSummary(null), null);
+  assert.equal(formatVerificationSummary({}), null);
+  assert.equal(formatVerificationSummary('All checks verified'), 'All checks verified');
+  const formatted = formatVerificationSummary({
+    tools_executed: 3,
+    tools_succeeded: 2,
+    tools_failed: 1,
+    fallback_used: true,
+    substitution_reason: 'capacity',
+  });
+  assert.ok(formatted && formatted.includes('3 tools run') && formatted.includes('2 succeeded') && formatted.includes('1 failed'));
+  assert.ok(formatted && formatted.includes('fallback route') && formatted.includes('model note: capacity'));
 });
 

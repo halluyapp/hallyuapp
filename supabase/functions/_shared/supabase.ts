@@ -4,8 +4,9 @@
 // `SUPABASE_SERVICE_ROLE_KEY`) and are never read from the repository or echoed back. Using native
 // `fetch` directly against PostgREST and Storage eliminates external registry cold-start imports.
 
-const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') ?? '').replace(/\/$/, '');
-const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+const globalEnv = typeof Deno !== 'undefined' ? Deno.env : { get: (k: string) => process.env[k] ?? '' };
+const SUPABASE_URL = (globalEnv.get('SUPABASE_URL') ?? '').replace(/\/$/, '');
+const SERVICE_ROLE_KEY = globalEnv.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 
 export interface PostgrestError {
   message: string;

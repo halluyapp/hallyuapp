@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { ActivityIndicator, Image, Pressable, Share, StyleSheet, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
+import type { AgentToolEvent } from '../../lib/api/aiGateway';
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
 import type { DirectMessage } from '../../lib/model';
@@ -98,12 +99,14 @@ export function UserTurn({
   );
 }
 
-/** Nari's turn: full-width Markdown, live SSE streaming or typewriter reveal, sources and quiet actions. */
+/** Nari's turn: full-width Markdown, live SSE tool & text streaming, sources and quiet actions. */
 export function NariTurn({
   message,
   streaming,
   liveStreaming = false,
   modelLabel,
+  toolEvents,
+  onUndo,
   onStreamDone,
   onRetry,
   showHeader,
@@ -112,6 +115,8 @@ export function NariTurn({
   streaming: boolean;
   liveStreaming?: boolean;
   modelLabel?: string | null;
+  toolEvents?: AgentToolEvent[];
+  onUndo?: (undoId: string) => void;
   onStreamDone: (id: string) => void;
   onRetry?: () => void;
   showHeader: boolean;
@@ -119,6 +124,7 @@ export function NariTurn({
   const toast = useToast();
   const [done, setDone] = useState(!streaming && !liveStreaming);
   const [copied, setCopied] = useState(false);
+  const [undoneIds, setUndoneIds] = useState<Set<string>>(() => new Set());
 
   const settled = liveStreaming ? false : done;
 
@@ -138,6 +144,56 @@ export function NariTurn({
           </Text>
         </View>
       ) : null}
+      {toolEvents && toolEvents.length > 0 ? (
+        <View style={styles.toolList}>
+          {toolEvents.map((ev, idx) => {
+            const isRunning = ev.status === 'running';
+            const isErr = ev.status === 'error';
+            const undoId = ev.undo_id || null;
+            const undone = undoId ? undoneIds.has(undoId) : false;
+            return (
+              <View key={`${ev.tool}-${idx}`} style={styles.toolRow}>
+                {isRunning ? (
+                  <ActivityIndicator size="small" color={colors.accent} />
+                ) : (
+                  <Ionicons
+                    name={isErr ? 'alert-circle-outline' : 'checkmark-circle'}
+                    size={14}
+                    color={isErr ? colors.danger : colors.success}
+                  />
+                )}
+                <Text variant="caption" tone="secondary" style={{ flex: 1 }} numberOfLines={2}>
+                  <Text variant="caption" style={{ fontWeight: '700', color: colors.textPrimary }}>
+                    {ev.tool}
+                  </Text>
+                  {ev.summary ? ` · ${ev.summary}` : isRunning ? ' · running…' : ''}
+                </Text>
+                {undoId && onUndo && !undone ? (
+                  <Pressable
+                    onPress={() => {
+                      setUndoneIds((prev) => new Set([...prev, undoId]));
+                      onUndo(undoId);
+                    }}
+                    hitSlop={6}
+                    style={styles.undoBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Undo ${ev.tool}`}
+                  >
+                    <Ionicons name="arrow-undo-outline" size={12} color={colors.accentText} />
+                    <Text variant="caption" style={{ color: colors.accentText, fontWeight: '700', fontSize: 11 }}>
+                      Undo
+                    </Text>
+                  </Pressable>
+                ) : undone ? (
+                  <Text variant="caption" tone="tertiary" style={{ fontSize: 11 }}>
+                    Undone
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
       <Embeds message={message} />
       {liveStreaming ? (
         <View style={{ gap: space.x2 }}>
@@ -147,7 +203,7 @@ export function NariTurn({
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.x2 }}>
               <ActivityIndicator size="small" color={colors.accent} />
               <Text variant="caption" tone="secondary">
-                Nari is thinking…
+                {toolEvents?.some((t) => t.status === 'running') ? 'Executing action…' : 'Nari is thinking…'}
               </Text>
             </View>
           )}
@@ -227,6 +283,27 @@ const styles = StyleSheet.create({
   },
   nariWrap: { gap: space.x2 },
   nariHead: { flexDirection: 'row', alignItems: 'center', gap: space.x2, marginBottom: 2 },
+  toolList: { gap: 4, marginBottom: 2 },
+  toolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: space.x2 + 2,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+  },
+  undoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.xs,
+    backgroundColor: colors.accentSoft,
+  },
   actions: { flexDirection: 'row', alignItems: 'center', gap: space.x1, marginLeft: -6 },
   action: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   embed: {

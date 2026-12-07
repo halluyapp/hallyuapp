@@ -22,7 +22,7 @@ import {
   type RiskClass,
 } from './contracts.ts';
 import { asArray, firstRow, restDelete, restInsert, restPatch, restSelect } from './rest.ts';
-import { corroborateClaim, fetchAndExtractPage } from './research.ts';
+import { corroborateClaim, fetchAndExtractPage, fetchEntertainmentNews, fetchTrendingEntertainment } from './research.ts';
 import type { DepartmentConfig } from './specialists.ts';
 
 export interface Policy {
@@ -95,6 +95,30 @@ function boundConversationId(ctx: ToolContext, input: Record<string, unknown>): 
   const supplied = str(input, 'conversation_id').trim();
   if (supplied && ctx.conversationId && supplied !== ctx.conversationId) return null;
   return ctx.conversationId ?? (supplied || null);
+}
+
+async function recordUndo(
+  ctx: ToolContext,
+  toolName: string,
+  entityType: string,
+  entityId: string,
+  summary: string,
+  snapshot: Record<string, unknown>,
+): Promise<string | null> {
+  try {
+    const id = await rpc<string>(ctx, 'operator_record_undo', {
+      p_actor: ctx.staffId,
+      p_task: ctx.taskId,
+      p_tool: toolName,
+      p_entity_type: entityType,
+      p_entity_id: entityId,
+      p_summary: summary.slice(0, 240),
+      p_snapshot: snapshot,
+    });
+    return typeof id === 'string' ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 async function enforceNotificationPolicy(ctx: ToolContext, title: string): Promise<ToolOutcome | null> {
@@ -388,14 +412,24 @@ const handlers: Record<string, Handler> = {
   'post.delete': async (ctx, input) => {
     const postId = str(input, 'post_id');
     const reason = str(input, 'reason', 'Removed by Hallyu AI Operator');
-    const data = await rpc(ctx, 'operator_moderate_content', {
+    const existing = await restSelect('posts', `select=id,state,title,body&id=eq.${postId}&limit=1`);
+    const prev = firstRow(existing.data);
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_moderate_content', {
       p_target_type: 'post',
       p_target_id: postId,
       p_action: 'remove',
       p_reason: reason,
       p_case_id: null,
     });
-    return { ok: true, data };
+    const undoId = await recordUndo(
+      ctx,
+      'post.delete',
+      'post',
+      postId,
+      `Deleted post: ${String(prev?.title || prev?.body || postId).slice(0, 80)}`,
+      { previous_state: prev?.state ?? 'active', reason },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
   },
 
   'comment.list': async (_ctx, input) => {
@@ -431,16 +465,61 @@ const handlers: Record<string, Handler> = {
     return { ok: true, data: { comment: firstRow(inserted.data), verified: true } };
   },
 
-  'poll.create': async (_ctx, input) => {
-    const postId = str(input, 'post_id');
+  'comment.delete': async (ctx, input) => {
+    const commentId = str(input, 'comment_id');
+    const reason = str(input, 'reason', 'Removed by Nari');
+    const existing = await restSelect('comments', `select=id,state,body&id=eq.${commentId}&limit=1`);
+    const prev = firstRow(existing.data);
+    if (!prev) return fail('not_found', 'comment not found');
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_moderate_content', {
+      p_target_type: 'comment',
+      p_target_id: commentId,
+      p_action: 'remove',
+      p_reason: reason,
+      p_case_id: null,
+    });
+    const undoId = await recordUndo(
+      ctx,
+      'comment.delete',
+      'comment',
+      commentId,
+      `Deleted comment: ${String(prev.body || commentId).slice(0, 80)}`,
+      { previous_state: prev.state ?? 'active', reason },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
+  },
+
+  'poll.create': async (ctx, input) => {
+    let postId = str(input, 'post_id').trim();
+    const question = str(input, 'question', 'Vote').trim() || 'Vote';
     const options = Array.isArray(input.options) ? (input.options as string[]) : [];
+    if (options.length < 2 || options.length > 4) {
+      return fail('invalid_poll', 'poll requires 2 to 4 options');
+    }
+    if (!postId) {
+      const postBody = str(input, 'body').trim() || question;
+      const postTitle = str(input, 'title').trim() || question.slice(0, 110);
+      const world = str(input, 'world').trim() || 'kdrama';
+      const created = await rpc<Record<string, unknown>>(ctx, 'operator_create_post', {
+        p_title: postTitle,
+        p_body: postBody.slice(0, 4000),
+        p_type: 'discussion',
+        p_world: world,
+        p_kind: null,
+        p_spoiler: 'none',
+        p_visibility: 'public',
+        p_hashtags: [],
+      });
+      postId = String(created?.post_id ?? '');
+      if (!postId) return fail('poll_post_failed', 'could not create host post for poll');
+    }
     const inserted = await restInsert('post_polls', {
       post_id: postId,
-      question: str(input, 'question', 'Vote'),
+      question,
       options,
     });
     if (!inserted.ok) return fail('poll_failed', inserted.error ?? 'poll failed');
-    return { ok: true, data: { poll: firstRow(inserted.data), verified: true } };
+    return { ok: true, data: { post_id: postId, poll: firstRow(inserted.data), verified: true } };
   },
 
   'notification.send': async (ctx, input) => {
@@ -552,36 +631,60 @@ const handlers: Record<string, Handler> = {
       decided_by: ctx.staffId,
     });
     const caseId = String((firstRow(caseRow.data) ?? {}).id ?? '');
-    const data = await rpc(ctx, 'operator_moderate_content', {
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_moderate_content', {
       p_target_type: targetType,
       p_target_id: targetId,
       p_action: 'remove',
       p_reason: `${ruleCode}: ${reason}`.slice(0, 500),
       p_case_id: caseId || null,
     });
-    return { ok: true, data };
+    const undoId = await recordUndo(
+      ctx,
+      'moderation.remove_content',
+      targetType === 'comment' ? 'comment' : 'post',
+      targetId,
+      `Removed ${targetType} (${ruleCode}): ${reason.slice(0, 80)}`,
+      { previous_state: data?.previous_state ?? 'active', reason },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
   },
 
   'moderation.suspend': async (ctx, input) => {
     const profileId = str(input, 'profile_id');
     const reason = str(input, 'reason', 'Policy violation');
     const days = num(input, 'days', 7);
-    const data = await rpc(ctx, 'operator_suspend_member', {
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_suspend_member', {
       p_profile_id: profileId,
       p_reason: reason.slice(0, 500),
       p_days: days,
     });
-    return { ok: true, data };
+    const undoId = await recordUndo(
+      ctx,
+      'moderation.suspend',
+      'member_status',
+      profileId,
+      `Suspended member ${profileId.slice(0, 8)} for ${days}d`,
+      { previous_status: 'active', reason, days },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
   },
 
   'moderation.ban': async (ctx, input) => {
     const profileId = str(input, 'profile_id');
     const reason = str(input, 'reason', 'Severe policy violation');
-    const data = await rpc(ctx, 'operator_ban_member', {
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_ban_member', {
       p_profile_id: profileId,
       p_reason: reason.slice(0, 500),
     });
-    return { ok: true, data };
+    const undoId = await recordUndo(
+      ctx,
+      'moderation.ban',
+      'member_status',
+      profileId,
+      `Banned member ${profileId.slice(0, 8)}`,
+      { previous_status: 'active', reason },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
   },
 
   'moderation.restore': async (ctx, input) => {
@@ -666,39 +769,66 @@ const handlers: Record<string, Handler> = {
     return { ok: true, data: { results: result.data ?? [] } };
   },
 
+  'research.trending': async (_ctx, input) => {
+    const world = str(input, 'world', 'kdrama');
+    const timeWindow = str(input, 'time_window', 'week') === 'day' ? 'day' : 'week';
+    const limit = Math.min(Math.max(num(input, 'limit', 8), 1), 15);
+    const res = await fetchTrendingEntertainment({ world, timeWindow, limit });
+    if (!res.ok) return fail('trending_failed', res.error ?? 'trending lookup failed');
+    return { ok: true, data: { source: res.source, world, items: res.items } };
+  },
+
+  'research.news': async (_ctx, input) => {
+    const query = str(input, 'query', '');
+    const world = str(input, 'world', 'kdrama');
+    const limit = Math.min(Math.max(num(input, 'limit', 8), 1), 12);
+    const res = await fetchEntertainmentNews({ query, world, limit });
+    if (!res.ok) return fail('news_failed', res.error ?? 'news lookup failed');
+    return { ok: true, data: { source: res.source, query: res.query, items: res.items } };
+  },
+
   'research.web': async (_ctx, input) => {
     const query = str(input, 'query').trim();
     if (query.length < 2) return fail('invalid_query', 'query is too short');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    try {
-      const url =
-        'https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*' +
-        `&srlimit=6&srsearch=${encodeURIComponent(query)}`;
-      const response = await fetch(url, {
-        headers: { 'User-Agent': 'HallyuOperator/2.0 (research; contact: staff@hallyu.app)' },
-        signal: controller.signal,
-      });
-      if (!response.ok) return fail('web_search_failed', `upstream HTTP ${response.status}`);
-      const payload = (await response.json()) as { query?: { search?: { title?: string; snippet?: string }[] } };
-      const results = (payload.query?.search ?? [])
-        .filter((row) => typeof row.title === 'string')
-        .map((row) => ({
-          title: row.title as string,
-          snippet: wrapUntrustedContent(
-            'wikipedia',
-            String(row.snippet ?? '').replace(/<[^>]+>/g, '').trim(),
-            500,
-          ),
-          url: `https://en.wikipedia.org/wiki/${encodeURIComponent((row.title as string).replace(/ /g, '_'))}`,
-          retrieved_at: new Date().toISOString(),
-        }));
-      return { ok: true, data: { source: 'wikipedia', query, results } };
-    } catch (error) {
-      return fail('web_search_failed', (error as Error).message.slice(0, 200));
-    } finally {
-      clearTimeout(timer);
-    }
+    const [newsRes, wikiRes] = await Promise.all([
+      fetchEntertainmentNews({ query, limit: 5 }),
+      (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        try {
+          const url =
+            'https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*' +
+            `&srlimit=4&srsearch=${encodeURIComponent(query)}`;
+          const response = await fetch(url, {
+            headers: { 'User-Agent': 'HallyuOperator/3.0 (research; contact: staff@hallyu.app)' },
+            signal: controller.signal,
+          });
+          if (!response.ok) return [];
+          const payload = (await response.json()) as { query?: { search?: { title?: string; snippet?: string }[] } };
+          return (payload.query?.search ?? [])
+            .filter((row) => typeof row.title === 'string')
+            .map((row) => ({
+              title: row.title as string,
+              snippet: wrapUntrustedContent('wikipedia', String(row.snippet ?? '').replace(/<[^>]+>/g, '').trim(), 500),
+              url: `https://en.wikipedia.org/wiki/${encodeURIComponent((row.title as string).replace(/ /g, '_'))}`,
+              retrieved_at: new Date().toISOString(),
+            }));
+        } catch {
+          return [];
+        } finally {
+          clearTimeout(timer);
+        }
+      })(),
+    ]);
+    return {
+      ok: true,
+      data: {
+        query,
+        news: newsRes.ok ? newsRes.items : [],
+        wikipedia: wikiRes,
+        results: wikiRes,
+      },
+    };
   },
 
   'research.read_page': async (_ctx, input) => {
@@ -1037,6 +1167,149 @@ const handlers: Record<string, Handler> = {
         checked_at: new Date().toISOString(),
       },
     };
+  },
+
+  'member.list': async (_ctx, input) => {
+    const q = str(input, 'query').replace(/[%,()]/g, ' ').trim();
+    const limit = Math.min(Math.max(num(input, 'limit', 20), 1), 50);
+    const filters = [
+      `select=${MEMBER_FIELDS}`,
+      'account_status=eq.active',
+      q ? `or=(handle.ilike.*${encodeURIComponent(q)}*,display_name.ilike.*${encodeURIComponent(q)}*)` : '',
+      'order=created_at.desc',
+      `limit=${limit}`,
+    ].filter(Boolean).join('&');
+    const res = await restSelect('profiles', filters);
+    if (!res.ok) return fail('member_list_failed', res.error ?? 'member list failed');
+    return { ok: true, data: { members: res.data ?? [] } };
+  },
+
+  'dm.list': async (ctx, input) => {
+    const handle = str(input, 'handle').replace(/^@/, '').trim();
+    const limit = Math.min(Math.max(num(input, 'limit', 25), 1), 60);
+    let filterPeer = ctx.staffId;
+    if (handle) {
+      const pRes = await restSelect('profiles', `select=id&handle=eq.${encodeURIComponent(handle)}&limit=1`);
+      const pId = firstRow(pRes.data)?.id;
+      if (typeof pId === 'string') filterPeer = pId;
+    }
+    const res = await restSelect(
+      'direct_messages',
+      `select=id,sender_id,recipient_id,body,created_at&deleted_at=is.null&or=(sender_id.eq.${filterPeer},recipient_id.eq.${filterPeer})&order=created_at.desc&limit=${limit}`,
+    );
+    if (!res.ok) return fail('dm_list_failed', res.error ?? 'dm list failed');
+    return { ok: true, data: { messages: res.data ?? [] } };
+  },
+
+  'dm.clear': async (ctx, input) => {
+    const handle = str(input, 'handle').replace(/^@/, '').trim();
+    const peerHandle = str(input, 'peer_handle').replace(/^@/, '').trim();
+    let profileA = str(input, 'profile_id').trim() || (ctx.memberId ?? '');
+    if (!profileA && handle) {
+      const r = await restSelect('profiles', `select=id&handle=eq.${encodeURIComponent(handle)}&limit=1`);
+      profileA = String(firstRow(r.data)?.id ?? '');
+    }
+    if (!profileA) return fail('missing_profile', 'specify profile_id or handle to clear DM history');
+    let profileB = ctx.staffId;
+    if (peerHandle) {
+      const r = await restSelect('profiles', `select=id&handle=eq.${encodeURIComponent(peerHandle)}&limit=1`);
+      if (firstRow(r.data)?.id) profileB = String(firstRow(r.data)?.id);
+    }
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_clear_dm_history', {
+      p_profile_a: profileA,
+      p_profile_b: profileB,
+      p_actor: ctx.staffId,
+    });
+    return { ok: true, data };
+  },
+
+  'nari_thread.delete': async (ctx, input) => {
+    const threadId = str(input, 'thread_id').trim();
+    if (!threadId) return fail('missing_thread_id', 'thread_id is required');
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_delete_nari_thread', {
+      p_thread_id: threadId,
+      p_actor: ctx.staffId,
+    });
+    return { ok: true, data };
+  },
+
+  'chat.delete_history': async (ctx, input) => {
+    const scope = str(input, 'scope', 'all_threads');
+    const threadId = str(input, 'thread_id').trim();
+    const handle = str(input, 'handle').replace(/^@/, '').trim();
+    let targetProfileId = ctx.memberId ?? '';
+    if (!targetProfileId && handle) {
+      const r = await restSelect('profiles', `select=id&handle=eq.${encodeURIComponent(handle)}&limit=1`);
+      targetProfileId = String(firstRow(r.data)?.id ?? '');
+    }
+
+    if (scope === 'thread' && threadId) {
+      const data = await rpc<Record<string, unknown>>(ctx, 'operator_delete_nari_thread', {
+        p_thread_id: threadId,
+        p_actor: ctx.staffId,
+      });
+      return { ok: true, data };
+    }
+
+    const result: Record<string, unknown> = { scope, verified: true };
+    if (scope === 'all_threads' || scope === 'both') {
+      const q = targetProfileId
+        ? `select=id&owner_id=eq.${targetProfileId}&deleted_at=is.null&limit=200`
+        : 'select=id&deleted_at=is.null&limit=100';
+      const rowsRes = await restSelect('nari_chat_threads', q);
+      const ids = asArray<Record<string, unknown>>(rowsRes.data).map((r) => String(r.id));
+      if (ids.length > 0) {
+        await restPatch('nari_chat_threads', `id=in.(${ids.join(',')})`, { deleted_at: new Date().toISOString() });
+        const undoId = await recordUndo(
+          ctx,
+          'chat.delete_history',
+          'nari_thread',
+          ids[0],
+          `Cleared ${ids.length} Nari chat thread(s)`,
+          { thread_ids: ids, owner_id: targetProfileId || null },
+        );
+        result.threads_cleared = ids.length;
+        result.threads_undo_id = undoId;
+      } else {
+        result.threads_cleared = 0;
+      }
+    }
+
+    if (scope === 'dm' || scope === 'both') {
+      if (targetProfileId) {
+        const dmRes = await rpc<Record<string, unknown>>(ctx, 'operator_clear_dm_history', {
+          p_profile_a: targetProfileId,
+          p_profile_b: ctx.staffId,
+          p_actor: ctx.staffId,
+        });
+        result.dm = dmRes;
+      }
+    }
+    return { ok: true, data: result };
+  },
+
+  'undo.list': async (_ctx, input) => {
+    const limit = Math.min(Math.max(num(input, 'limit', 25), 1), 100);
+    const onlyUnrestored = input.only_unrestored === true;
+    const q = [
+      'select=id,tool_name,entity_type,entity_id,summary,restored_at,created_at',
+      onlyUnrestored ? 'restored_at=is.null' : '',
+      'order=created_at.desc',
+      `limit=${limit}`,
+    ].filter(Boolean).join('&');
+    const res = await restSelect('operator_undo_log', q);
+    if (!res.ok) return fail('undo_list_failed', res.error ?? 'undo list failed');
+    return { ok: true, data: { entries: res.data ?? [] } };
+  },
+
+  'undo.restore': async (ctx, input) => {
+    const undoId = str(input, 'undo_id').trim();
+    if (!undoId) return fail('missing_undo_id', 'undo_id is required');
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_restore_undo', {
+      p_undo_id: undoId,
+      p_actor: ctx.staffId,
+    });
+    return { ok: true, data };
   },
 };
 

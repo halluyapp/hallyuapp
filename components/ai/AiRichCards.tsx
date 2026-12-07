@@ -7,6 +7,7 @@ import {
   describeTaskStage,
   extractCitationsAndLinks,
   formatApprovalExpiry,
+  formatVerificationSummary,
   summarizeApprovalPayload,
 } from '../../lib/ai/parsers';
 import type { OperatorApproval, OperatorTask } from '../../lib/api/operator';
@@ -42,6 +43,7 @@ export function TaskProgressCard({
 }) {
   const stage = describeTaskStage(task);
   const accentColor = toneColor(stage.tone);
+  const verificationText = formatVerificationSummary(task.verification_summary);
   const steps = Array.isArray(task.steps) && task.steps.length > 0
     ? task.steps
     : Array.isArray(task.plan?.steps)
@@ -140,9 +142,9 @@ export function TaskProgressCard({
         </View>
       ) : null}
 
-      {task.verification_summary ? (
+      {verificationText ? (
         <Text variant="caption" tone="tertiary" style={{ fontSize: 11 }}>
-          Verification: {task.verification_summary}
+          Verification: {verificationText}
         </Text>
       ) : null}
 

@@ -25,9 +25,23 @@ export interface VoiceStatus {
   error?: string | null;
 }
 
+export interface VoiceTurnToolUse {
+  tool: string;
+  ok: boolean;
+  summary?: string;
+  undo_id?: string | null;
+}
+
 export interface VoiceTurnResponse {
   ok: boolean;
   transcript?: string;
+  reply?: string;
+  tools_used?: VoiceTurnToolUse[];
+  tts_synthesized?: boolean;
+  degraded_to_text?: boolean;
+  audio_base64?: string | null;
+  audio_mime_type?: string | null;
+  fallback_reason?: string | null;
   stage?: string;
   error?: string;
   [key: string]: unknown;
@@ -45,6 +59,30 @@ export class VoiceError extends Error {
     super(message);
     this.name = 'VoiceError';
     this.status = status;
+  }
+}
+
+export async function checkMicPermission(): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
+  if (Platform.OS === 'web') {
+    try {
+      const nav = (globalThis as any).navigator;
+      if (nav?.permissions?.query) {
+        const res = await nav.permissions.query({ name: 'microphone' });
+        if (res?.state === 'granted' || res?.state === 'denied' || res?.state === 'prompt') {
+          return res.state;
+        }
+      }
+    } catch {
+      // permissions query not supported
+    }
+    return 'unknown';
+  }
+  try {
+    const res = await Audio.getPermissionsAsync();
+    if (res.granted) return 'granted';
+    return res.canAskAgain === false ? 'denied' : 'prompt';
+  } catch {
+    return 'unknown';
   }
 }
 
@@ -108,7 +146,7 @@ export const voiceApi = {
       voice_model?: string;
       fallback_reason?: string | null;
     }>({ action: 'synthesize', text, voice_name: voiceName }),
-  /** Transcribe (or accept a transcript) and hand the turn to the same Nari DM. */
+  /** Transcribe (or accept a transcript) and run unified Nari agent synchronously with TTS. */
   turn: (input: { audioBase64?: string; mimeType?: string; transcript?: string }) =>
     callVoice<VoiceTurnResponse>({
       action: 'voice_turn',
@@ -161,6 +199,27 @@ function cleanupWebMetering(state: WebRecorderState | null) {
   }
 }
 
+function friendlyWebMicError(err: unknown): VoiceError {
+  const name = (err as { name?: string })?.name || '';
+  const msg = (err as { message?: string })?.message || '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || /denied|not allowed/i.test(msg)) {
+    return new VoiceError(
+      'Microphone access was blocked by the browser. Click the camera/mic icon in your address bar to allow microphone access, then try again.',
+      403,
+    );
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || /requested device not found/i.test(msg)) {
+    return new VoiceError('No microphone device was found. Connect a mic or type your message instead.', 404);
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return new VoiceError('Your microphone is busy in another app or tab. Close it and try again.', 409);
+  }
+  if (name === 'SecurityError') {
+    return new VoiceError('Microphone recording requires a secure (HTTPS) connection.', 403);
+  }
+  return new VoiceError(msg || 'Could not start microphone recording.', 500);
+}
+
 export async function startVoiceNote(options?: StartVoiceNoteOptions): Promise<void> {
   if (isRecordingVoiceNote()) return;
 
@@ -168,10 +227,21 @@ export async function startVoiceNote(options?: StartVoiceNoteOptions): Promise<v
     const nav = (globalThis as any).navigator;
     const MediaRecorderCtor = (globalThis as any).MediaRecorder;
     if (!nav?.mediaDevices?.getUserMedia || !MediaRecorderCtor) {
-      throw new VoiceError('This browser cannot record audio.', 501);
+      throw new VoiceError('This browser cannot record audio. Try Chrome, Safari, or Edge over HTTPS.', 501);
     }
-    const stream = await nav.mediaDevices.getUserMedia({ audio: true });
-    const recorder = new MediaRecorderCtor(stream);
+    let stream: any;
+    try {
+      stream = await nav.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      throw friendlyWebMicError(err);
+    }
+    let recorder: any;
+    try {
+      recorder = new MediaRecorderCtor(stream);
+    } catch (err) {
+      stream?.getTracks?.().forEach((track: any) => track.stop());
+      throw friendlyWebMicError(err);
+    }
     const chunks: any[] = [];
     recorder.ondataavailable = (event: any) => {
       if (event?.data?.size) chunks.push(event.data);
@@ -225,7 +295,7 @@ export async function startVoiceNote(options?: StartVoiceNoteOptions): Promise<v
 
   const permission = await Audio.requestPermissionsAsync();
   if (!permission.granted) {
-    throw new VoiceError('Microphone permission is required to send a voice note.', 403);
+    throw new VoiceError('Microphone permission is required. Enable it in device Settings and try again.', 403);
   }
   await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
   const recording = new Audio.Recording();
