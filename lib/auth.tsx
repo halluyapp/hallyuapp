@@ -25,6 +25,7 @@ import { getWebAppBaseUrl } from './links';
 import { consumeAuthCallback } from './api/authCallback';
 import { ensureBackendSessionToken, setBackendAccessToken, setBackendTokenRefresher, supabase, supabaseAuth } from './api/client';
 import * as RorkAuth from './rorkAuth';
+import { formatProvisioningFailureMessage, isUnrecoverableJwtError } from './authRecovery';
 
 export type AuthStatus = 'loading' | 'signedOut' | 'guest' | 'signedIn' | 'recovery';
 
@@ -388,17 +389,9 @@ async function registerBackendProfile(
     };
   } catch (e) {
     reportError('auth.register_profile', e);
-    const message = e instanceof Error ? e.message : String(e);
-    if (/network|fetch|timeout|timed out|offline|failed to fetch/i.test(message)) {
-      const browserOnline = typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true;
-      throw new AuthError(
-        'network',
-        browserOnline
-          ? 'Sign-in succeeded, but Hallyu could not finish your account setup — the backend connection was refused from this browser. Retry setup or try Gmail login.'
-          : 'Sign-in succeeded, but Hallyu could not finish your account setup while offline. Retry account setup when you are back online.',
-      );
-    }
-    throw new AuthError('unknown', 'Sign-in succeeded, but Hallyu could not finish your account setup. Retry account setup.');
+    const browserOnline = typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true;
+    const failure = formatProvisioningFailureMessage(e, provider, browserOnline);
+    throw new AuthError(failure.code, failure.message);
   }
 }
 
@@ -460,10 +453,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!run) {
           // register_profile is idempotent, so transient edge/network failures are safe to retry in
           // the original action.
-          const provisionFn =
-            provider === 'google'
-              ? () => registerBackendProfile(identity, preferredName)
-              : () => registerBackendProfile(identity, preferredName, provider);
+          const provisionFn = () => registerBackendProfile(identity, preferredName, provider);
           run = provisionWithRetry(
             provisionFn,
             () => generation === sessionGeneration.current,
@@ -486,6 +476,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (generation !== sessionGeneration.current) throw new AuthError('cancelled', 'cancelled');
         const failure = authFailure(e, provider === 'google');
         setUser(null);
+        if (failure.code === 'credentials' || isUnrecoverableJwtError(e)) {
+          if (provider === 'google') {
+            await RorkAuth.clearStoredTokens().catch(() => {});
+          }
+          setBackendAccessToken(null);
+          setProvisioningError(failure.message);
+          setStatus('signedOut');
+          throw failure;
+        }
         setProvisioningError(failure.message);
         setStatus('recovery');
         throw failure;
@@ -506,9 +505,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (tokens) {
         const identity = RorkAuth.identityFromAccessToken(tokens.accessToken);
         if (identity) {
-          setBackendAccessToken(tokens.accessToken);
-          await completeBackendProvisioning(identity, undefined, 'google');
-          return true;
+          try {
+            setBackendAccessToken(tokens.accessToken);
+            await completeBackendProvisioning(identity, undefined, 'google');
+            return true;
+          } catch (err) {
+            if (isUnrecoverableJwtError(err) || (err instanceof AuthError && err.code === 'credentials')) {
+              await RorkAuth.clearStoredTokens().catch(() => {});
+              setBackendAccessToken(null);
+              setProvisioningError(null);
+            } else {
+              throw err;
+            }
+          }
         }
       }
 
@@ -600,17 +609,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (!identity) {
             await RorkAuth.clearStoredTokens();
           } else {
-            setBackendAccessToken(tokens.accessToken);
-            await completeBackendProvisioning(identity, undefined, 'google');
-            markBoot('auth:session-restored');
-            return;
+            try {
+              setBackendAccessToken(tokens.accessToken);
+              await completeBackendProvisioning(identity, undefined, 'google');
+              markBoot('auth:session-restored');
+              return;
+            } catch (err) {
+              if (isUnrecoverableJwtError(err) || (err instanceof AuthError && err.code === 'credentials')) {
+                await RorkAuth.clearStoredTokens().catch(() => {});
+                setBackendAccessToken(null);
+                setProvisioningError(null);
+              } else {
+                throw err;
+              }
+            }
           }
         } else if (stored) {
-          // Expired access token + offline/5xx refresh: retain credentials for an explicit retry.
-          setProvisioningError('Your saved session could not be refreshed. Retry when you are back online.');
-          setStatus('recovery');
-          markBoot('auth:session-refresh-pending');
-          return;
+          // Stale expired Rork tokens should not trap an email member in recovery; clear if online.
+          const browserOnline = typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true;
+          if (!browserOnline) {
+            setProvisioningError('Your saved session could not be refreshed. Retry when you are back online.');
+            setStatus('recovery');
+            markBoot('auth:session-refresh-pending');
+            return;
+          }
+          await RorkAuth.clearStoredTokens().catch(() => {});
         }
 
         // No Rork session — check Supabase GoTrue session (Email/Password or Google OAuth).
@@ -640,6 +663,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setProvisioningError(failure.message);
           setStatus('recovery');
         } else {
+          setProvisioningError(null);
           setStatus('signedOut');
         }
       }
@@ -660,6 +684,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [completeBackendProvisioning]);
 
   const signInWithGoogle = useCallback(async (preferredName?: string) => {
+    setProvisioningError(null);
     try {
       if (RorkAuth.rorkAuthConfigured()) {
         const identity = await RorkAuth.startGoogleSignIn();
@@ -736,6 +761,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!address.includes('@')) throw new AuthError('credentials', 'Enter the email address you signed up with.');
     if (password.length < MIN_PASSWORD) throw new AuthError('credentials', 'Your password is at least 6 characters.');
 
+    setProvisioningError(null);
+    await RorkAuth.clearStoredTokens().catch(() => {});
+
     if (!supabase || !supabaseAuth) {
       // Device-local fallback (no backend in this build).
       const stored = await readLocalAccount();
@@ -756,10 +784,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const session = data.session;
     const authUser = data.user ?? session?.user;
     if (!session?.access_token || !authUser?.id) {
-      throw new AuthError('credentials', 'No active session returned. Try Gmail login.');
+      throw new AuthError('credentials', 'No active session returned. Sign in with your email and password.');
     }
 
-    await RorkAuth.clearStoredTokens().catch(() => {});
     sessionGeneration.current += 1;
     setBackendAccessToken(session.access_token);
     await AsyncStorage.removeItem(GUEST_KEY).catch(() => {});
@@ -781,6 +808,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!address.includes('@')) throw new AuthError('unknown', 'That email address does not look right.');
     if (password.length < MIN_PASSWORD) throw new AuthError('weak_password', 'Use at least 6 characters.');
     const name = displayName.trim() || displayNameFor(address);
+
+    setProvisioningError(null);
+    await RorkAuth.clearStoredTokens().catch(() => {});
 
     if (!supabase || !supabaseAuth) {
       const handle = handleFrom(address, name);
@@ -804,7 +834,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (error) throw mapSupabaseEmailError(error);
 
     if (data.session?.access_token && data.user?.id) {
-      await RorkAuth.clearStoredTokens().catch(() => {});
       sessionGeneration.current += 1;
       setBackendAccessToken(data.session.access_token);
       await AsyncStorage.removeItem(GUEST_KEY).catch(() => {});

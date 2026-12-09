@@ -126,7 +126,7 @@ export function NariTurn({
   const [copied, setCopied] = useState(false);
   const [undoneIds, setUndoneIds] = useState<Set<string>>(() => new Set());
 
-  const settled = liveStreaming ? false : done;
+  const settled = !liveStreaming && (done || !streaming);
 
   return (
     <View style={styles.nariWrap}>

@@ -10,7 +10,7 @@ import { redactSecrets, type Channel } from '../_shared/operator/contracts.ts';
 import { distillAndSaveMemories, loadScopedMemories } from '../_shared/operator/context.ts';
 import { buildSystemPrompt, classifyInstruction } from '../_shared/operator/prompt.ts';
 import { callProvider, type ChatMessage } from '../_shared/operator/providers.ts';
-import { asArray, asRecord, restInsert, restPatch, restSelect, SUPABASE_URL, SERVICE_ROLE_KEY } from '../_shared/operator/rest.ts';
+import { asArray, asRecord, resolveCallerIdentity, restInsert, restPatch, restSelect, SUPABASE_URL, SERVICE_ROLE_KEY } from '../_shared/operator/rest.ts';
 import { classifyDepartment, loadDepartmentConfig } from '../_shared/operator/specialists.ts';
 import {
   executeTool,

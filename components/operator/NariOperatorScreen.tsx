@@ -19,8 +19,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, space } from '../../constants/theme';
 import { filterMessagesByQuery } from '../../lib/ai/parsers';
 import {
-  agentChatStream,
-  GatewayError,
   NARI_DEFAULT_MODEL,
   NARI_MODELS,
   type AgentToolEvent,
@@ -30,12 +28,10 @@ import { fetchDirectMessages, markConversationReadOnServer, subscribeDirectMessa
 import { pickImageAttachment } from '../../lib/api/imagePick';
 import {
   clearAllNariThreads,
-  createNariThread,
   deleteNariThread,
   listNariMessages,
   listNariThreads,
   renameNariThread,
-  saveNariMessage,
   type NariChatMessage,
   type NariThread,
 } from '../../lib/api/nariChat';
@@ -45,6 +41,12 @@ import {
   type OperatorConversation,
   type OperatorModelOption,
 } from '../../lib/api/operator';
+import {
+  mergeMessagesWithBackgroundRun,
+  nariBackgroundManager,
+  useNariBackgroundRuns,
+  type NariSeedMessage,
+} from '../../lib/nariBackground';
 import { cancelVoiceNote, startVoiceNote, stopVoiceNote, stopVoicePlayback, voiceApi } from '../../lib/api/voice';
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp, useRequireMember } from '../../lib/hooks';
@@ -109,15 +111,27 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   const wide = width >= 820;
   const isAdmin = hasAdminAccess(me.role);
 
-  // Unified Streaming Multi-Chat Agent state
-  const [threadId, setThreadId] = useState<string | null>(null);
-  const [chatMessages, setChatMessages] = useState<ChatUiItem[]>([]);
+  // Unified Streaming Multi-Chat Agent state backed by persistent NariBackgroundManager
+  const backgroundRuns = useNariBackgroundRuns();
+  const initialPref = useRef(nariBackgroundManager.getPreferredView('dm'));
+  const [threadId, setThreadId] = useState<string | null>(() => {
+    const pref = initialPref.current;
+    if (pref?.mode === 'run') return nariBackgroundManager.getRun(pref.runId)?.threadId ?? null;
+    if (pref?.mode === 'thread') return pref.threadId;
+    if (pref?.mode === 'new') return null;
+    return nariBackgroundManager.getActiveRunForScope('dm')?.threadId ?? null;
+  });
+  const [activeRunId, setActiveRunId] = useState<string | null>(() => {
+    const pref = initialPref.current;
+    if (pref?.mode === 'run') return pref.runId;
+    if (pref?.mode === 'thread') return nariBackgroundManager.getLatestRunForThread(pref.threadId)?.runId ?? null;
+    if (pref?.mode === 'new') return null;
+    return nariBackgroundManager.getActiveRunForScope('dm')?.runId ?? null;
+  });
+  const [baseMessages, setBaseMessages] = useState<ChatUiItem[]>([]);
   const [chatModel, setChatModel] = useState(NARI_DEFAULT_MODEL);
   const [threads, setThreads] = useState<NariThread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
-  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
-  const chatAbortRef = useRef<AbortController | null>(null);
-  const chatMessagesRef = useRef<ChatUiItem[]>([]);
 
   // Live DM thread (for Voice Call sync)
   const [dmMessages, setDmMessages] = useState<DirectMessage[]>([]);
@@ -127,7 +141,6 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   const [attached, setAttached] = useState<Drama | null>(null);
   const [imageAttachment, setImageAttachment] = useState<ComposerImageAttachment | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [sending, setSending] = useState(false);
   const [voicePhase, setVoicePhase] = useState<VoicePhase>('idle');
   const [levels, setLevels] = useState<number[]>(() => Array(WAVE_BARS).fill(0));
   const [recordMs, setRecordMs] = useState(0);
@@ -156,9 +169,39 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   const jumpAnim = useRef(new Animated.Value(0)).current;
   const recordStart = useRef(0);
 
-  useEffect(() => {
-    chatMessagesRef.current = chatMessages;
-  }, [chatMessages]);
+  const activeRun = useMemo(() => {
+    if (activeRunId) return backgroundRuns.find((r) => r.runId === activeRunId) ?? null;
+    if (threadId) return backgroundRuns.find((r) => r.threadId === threadId) ?? null;
+    return null;
+  }, [activeRunId, backgroundRuns, threadId]);
+
+  const chatMessages = useMemo<ChatUiItem[]>(() => {
+    const seedBase: NariSeedMessage[] = baseMessages.map((m) => ({
+      id: m.id,
+      role: m.senderId === me.id ? 'user' : 'assistant',
+      content: m.body,
+      model: m.model,
+      imageUri: m.imageUri,
+      sharedDramaId: m.sharedDramaId,
+      createdAt: m.createdAt,
+    }));
+    const merged = mergeMessagesWithBackgroundRun(seedBase, activeRun);
+    return merged.map((m) => ({
+      id: m.id,
+      senderId: m.role === 'user' ? me.id : 'nari',
+      recipientId: m.role === 'user' ? 'nari' : me.id,
+      body: m.content,
+      model: m.model,
+      imageUri: m.imageUri,
+      sharedDramaId: m.sharedDramaId,
+      createdAt: m.createdAt,
+      liveStreaming: m.liveStreaming,
+      toolEvents: m.toolEvents,
+    }));
+  }, [activeRun, baseMessages, me.id]);
+
+  const streamingMsgId = activeRun?.status === 'running' ? activeRun.assistantMessageId : null;
+  const sending = activeRun?.status === 'running';
 
   const refreshThreads = useCallback(async () => {
     setThreadsLoading(true);
@@ -219,26 +262,35 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     }
   };
 
-  // ── Multi-Chat Unified Agent Actions ────────────────────────────────────────────────────────
-  const startNewChat = useCallback(() => {
-    chatAbortRef.current?.abort();
-    setThreadId(null);
-    setChatMessages([]);
-    setStreamingMsgId(null);
-    setHistoryOpen(false);
-    haptic.select();
-  }, []);
+  // Sync threadId & refresh thread list as background runs create threads or settle
+  useEffect(() => {
+    if (activeRun?.threadId && activeRun.threadId !== threadId) {
+      setThreadId(activeRun.threadId);
+      void refreshThreads();
+    }
+  }, [activeRun?.threadId, refreshThreads, threadId]);
 
-  const openSavedThread = useCallback(
-    async (thread: NariThread) => {
-      chatAbortRef.current?.abort();
-      setHistoryOpen(false);
-      haptic.select();
-      try {
-        const rows = await listNariMessages(thread.id);
-        setThreadId(thread.id);
-        if (thread.model) setChatModel(thread.model);
-        setChatMessages(
+  const lastHandledStatusRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeRun) return;
+    const key = `${activeRun.runId}:${activeRun.status}`;
+    if (lastHandledStatusRef.current === key) return;
+    lastHandledStatusRef.current = key;
+    if (activeRun.status === 'completed' || activeRun.status === 'stopped') {
+      void refreshThreads();
+      if (pinnedRef.current) scrollToEnd();
+    } else if (activeRun.status === 'error' && activeRun.errorMessage) {
+      toast.show({ message: activeRun.errorMessage, tone: 'danger' });
+    }
+  }, [activeRun, refreshThreads, scrollToEnd, toast]);
+
+  // Rehydrate DB messages if returning to a preferred saved thread
+  useEffect(() => {
+    const pref = initialPref.current;
+    if (pref?.mode !== 'thread') return;
+    void listNariMessages(pref.threadId)
+      .then((rows) => {
+        setBaseMessages(
           rows.map((r: NariChatMessage) => ({
             id: r.id,
             senderId: r.role === 'user' ? me.id : 'nari',
@@ -248,6 +300,44 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
             createdAt: r.created_at,
           })),
         );
+        scrollToEnd(false);
+      })
+      .catch(() => {});
+  }, [me.id, scrollToEnd]);
+
+  // ── Multi-Chat Unified Agent Actions ────────────────────────────────────────────────────────
+  const startNewChat = useCallback(() => {
+    // Switching to New Chat NEVER cancels an existing background Nari task.
+    nariBackgroundManager.setPreferredView('dm', { mode: 'new' });
+    setActiveRunId(null);
+    setThreadId(null);
+    setBaseMessages([]);
+    setHistoryOpen(false);
+    haptic.select();
+  }, []);
+
+  const openSavedThread = useCallback(
+    async (thread: NariThread) => {
+      // Switching to another thread NEVER cancels an existing background Nari task.
+      setHistoryOpen(false);
+      haptic.select();
+      nariBackgroundManager.setPreferredView('dm', { mode: 'thread', threadId: thread.id });
+      try {
+        const rows = await listNariMessages(thread.id);
+        setThreadId(thread.id);
+        if (thread.model) setChatModel(thread.model);
+        setBaseMessages(
+          rows.map((r: NariChatMessage) => ({
+            id: r.id,
+            senderId: r.role === 'user' ? me.id : 'nari',
+            recipientId: r.role === 'user' ? 'nari' : me.id,
+            body: r.content,
+            model: r.model,
+            createdAt: r.created_at,
+          })),
+        );
+        const bgRun = nariBackgroundManager.getLatestRunForThread(thread.id);
+        setActiveRunId(bgRun?.runId ?? null);
         scrollToEnd(false);
       } catch (err) {
         toast.show({
@@ -273,121 +363,49 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   );
 
   const runChatStream = useCallback(
-    async (
+    (
       historyMsgs: ChatUiItem[],
       activeThreadId: string | null,
       userText: string,
-      opts?: { saveUser?: boolean; image?: ComposerImageAttachment | null; sharedDrama?: Drama | null },
+      opts?: { saveUser?: boolean; image?: ComposerImageAttachment | null; sharedDrama?: Drama | null; userMsgId?: string },
     ) => {
       const saveUser = opts?.saveUser ?? true;
-      const assistantId = `local-nari-${Date.now()}`;
-      setSending(true);
-      setStreamingMsgId(assistantId);
-      setChatMessages([
-        ...historyMsgs,
-        {
-          id: assistantId,
-          senderId: 'nari',
-          recipientId: me.id,
-          body: '',
-          model: chatModel,
-          createdAt: new Date().toISOString(),
-          liveStreaming: true,
-          toolEvents: [],
-        },
-      ]);
+      const userMsgId = opts?.userMsgId ?? historyMsgs[historyMsgs.length - 1]?.id ?? `local-user-${Date.now()}`;
+      const seedHistory: NariSeedMessage[] = historyMsgs.map((m) => ({
+        id: m.id,
+        role: m.senderId === me.id ? 'user' : 'assistant',
+        content: m.body,
+        model: m.model,
+        imageUri: m.imageUri,
+        sharedDramaId: m.sharedDramaId,
+        createdAt: m.createdAt,
+      }));
+      const extraContext = opts?.sharedDrama
+        ? `\n\n[Member attached Hallyu title: "${opts.sharedDrama.title}" (${opts.sharedDrama.year ?? ''}${opts.sharedDrama.format ? `, ${opts.sharedDrama.format}` : ''}).]`
+        : '';
+      const gatewayHistory: GatewayMessage[] = historyMsgs.slice(-24).map((m, idx, arr) => ({
+        role: m.senderId === me.id ? 'user' : 'assistant',
+        content: idx === arr.length - 1 && m.senderId === me.id ? `${m.body}${extraContext}` : m.body,
+      }));
+
+      setBaseMessages(historyMsgs);
       pinnedRef.current = true;
       scrollToEnd();
 
-      const controller = new AbortController();
-      chatAbortRef.current = controller;
-      let tid = activeThreadId;
-
-      try {
-        if (!tid) {
-          const thread = await createNariThread(userText.slice(0, 60) || 'New chat', chatModel);
-          tid = thread.id;
-          setThreadId(tid);
-          void refreshThreads();
-        }
-        if (saveUser) {
-          await saveNariMessage(tid, 'user', userText);
-        }
-
-        const extraContext = opts?.sharedDrama
-          ? `\n\n[Member attached Hallyu title: "${opts.sharedDrama.title}" (${opts.sharedDrama.year ?? ''}${opts.sharedDrama.format ? `, ${opts.sharedDrama.format}` : ''}).]`
-          : '';
-        const gatewayHistory: GatewayMessage[] = historyMsgs.slice(-24).map((m, idx, arr) => ({
-          role: m.senderId === me.id ? 'user' : 'assistant',
-          content: idx === arr.length - 1 && m.senderId === me.id ? `${m.body}${extraContext}` : m.body,
-        }));
-
-        const result = await agentChatStream({
-          model: chatModel,
-          messages: gatewayHistory,
-          images: opts?.image ? [{ mimeType: opts.image.mimeType, base64Data: opts.image.base64Data }] : undefined,
-          signal: controller.signal,
-          idempotencyKey: `nari-dm-${tid}-${Date.now()}`,
-          onToolEvent: (ev) => {
-            setChatMessages((prev) =>
-              prev.map((m) => {
-                if (m.id !== assistantId) return m;
-                const existing = [...(m.toolEvents ?? [])];
-                const idx = existing.findIndex((t) => t.tool === ev.tool && t.status === 'running');
-                if (idx >= 0 && ev.status !== 'running') existing[idx] = ev;
-                else existing.push(ev);
-                return { ...m, toolEvents: existing };
-              }),
-            );
-          },
-          onDelta: (delta) => {
-            setChatMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, body: m.body + delta } : m)));
-          },
-        });
-
-        const finalBody = result.content.trim() || 'Done.';
-        const servedModel = result.model || chatModel;
-        setChatMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? { ...m, body: finalBody, model: servedModel, liveStreaming: false, toolEvents: result.toolEvents }
-              : m,
-          ),
-        );
-        scrollToEnd();
-        await saveNariMessage(tid, 'assistant', finalBody, servedModel);
-        void refreshThreads();
-      } catch (err) {
-        const aborted = err instanceof Error && err.name === 'AbortError';
-        if (aborted) {
-          const partial = chatMessagesRef.current.find((m) => m.id === assistantId)?.body ?? '';
-          if (partial.trim()) {
-            setChatMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, liveStreaming: false } : m)),
-            );
-            if (tid) await saveNariMessage(tid, 'assistant', partial, chatModel).catch(() => {});
-          } else {
-            setChatMessages((prev) => prev.filter((m) => m.id !== assistantId));
-          }
-        } else {
-          const message =
-            err instanceof GatewayError
-              ? err.message
-              : err instanceof Error
-                ? err.message
-                : 'Nari could not answer right now.';
-          setChatMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, body: `⚠︎ ${message}`, liveStreaming: false } : m)),
-          );
-          toast.show({ message, tone: 'danger' });
-        }
-      } finally {
-        chatAbortRef.current = null;
-        setStreamingMsgId(null);
-        setSending(false);
-      }
+      const { runId } = nariBackgroundManager.startRun({
+        scope: 'dm',
+        threadId: activeThreadId,
+        model: chatModel,
+        history: seedHistory,
+        userMessageId: userMsgId,
+        userText,
+        gatewayMessages: gatewayHistory,
+        saveUser,
+        images: opts?.image ? [{ mimeType: opts.image.mimeType, base64Data: opts.image.base64Data }] : undefined,
+      });
+      setActiveRunId(runId);
     },
-    [chatModel, me.id, refreshThreads, scrollToEnd, toast],
+    [chatModel, me.id, scrollToEnd],
   );
 
   // ── Unified Send Dispatcher ─────────────────────────────────────────────────────────────────
@@ -412,11 +430,11 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
       createdAt: new Date().toISOString(),
     };
     const nextHistory = [...chatMessages, userMsg];
-    setChatMessages(nextHistory);
-    await runChatStream(nextHistory, threadId, text, {
+    runChatStream(nextHistory, threadId, text, {
       saveUser: true,
       image: prevImage,
       sharedDrama: prevAttached,
+      userMsgId: userMsg.id,
     });
   };
 
@@ -427,12 +445,14 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
     const lastUser = chatMessages[lastUserIdx];
     const truncated = chatMessages.slice(0, lastUserIdx + 1);
     haptic.medium();
-    void runChatStream(truncated, threadId, lastUser.body, { saveUser: false });
+    runChatStream(truncated, threadId, lastUser.body, { saveUser: false, userMsgId: lastUser.id });
   }, [chatMessages, me.id, runChatStream, sending, threadId]);
 
   const handleStopStream = useCallback(() => {
-    chatAbortRef.current?.abort();
-  }, []);
+    if (activeRun?.runId) {
+      nariBackgroundManager.stopRun(activeRun.runId);
+    }
+  }, [activeRun?.runId]);
 
   const handleAttachImage = () =>
     requireMember('send images to Nari', async () => {
@@ -493,7 +513,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
 
   useEffect(
     () => () => {
-      chatAbortRef.current?.abort();
+      // Only stop active audio hardware on unmount; Nari's text/agent task keeps running in the background.
       void cancelVoiceNote();
       void stopVoicePlayback();
     },
@@ -688,6 +708,18 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
               onContentSizeChange={() => {
                 if (pinnedRef.current) scrollToEnd(false);
               }}
+              ListFooterComponent={
+                !sending &&
+                activeMessages.length > 0 &&
+                activeMessages[activeMessages.length - 1].senderId === me.id ? (
+                  <Pressable onPress={handleRetryLatest} style={styles.unfinishedRow} accessibilityRole="button" accessibilityLabel="Retry unfinished reply">
+                    <Ionicons name="refresh-outline" size={14} color={colors.accentText} />
+                    <Text variant="caption" style={{ color: colors.accentText, fontWeight: '600' }}>
+                      Nari did not finish replying · Tap to retry
+                    </Text>
+                  </Pressable>
+                ) : null
+              }
               removeClippedSubviews={false}
             />
             <Animated.View
@@ -894,6 +926,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                         const ids = threads.map((x) => x.id);
                         void clearAllNariThreads(ids)
                           .then(() => {
+                            nariBackgroundManager.clearAllScopeRuns('dm');
                             setThreads([]);
                             startNewChat();
                             toast.show({ message: 'Cleared all saved chats (undoable in Admin Activity Log)', tone: 'success' });
@@ -913,6 +946,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                   {filteredThreads.map((t) => {
                   const isCurrent = t.id === threadId;
                   const isEditing = renamingId === t.id;
+                  const isRunningInBg = backgroundRuns.some((r) => r.threadId === t.id && r.status === 'running');
                   return (
                     <View key={t.id} style={[styles.historyRow, isCurrent && { borderColor: colors.accent }]}>
                       {isEditing ? (
@@ -944,9 +978,19 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                       ) : (
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.x2 }}>
                           <Pressable onPress={() => void openSavedThread(t)} style={{ flex: 1, gap: 2 }}>
-                            <Text variant="label" numberOfLines={1}>
-                              {t.title}
-                            </Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <Text variant="label" numberOfLines={1} style={{ flexShrink: 1 }}>
+                                {t.title}
+                              </Text>
+                              {isRunningInBg ? (
+                                <View style={styles.workingChip}>
+                                  <ActivityIndicator size="small" color={colors.warning} />
+                                  <Text variant="caption" style={{ color: colors.warning, fontWeight: '700', fontSize: 10 }}>
+                                    Working
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
                             <Text variant="caption" tone="tertiary">
                               {timeAgo(t.updated_at)}
                               {t.model ? ` · ${modelLabelFor(t.model)}` : ''}
@@ -966,6 +1010,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                           </Pressable>
                           <Pressable
                             onPress={() => {
+                              nariBackgroundManager.dismissThreadRuns(t.id);
                               void deleteNariThread(t.id)
                                 .then(() => {
                                   setThreads((prev) => prev.filter((x) => x.id !== t.id));
@@ -1188,5 +1233,25 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(239, 68, 68, 0.35)',
     backgroundColor: 'rgba(239, 68, 68, 0.08)',
+  },
+  workingChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radius.xs,
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+  },
+  unfinishedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
+    backgroundColor: colors.accentSoft,
+    marginTop: space.x2,
   },
 });

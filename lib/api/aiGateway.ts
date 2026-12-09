@@ -10,7 +10,7 @@
 // action, made once before the loop.
 
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from '../../constants/keys';
-import { createSseParser, deltaFromPayload } from '../ai/parsers';
+import { createSseParser, deltaFromPayload, summarizeToolEventsFallback } from '../ai/parsers';
 import { ensureBackendSessionToken } from './client';
 
 const TOOLKIT_URL = process.env.EXPO_PUBLIC_TOOLKIT_URL || 'https://toolkit.rork.com';
@@ -202,6 +202,26 @@ type AttemptResult =
   | { ok: true; servedModel?: string }
   | { ok: false; error: GatewayError; started: boolean };
 
+interface StreamTimeouts {
+  stallMs?: number;
+  maxTotalMs?: number;
+}
+
+const DEFAULT_STALL_MS = 45_000;
+const DEFAULT_MAX_TOTAL_MS = 180_000;
+
+export { summarizeToolEventsFallback };
+
+function makeTimeoutError(reason: 'stall' | 'total'): GatewayError {
+  return new GatewayError(
+    408,
+    reason === 'stall'
+      ? 'Nari stopped receiving updates from the server. Tap Retry to ask again.'
+      : 'Nari took too long to finish this request. Tap Retry to ask again.',
+    'STREAM_TIMEOUT',
+  );
+}
+
 function attemptWeb(
   url: string,
   headers: Record<string, string>,
@@ -209,8 +229,11 @@ function attemptWeb(
   signal: AbortSignal | undefined,
   emit: (t: string) => void,
   onEvent?: (json: Record<string, unknown>) => void,
+  timeouts?: StreamTimeouts,
 ): Promise<AttemptResult> {
   return (async (): Promise<AttemptResult> => {
+    const stallMs = timeouts?.stallMs ?? DEFAULT_STALL_MS;
+    const maxTotalMs = timeouts?.maxTotalMs ?? DEFAULT_MAX_TOTAL_MS;
     let started = false;
     const onDelta = (t: string) => {
       started = true;
@@ -220,46 +243,111 @@ function attemptWeb(
       if (json.tool_event) started = true;
       onEvent?.(json);
     };
-    let res: Response;
+
+    const internalCtrl = new AbortController();
+    let abortReason: 'external' | 'stall' | 'total' | null = signal?.aborted ? 'external' : null;
+    if (abortReason === 'external') internalCtrl.abort();
+
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let totalTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const triggerAbort = (reason: 'stall' | 'total') => {
+      if (abortReason) return;
+      abortReason = reason;
+      internalCtrl.abort();
+      if (activeReader) {
+        void activeReader.cancel().catch(() => {});
+      }
+    };
+
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => triggerAbort('stall'), stallMs);
+    };
+
+    const onExternalAbort = () => {
+      abortReason = 'external';
+      internalCtrl.abort();
+      if (activeReader) {
+        void activeReader.cancel().catch(() => {});
+      }
+    };
+    signal?.addEventListener('abort', onExternalAbort);
+    totalTimer = setTimeout(() => triggerAbort('total'), maxTotalMs);
+    resetStallTimer();
+
+    const cleanupTimers = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      if (totalTimer) clearTimeout(totalTimer);
+      signal?.removeEventListener('abort', onExternalAbort);
+    };
+
     try {
-      res = await fetch(url, { method: 'POST', headers, body, signal });
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      return { ok: false, error: new GatewayError(0, err instanceof Error ? err.message : 'Network error'), started };
-    }
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      return { ok: false, error: errorFromBody(res.status, detail), started };
-    }
-    const servedModel = res.headers.get('x-nari-served-model') ?? undefined;
-    const type = res.headers.get('content-type') ?? '';
-    if (!type.includes('event-stream') || !res.body || typeof res.body.getReader !== 'function') {
-      const text = await res.text();
-      if (type.includes('event-stream')) {
-        const p = createSseParser(onDelta, handleEvent);
-        p.push(text);
-        p.flush();
-      } else {
-        const content = deltaFromPayload(text);
-        if (content) onDelta(content);
+      let res: Response;
+      try {
+        res = await fetch(url, { method: 'POST', headers, body, signal: internalCtrl.signal });
+      } catch (err) {
+        if (abortReason === 'external' || signal?.aborted) throw err;
+        if (abortReason === 'stall' || abortReason === 'total') {
+          return { ok: false, error: makeTimeoutError(abortReason), started };
+        }
+        return { ok: false, error: new GatewayError(0, err instanceof Error ? err.message : 'Network error'), started };
+      }
+
+      resetStallTimer();
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        return { ok: false, error: errorFromBody(res.status, detail), started };
+      }
+
+      const servedModel = res.headers.get('x-nari-served-model') ?? undefined;
+      const type = res.headers.get('content-type') ?? '';
+      if (!type.includes('event-stream') || !res.body || typeof res.body.getReader !== 'function') {
+        const text = await res.text();
+        resetStallTimer();
+        if (type.includes('event-stream')) {
+          const p = createSseParser(onDelta, handleEvent);
+          p.push(text);
+          p.flush();
+        } else {
+          const content = deltaFromPayload(text);
+          if (content) onDelta(content);
+        }
+        return { ok: true, servedModel };
+      }
+
+      const reader = res.body.getReader();
+      activeReader = reader;
+      const decoder = new TextDecoder();
+      const parser = createSseParser(onDelta, handleEvent);
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (abortReason === 'external' || signal?.aborted) {
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
+          if (abortReason === 'stall' || abortReason === 'total') {
+            return { ok: false, error: makeTimeoutError(abortReason), started };
+          }
+          if (done) break;
+          resetStallTimer();
+          parser.push(decoder.decode(value, { stream: true }));
+        }
+        parser.flush();
+      } catch (err) {
+        if (abortReason === 'external' || signal?.aborted) throw err;
+        if (abortReason === 'stall' || abortReason === 'total') {
+          return { ok: false, error: makeTimeoutError(abortReason), started };
+        }
+        return { ok: false, error: new GatewayError(0, err instanceof Error ? err.message : 'Stream interrupted'), started };
       }
       return { ok: true, servedModel };
+    } finally {
+      cleanupTimers();
     }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    const parser = createSseParser(onDelta, handleEvent);
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        parser.push(decoder.decode(value, { stream: true }));
-      }
-      parser.flush();
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      return { ok: false, error: new GatewayError(0, err instanceof Error ? err.message : 'Stream interrupted'), started };
-    }
-    return { ok: true, servedModel };
   })();
 }
 
@@ -270,9 +358,13 @@ function attemptNative(
   signal: AbortSignal | undefined,
   emit: (t: string) => void,
   onEvent?: (json: Record<string, unknown>) => void,
+  timeouts?: StreamTimeouts,
 ): Promise<AttemptResult> {
   return new Promise<AttemptResult>((resolve, reject) => {
+    const stallMs = timeouts?.stallMs ?? DEFAULT_STALL_MS;
+    const maxTotalMs = timeouts?.maxTotalMs ?? DEFAULT_MAX_TOTAL_MS;
     let started = false;
+    let abortReason: 'external' | 'stall' | 'total' | null = null;
     const onDelta = (t: string) => {
       started = true;
       emit(t);
@@ -285,8 +377,19 @@ function attemptNative(
     const parser = createSseParser(onDelta, handleEvent);
     let seen = 0;
     let isStream: boolean | null = null;
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let totalTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        abortReason = 'stall';
+        xhr.abort();
+      }, stallMs);
+    };
 
     const drain = () => {
+      resetStallTimer();
       if (xhr.status < 200 || xhr.status >= 300) return;
       if (isStream === null) {
         const type = xhr.getResponseHeader('content-type') ?? '';
@@ -300,15 +403,29 @@ function attemptNative(
       }
     };
 
-    const onAbort = () => xhr.abort();
+    const onAbort = () => {
+      abortReason = 'external';
+      xhr.abort();
+    };
     signal?.addEventListener('abort', onAbort);
-    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    const cleanup = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      if (totalTimer) clearTimeout(totalTimer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    totalTimer = setTimeout(() => {
+      abortReason = 'total';
+      xhr.abort();
+    }, maxTotalMs);
+    resetStallTimer();
 
     xhr.open('POST', url);
     Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
     xhr.responseType = 'text';
     xhr.onprogress = drain;
     xhr.onreadystatechange = () => {
+      if (xhr.readyState >= 2) resetStallTimer();
       if (xhr.readyState === 3) drain();
     };
     xhr.onload = () => {
@@ -332,6 +449,10 @@ function attemptNative(
     };
     xhr.onabort = () => {
       cleanup();
+      if (abortReason === 'stall' || abortReason === 'total') {
+        resolve({ ok: false, error: makeTimeoutError(abortReason), started });
+        return;
+      }
       const err = new Error('Aborted');
       err.name = 'AbortError';
       reject(err);
@@ -458,12 +579,17 @@ export async function agentChatStream(
   };
 
   const useWeb = typeof window !== 'undefined' && typeof document !== 'undefined' && typeof TextDecoder !== 'undefined';
+  const timeouts: StreamTimeouts = { stallMs: 45_000, maxTotalMs: 180_000 };
   const result = useWeb
-    ? await attemptWeb(url, headers, body, params.signal, emit, onEvent)
-    : await attemptNative(url, headers, body, params.signal, emit, onEvent);
+    ? await attemptWeb(url, headers, body, params.signal, emit, onEvent, timeouts)
+    : await attemptNative(url, headers, body, params.signal, emit, onEvent, timeouts);
 
   if (!result.ok) throw result.error;
-  if (streamError && !full) throw streamError;
+  if (streamError && !full.trim()) throw streamError;
+  if (!full.trim() && toolEvents.some((t) => t.status === 'error') && !toolEvents.some((t) => t.status === 'done')) {
+    const firstErr = toolEvents.find((t) => t.status === 'error');
+    throw new GatewayError(500, firstErr?.summary || 'Nari could not complete that action.');
+  }
   return { content: full, model: result.servedModel || params.model, toolEvents };
 }
 

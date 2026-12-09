@@ -252,3 +252,12 @@ export function formatVerificationSummary(summary: unknown): string | null {
   }
   return parts.join(' · ');
 }
+
+export function summarizeToolEventsFallback(
+  toolEvents: Array<{ tool: string; status: 'running' | 'done' | 'error'; summary?: string }>,
+): string {
+  const completed = toolEvents.filter((t) => t.status === 'done');
+  if (completed.length === 0) return 'Done.';
+  const lines = completed.map((t) => (t.summary ? `- **${t.tool}**: ${t.summary}` : `- **${t.tool}**: completed`));
+  return `Completed actions:\n${lines.join('\n')}`;
+}

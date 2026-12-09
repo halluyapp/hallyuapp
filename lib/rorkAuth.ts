@@ -411,14 +411,11 @@ export async function startGoogleSignIn(): Promise<RorkIdentity> {
   }
 
   // Open the popup synchronously on the user's tap gesture on web so Safari/Chrome/iframes don't block it
-  // after the async `initiate` fetch resolves.
+  // after the async `initiate` fetch resolves. If popups are blocked, fall back cleanly to same-tab redirect.
   const preOpenedPopup =
     Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.open === 'function'
       ? window.open('about:blank', '_blank', 'width=500,height=650')
       : null;
-  if (Platform.OS === 'web' && typeof window !== 'undefined' && !preOpenedPopup) {
-    throw new Error('Google sign-in popup was blocked. Allow popups or try Gmail login.');
-  }
 
   const closePreOpened = () => {
     if (!preOpenedPopup) return;
@@ -449,7 +446,7 @@ export async function startGoogleSignIn(): Promise<RorkIdentity> {
     if (!authUrl) {
       clearPendingVerifier();
       closePreOpened();
-      throw new Error('Google sign-in did not return a consent URL. Try Gmail login.');
+      throw new Error('Google sign-in did not return a consent URL. Try email sign-in.');
     }
   } catch (error) {
     clearPendingVerifier();
@@ -458,29 +455,39 @@ export async function startGoogleSignIn(): Promise<RorkIdentity> {
   }
 
   if (Platform.OS === 'web') {
-    if (preOpenedPopup) {
-      if (preOpenedPopup.closed) {
-        clearPendingVerifier();
-        throw new Error('cancelled');
+    if (!preOpenedPopup) {
+      if (typeof window !== 'undefined' && window.location && typeof window.location.assign === 'function') {
+        window.location.assign(authUrl);
+        return await new Promise<never>((_, reject) => {
+          setTimeout(() => {
+            reject(new Error('Google sign-in redirect did not leave this page. Allow popups or sign in with email.'));
+          }, 8000);
+        });
       }
-      try {
-        if (preOpenedPopup.location) {
-          if (typeof preOpenedPopup.location.replace === 'function') {
-            preOpenedPopup.location.replace(authUrl);
-          } else {
-            preOpenedPopup.location.href = authUrl;
-          }
+      clearPendingVerifier();
+      throw new Error('Google sign-in popup was blocked. Allow popups or sign in with email.');
+    }
+    if (preOpenedPopup.closed) {
+      clearPendingVerifier();
+      throw new Error('cancelled');
+    }
+    try {
+      if (preOpenedPopup.location) {
+        if (typeof preOpenedPopup.location.replace === 'function') {
+          preOpenedPopup.location.replace(authUrl);
+        } else {
+          preOpenedPopup.location.href = authUrl;
         }
-      } catch {
-        // Test mocks or restricted windows may not expose popup.location.
       }
+    } catch {
+      // Test mocks or restricted windows may not expose popup.location.
     }
     // Browser preview: only the tokens returned by THIS popup exchange may establish identity.
     // Falling back to SecureStore here could silently sign in the previous account after a cancel.
     const tokens = await exchangeViaPopup(authUrl, verifier, preOpenedPopup);
     clearPendingVerifier();
     const identity = identityFromAccessToken(tokens.accessToken);
-    if (!identity) throw new Error('Google sign-in returned an unreadable session — try Gmail login.');
+    if (!identity) throw new Error('Google sign-in returned an unreadable session — try email sign-in.');
     return identity;
   }
 
