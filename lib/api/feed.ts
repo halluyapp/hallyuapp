@@ -715,6 +715,25 @@ export async function fetchPosts(ids: string[]): Promise<Post[]> {
   return attachMedia(rows.map((p) => toPost(p, dramaIds)));
 }
 
+/**
+ * Lightweight existence check: which of these post ids are still active on the server (and visible
+ * to this user). Used to purge cached posts deleted by anyone, without signing media URLs.
+ */
+export async function fetchActivePostIds(ids: string[]): Promise<Set<string>> {
+  const uuids = [...new Set(ids.filter(Boolean))];
+  const alive = new Set<string>();
+  for (let i = 0; i < uuids.length; i += 100) {
+    const { data, error } = await db()
+      .from('posts')
+      .select('id')
+      .in('id', uuids.slice(i, i + 100))
+      .eq('state', 'active');
+    if (error) throw new Error(`post existence check failed: ${error.message}`);
+    for (const row of (data ?? []) as { id: string }[]) alive.add(row.id);
+  }
+  return alive;
+}
+
 // ── Profiles, Collections, Community Pulse ───────────────────────────────────────────────────
 
 /** Hydrate raw ServerPost rows (such as `boot.my_posts`) with title mappings, signed media, and polls. */

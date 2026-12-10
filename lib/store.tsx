@@ -8,7 +8,9 @@ import { mirrorAction, setApplyDispatcher } from './sync';
 import { uid } from './format';
 import { Actor, Collection, Comment, Community, Draft, Drama, FandomId, Notification, NotificationGroup, Post, ReactionCounts, ReactionKind, SpoilerProtection, User, WatchStatus, WatchlistItem } from './model';
 
-const STORAGE_KEY = 'hallyu.state.v4';
+const STORAGE_KEY = 'hallyu.state.v5';
+/** Older cache keys. v4 could hold posts deleted on the server; they are wiped once on hydrate. */
+const LEGACY_STORAGE_KEYS = ['hallyu.state.v4', 'hallyu.state.v3', 'hallyu.state.v2', 'hallyu.state.v1', 'hallyu.state'];
 
 export type Intent = 'discuss' | 'track' | 'discover' | 'reactions' | 'people' | 'actors';
 
@@ -660,8 +662,8 @@ function serialise(s: AppState): string {
   const out: Record<string, unknown> = {};
   for (const k of PERSISTED_KEYS) out[k] = s[k];
   // keep the payload small: freshest content only
-  out.posts = (s.posts as Post[]).slice(0, 250);
-  out.comments = (s.comments as Comment[]).slice(0, 500);
+  out.posts = (s.posts as Post[]).filter((p) => !p.state || p.state === 'active').slice(0, 250);
+  out.comments = (s.comments as Comment[]).filter((c) => c.state !== 'deleted').slice(0, 500);
   return JSON.stringify(out);
 }
 
@@ -759,7 +761,8 @@ export function getState(): AppState {
 }
 
 export const reset = (next: AppState): void => dispatch({ type: 'replace', state: next });
-export const clearPersisted = (): Promise<void> => AsyncStorage.removeItem(STORAGE_KEY);
+export const clearPersisted = (): Promise<void> =>
+  AsyncStorage.multiRemove([STORAGE_KEY, ...LEGACY_STORAGE_KEYS]).catch(() => {});
 
 /** Subscribe to a derived value; re-renders only when it changes (Object.is, or `shallow` for arrays/objects). */
 export function useSlice<T>(selector: (s: AppState) => T, equality?: (a: T, b: T) => boolean): T {
@@ -794,6 +797,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     }, 1200);
 
+    void AsyncStorage.multiRemove(LEGACY_STORAGE_KEYS).catch(() => {});
     AsyncStorage.getItem(STORAGE_KEY)
       .then((raw) => {
         clearTimeout(failsafe);

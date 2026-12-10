@@ -26,6 +26,7 @@ import {
   fetchDramasByUuids,
   fetchFeed,
   fetchNotifications,
+  fetchActivePostIds,
   fetchPosts,
   fetchPostThread,
   fetchProfileByHandle,
@@ -659,6 +660,31 @@ export async function adoptBackendState(cb: AdoptionCallbacks): Promise<void> {
       const filteredPosts = snap.posts.filter((p) => p.authorId !== boot.profile.id || activeOwnIds.has(p.id));
       if (filteredPosts.length !== snap.posts.length) {
         cb.apply({ posts: filteredPosts });
+      }
+    }
+
+    // Remove cached posts that were deleted on the server by ANYONE (not only me), so posts removed
+    // by admins, Nari or other authors never reappear from the device cache after login.
+    // Posts created in the last 10 minutes are skipped so an in-flight publish is never dropped.
+    {
+      const cutoff = Date.now() - 10 * 60 * 1000;
+      const candidates = cb
+        .getState()
+        .posts.filter((p) => social.isUuid(p.id) && (Date.parse(p.createdAt) || 0) < cutoff)
+        .map((p) => p.id);
+      if (candidates.length) {
+        const alive = await fetchActivePostIds(candidates).catch((e) => {
+          reportError('sync.reconcilePosts', e);
+          return null;
+        });
+        if (stale()) return;
+        if (alive) {
+          const gone = new Set(candidates.filter((id) => !alive.has(id)));
+          if (gone.size) {
+            const snap = cb.getState();
+            cb.apply({ posts: snap.posts.filter((p) => !gone.has(p.id)) });
+          }
+        }
       }
     }
 
