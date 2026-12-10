@@ -32,6 +32,11 @@ export interface VoiceTurnToolUse {
   undo_id?: string | null;
 }
 
+export interface VoiceTurnHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface VoiceTurnResponse {
   ok: boolean;
   transcript?: string;
@@ -147,12 +152,13 @@ export const voiceApi = {
       fallback_reason?: string | null;
     }>({ action: 'synthesize', text, voice_name: voiceName }),
   /** Transcribe (or accept a transcript) and run unified Nari agent synchronously with TTS. */
-  turn: (input: { audioBase64?: string; mimeType?: string; transcript?: string }) =>
+  turn: (input: { audioBase64?: string; mimeType?: string; transcript?: string; history?: VoiceTurnHistoryItem[] }) =>
     callVoice<VoiceTurnResponse>({
       action: 'voice_turn',
       audio_base64: input.audioBase64,
       mime_type: input.mimeType,
       transcript: input.transcript,
+      history: input.history,
     }),
 };
 

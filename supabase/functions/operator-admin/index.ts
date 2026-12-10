@@ -5,8 +5,14 @@
 
 import { adminClient } from '../_shared/supabase.ts';
 import { corsHeaders, jsonResponse, errorResponse } from '../_shared/cors.ts';
-import { isValidProviderId, redactSecrets, validateCampaignWindows, type ProviderId } from '../_shared/operator/contracts.ts';
-import { probeProvider } from '../_shared/operator/providers.ts';
+import {
+  isSafeProviderBaseUrl,
+  isValidProviderId,
+  redactSecrets,
+  validateCampaignWindows,
+  type ProviderId,
+} from '../_shared/operator/contracts.ts';
+import { clearProviderCache, probeProvider, providerCredential } from '../_shared/operator/providers.ts';
 import {
   asArray,
   asRecord,
@@ -668,19 +674,35 @@ Deno.serve(async (request: Request) => {
       }
 
       case 'providers': {
-        const [provRes, usageRes, policyRes] = await Promise.all([
+        const [provRes, modRes, usageRes, policyRes] = await Promise.all([
           restSelect('operator_provider', 'select=*&order=priority.asc'),
+          restSelect('operator_model', 'select=provider_id,model_id,route_key,label,tier,enabled,is_default,supports_tools,supports_vision,supports_audio,supports_image_generation,health_status&order=sort_order.asc'),
           restSelect('operator_provider_usage', 'select=provider,model,served_model,outcome,input_tokens,output_tokens,total_tokens,latency_ms,substituted,substitution_reason,fallback_from_provider,created_at&order=created_at.desc&limit=200'),
           restSelect('operator_policy', 'select=providers&limit=1'),
         ]);
+        const provList = asArray<Record<string, unknown>>(provRes.ok ? provRes.data : []);
+        const secretFlags = await Promise.all(
+          provList.map(async (p) => {
+            const slug = String(p.provider ?? '');
+            try {
+              await providerCredential(slug);
+              return [slug, true] as const;
+            } catch {
+              return [slug, false] as const;
+            }
+          }),
+        );
+        const secretMap = new Map(secretFlags);
         return jsonResponse({
-          providers: provRes.ok ? provRes.data ?? [] : [],
+          providers: provList.map((p) => ({ ...p, has_secret: secretMap.get(String(p.provider ?? '')) === true })),
+          models: modRes.ok ? modRes.data ?? [] : [],
           recent_usage: usageRes.ok ? usageRes.data ?? [] : [],
           routing_policy: firstRow(policyRes.data)?.providers ?? {},
         });
       }
 
       case 'provider_probe': {
+        clearProviderCache();
         const providerRaw = String(body.provider ?? '');
         if (!isValidProviderId(providerRaw)) return errorResponse('valid provider required', 400);
         const provLookup = await restSelect('operator_provider', `select=model_id&provider=eq.${providerRaw}&limit=1`);
@@ -695,6 +717,7 @@ Deno.serve(async (request: Request) => {
       }
 
       case 'provider_toggle': {
+        clearProviderCache();
         const providerRaw = String(body.provider ?? '');
         if (!isValidProviderId(providerRaw) || typeof body.enabled !== 'boolean') {
           return errorResponse('provider and boolean enabled required', 400);
@@ -705,6 +728,157 @@ Deno.serve(async (request: Request) => {
         });
         if (!res.ok) return errorResponse(res.error ?? 'provider toggle failed', 500);
         return jsonResponse({ ok: true });
+      }
+
+      case 'provider_upsert': {
+        clearProviderCache();
+        const slug = String(body.provider ?? '').trim().toLowerCase();
+        if (!isValidProviderId(slug)) {
+          return errorResponse('provider slug must be 2–48 lowercase letters, numbers, dots, underscores, or hyphens', 400);
+        }
+        const label = String(body.label ?? slug).trim().slice(0, 100);
+        const modelId = String(body.model_id ?? '').trim().slice(0, 160);
+        if (!modelId) return errorResponse('default model_id is required', 400);
+        const pTypeRaw = String(body.provider_type ?? (slug === 'gemini' ? 'gemini' : slug === 'rork' ? 'rork' : 'openai_compatible'));
+        const providerType = pTypeRaw === 'gemini' ? 'gemini' : pTypeRaw === 'rork' ? 'rork' : 'openai_compatible';
+        const baseUrl = String(body.base_url ?? '').trim().replace(/\/+$/, '');
+        const safe = isSafeProviderBaseUrl(baseUrl);
+        if (!safe.ok) return errorResponse(`Invalid base URL: ${safe.reason}`, 400);
+
+        const caps = asRecord(body.capabilities);
+        const capabilities = {
+          chat: caps.chat !== false,
+          tools: caps.tools !== false,
+          vision: caps.vision === true,
+          streaming: caps.streaming !== false,
+          json: caps.json !== false,
+          reasoning: caps.reasoning === true,
+          audio: caps.audio === true || caps.stt === true || caps.tts === true,
+          stt: caps.stt === true,
+          tts: caps.tts === true,
+          image_generation: caps.image_generation === true,
+        };
+        const customHeaders = body.custom_headers && typeof body.custom_headers === 'object' && !Array.isArray(body.custom_headers)
+          ? body.custom_headers
+          : {};
+
+        const existing = await restSelect('operator_provider', `select=provider&provider=eq.${encodeURIComponent(slug)}&limit=1`);
+        const rowPayload = {
+          provider: slug,
+          label,
+          model_id: modelId,
+          base_url: baseUrl,
+          provider_type: providerType,
+          capabilities,
+          custom_headers: customHeaders,
+          priority: typeof body.priority === 'number' ? Math.trunc(body.priority) : 20,
+          enabled: body.enabled !== false,
+          notes: body.notes ? String(body.notes).slice(0, 300) : `Custom ${providerType} adapter`,
+          updated_at: new Date().toISOString(),
+        };
+
+        const upRes = firstRow(existing.data)
+          ? await restPatch('operator_provider', `provider=eq.${encodeURIComponent(slug)}`, rowPayload)
+          : await restInsert('operator_provider', { ...rowPayload, is_default: false, health: 'unknown' });
+        if (!upRes.ok) return errorResponse(upRes.error ?? 'provider save failed', 500);
+
+        const routeKey = `${slug}:${modelId}`;
+        const existingModel = await restSelect('operator_model', `select=id&route_key=eq.${encodeURIComponent(routeKey)}&limit=1`);
+        const modelPayload = {
+          provider_id: slug,
+          model_id: modelId,
+          route_key: routeKey,
+          label: `${label} · ${modelId}`,
+          tier: capabilities.reasoning ? 'reasoning_pro' : 'standard',
+          enabled: body.enabled !== false,
+          supports_tools: capabilities.tools,
+          supports_vision: capabilities.vision,
+          supports_streaming: capabilities.streaming,
+          supports_json: capabilities.json,
+          supports_reasoning: capabilities.reasoning,
+          supports_audio: capabilities.audio,
+          supports_image_generation: capabilities.image_generation,
+          health_status: 'unknown',
+          updated_at: new Date().toISOString(),
+        };
+        if (firstRow(existingModel.data)) {
+          await restPatch('operator_model', `route_key=eq.${encodeURIComponent(routeKey)}`, modelPayload);
+        } else {
+          await restInsert('operator_model', { ...modelPayload, is_default: false });
+        }
+
+        await admin.rpc('operator_audit_write', {
+          p_action: 'provider.upserted',
+          p_outcome: 'succeeded',
+          p_actor: caller.profileId,
+          p_actor_type: 'admin',
+          p_resource_type: 'provider',
+          p_resource_id: slug,
+          p_details: { provider_type: providerType, model_id: modelId, base_url: baseUrl },
+        });
+        return jsonResponse({ ok: true, provider: slug, model_id: modelId, route_key: routeKey });
+      }
+
+      case 'provider_set_secret': {
+        clearProviderCache();
+        const slug = String(body.provider ?? '').trim().toLowerCase();
+        if (!isValidProviderId(slug)) return errorResponse('valid provider required', 400);
+        const secret = typeof body.secret === 'string' ? body.secret.trim() : '';
+        if (secret.length > 0 && secret.length < 8) {
+          return errorResponse('API key must be at least 8 characters (or empty to clear)', 400);
+        }
+        const res = await admin.rpc<Record<string, unknown>>('operator_set_provider_secret', {
+          p_provider: slug,
+          p_secret: secret,
+          p_actor: caller.profileId,
+        });
+        if (res.error) return errorResponse(redactSecrets(res.error.message), 400);
+        return jsonResponse({ ok: true, provider: slug, configured: secret.length > 0 });
+      }
+
+      case 'routing_update': {
+        clearProviderCache();
+        const polRes = await restSelect('operator_policy', 'select=providers&limit=1');
+        const currentProviders = asRecord(firstRow(polRes.data)?.providers);
+        const currentRoutes = asRecord(currentProviders.routing_policies);
+        const incomingRoutes = asRecord(body.routing_policies);
+        const mergedRoutes = { ...currentRoutes };
+        for (const key of [
+          'primary_reasoning',
+          'secondary_fallback',
+          'fast_classification',
+          'research',
+          'vision',
+          'voice',
+          'stt',
+          'tts',
+          'image_generation',
+        ]) {
+          if (typeof incomingRoutes[key] === 'string' && incomingRoutes[key].trim()) {
+            mergedRoutes[key] = incomingRoutes[key].trim();
+          }
+        }
+        const updatedProviders = {
+          ...currentProviders,
+          ...(typeof body.allow_fallback === 'boolean' ? { allow_fallback: body.allow_fallback } : {}),
+          routing_policies: mergedRoutes,
+        };
+        const patchRes = await restPatch('operator_policy', 'id=eq.true', {
+          providers: updatedProviders,
+          updated_at: new Date().toISOString(),
+          updated_by: caller.profileId,
+        });
+        if (!patchRes.ok) return errorResponse(patchRes.error ?? 'routing update failed', 500);
+        await admin.rpc('operator_audit_write', {
+          p_action: 'provider.routing.updated',
+          p_outcome: 'succeeded',
+          p_actor: caller.profileId,
+          p_actor_type: 'admin',
+          p_resource_type: 'operator_policy',
+          p_resource_id: 'providers',
+          p_details: { routing_keys: Object.keys(incomingRoutes) },
+        });
+        return jsonResponse({ ok: true, routing_policy: updatedProviders });
       }
 
       case 'set_active_model': {

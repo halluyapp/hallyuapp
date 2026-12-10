@@ -1,11 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
-import { CameraView, useCameraPermissions, type CameraType } from 'expo-camera';
-import { LinearGradient } from 'expo-linear-gradient';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, space } from '../../constants/theme';
-import { cancelVoiceNote, playVoiceAudio, startVoiceNote, stopVoiceNote, stopVoicePlayback, voiceApi } from '../../lib/api/voice';
+import {
+  cancelVoiceNote,
+  playVoiceAudio,
+  startVoiceNote,
+  stopVoiceNote,
+  stopVoicePlayback,
+  voiceApi,
+  type VoiceTurnHistoryItem,
+} from '../../lib/api/voice';
 import { haptic } from '../../lib/hooks';
 import type { DirectMessage } from '../../lib/model';
 import { Snowfall } from '../seasonal/Snowfall';
@@ -31,6 +37,12 @@ function plainText(md: string): string {
     .trim();
 }
 
+function formatCallDuration(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 const STATUS: Record<Phase, { title: string; hint: string }> = {
   starting: { title: 'Connecting', hint: 'Getting your microphone ready' },
   listening: { title: 'Listening', hint: "Start talking. Pause when you're done, or tap the orb" },
@@ -41,8 +53,9 @@ const STATUS: Record<Phase, { title: string; hint: string }> = {
 };
 
 /**
- * Full-screen voice (and video) chat with Nari. Hands-free loop: listen → you pause → your words go
- * to Nari through the voice service → her reply arrives in the thread → she speaks it → listen again.
+ * Full-screen audio-only live voice call with Nari. Hands-free loop:
+ * listen -> you pause -> audio goes to Nari through `operator-voice` with rolling session history ->
+ * her reply is spoken back -> listen again.
  */
 export function NariVoiceCall({
   visible,
@@ -59,15 +72,14 @@ export function NariVoiceCall({
   const [phase, setPhaseState] = useState<Phase>('starting');
   const [level, setLevel] = useState(0);
   const [caption, setCaption] = useState<Caption>(null);
-  const [camOn, setCamOn] = useState(false);
-  const [facing, setFacing] = useState<CameraType>('front');
-  const [permission, requestPermission] = useCameraPermissions();
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   const phaseRef = useRef<Phase>('starting');
   const activeRef = useRef(false);
   const speechRef = useRef({ started: false, lastLoud: 0, startedAt: 0 });
   const awaitingFromRef = useRef<string | null | undefined>(undefined);
   const latestRef = useRef<DirectMessage | null>(latestNari);
+  const historyRef = useRef<VoiceTurnHistoryItem[]>([]);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   latestRef.current = latestNari;
@@ -160,16 +172,26 @@ export function NariVoiceCall({
       }
       awaitingFromRef.current = latestRef.current?.id ?? null;
       setPhase('thinking');
-      const res = await voiceApi.turn({ audioBase64: clip.audioBase64, mimeType: clip.mimeType });
+      const res = await voiceApi.turn({
+        audioBase64: clip.audioBase64,
+        mimeType: clip.mimeType,
+        history: historyRef.current.slice(-12),
+      });
       if (!activeRef.current) return;
       if (res.ok === false && res.error) throw new Error(res.error);
-      if (res.transcript) setCaption({ who: 'you', text: res.transcript });
+      const userTranscript = res.transcript?.trim();
+      if (userTranscript) {
+        setCaption({ who: 'you', text: userTranscript });
+        historyRef.current = [...historyRef.current, { role: 'user' as const, content: userTranscript }].slice(-12);
+      }
 
       if (typeof res.reply === 'string' && res.reply.trim()) {
+        const cleanReply = res.reply.trim();
+        historyRef.current = [...historyRef.current, { role: 'assistant' as const, content: cleanReply }].slice(-12);
         awaitingFromRef.current = undefined;
         clearTimers();
         onTurnSent();
-        await speakTextOrAudio(res.reply, {
+        await speakTextOrAudio(cleanReply, {
           synthesized: Boolean(res.tts_synthesized),
           base64: res.audio_base64 ?? null,
           mimeType: res.audio_mime_type ?? null,
@@ -181,7 +203,7 @@ export function NariVoiceCall({
       later(() => {
         if (phaseRef.current === 'thinking' && activeRef.current) {
           awaitingFromRef.current = undefined;
-          setCaption({ who: 'system', text: "Nari is taking longer than usual. Her reply will show up in the chat." });
+          setCaption({ who: 'system', text: 'Nari is taking longer than usual. Her reply will show up in the chat.' });
           void startListening();
         }
       }, REPLY_TIMEOUT_MS);
@@ -200,19 +222,29 @@ export function NariVoiceCall({
     [speakTextOrAudio],
   );
 
-  // Nari's reply lands in the thread → speak it.
+  // Nari's reply lands in the thread -> speak it.
   useEffect(() => {
     if (phaseRef.current !== 'thinking' || awaitingFromRef.current === undefined || !latestNari) return;
     if (latestNari.id === awaitingFromRef.current) return;
     awaitingFromRef.current = undefined;
     clearTimers();
+    historyRef.current = [...historyRef.current, { role: 'assistant' as const, content: latestNari.body }].slice(-12);
     void speak(latestNari.body);
   }, [latestNari, speak]);
+
+  // Call duration timer while modal is open.
+  useEffect(() => {
+    if (!visible) return;
+    setElapsedSeconds(0);
+    const interval = setInterval(() => setElapsedSeconds((s) => s + 1), 1000);
+    return () => clearInterval(interval);
+  }, [visible]);
 
   // Open / close the call.
   useEffect(() => {
     if (!visible) return;
     activeRef.current = true;
+    historyRef.current = [];
     setCaption(null);
     setPhase('starting');
     void startListening();
@@ -222,7 +254,6 @@ export function NariVoiceCall({
       awaitingFromRef.current = undefined;
       void cancelVoiceNote();
       void stopVoicePlayback();
-      setCamOn(false);
     };
   }, [visible, setPhase, startListening]);
 
@@ -253,22 +284,6 @@ export function NariVoiceCall({
     if (p === 'listening' || p === 'speaking') setPhase('paused');
   };
 
-  const toggleCam = async () => {
-    haptic.select();
-    if (camOn) {
-      setCamOn(false);
-      return;
-    }
-    if (!permission?.granted) {
-      const res = await requestPermission();
-      if (!res.granted) {
-        setCaption({ who: 'system', text: 'Camera permission is needed for video chat.' });
-        return;
-      }
-    }
-    setCamOn(true);
-  };
-
   const orbMode: OrbMode =
     phase === 'listening' ? 'listening' : phase === 'speaking' ? 'speaking' : phase === 'paused' ? 'paused' : phase === 'starting' ? 'idle' : 'thinking';
   const status = STATUS[phase];
@@ -276,40 +291,23 @@ export function NariVoiceCall({
   return (
     <Modal visible={visible} animationType="fade" onRequestClose={onClose} statusBarTranslucent presentationStyle="fullScreen">
       <View style={styles.root}>
-        {camOn ? (
-          <>
-            <CameraView style={StyleSheet.absoluteFill} facing={facing} />
-            <LinearGradient
-              colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.85)']}
-              locations={[0, 0.35, 1]}
-              style={StyleSheet.absoluteFill}
-              pointerEvents="none"
-            />
-          </>
-        ) : (
-          <Snowfall intensity="light" />
-        )}
+        <Snowfall intensity="light" />
 
         <View style={[styles.top, { paddingTop: insets.top + space.x3 }]}>
           <View style={styles.pill}>
             <View style={[styles.liveDot, { backgroundColor: phase === 'paused' ? colors.textTertiary : colors.live }]} />
-            <Text variant="label">Nari · {camOn ? 'Video chat' : 'Voice chat'}</Text>
+            <Text variant="label">Nari · Voice Call</Text>
           </View>
-          {camOn ? (
-            <Pressable
-              onPress={() => setFacing((f) => (f === 'front' ? 'back' : 'front'))}
-              style={styles.smallBtn}
-              accessibilityRole="button"
-              accessibilityLabel="Flip camera"
-            >
-              <Ionicons name="camera-reverse-outline" size={20} color={colors.textPrimary} />
-            </Pressable>
-          ) : null}
+          <View style={styles.pill}>
+            <Text variant="caption" tone="secondary" numeric>
+              {formatCallDuration(elapsedSeconds)}
+            </Text>
+          </View>
         </View>
 
-        <View style={[styles.center, camOn && { justifyContent: 'flex-start', paddingTop: space.x4 }]}>
+        <View style={styles.center}>
           <Pressable onPress={() => void onOrbPress()} accessibilityRole="button" accessibilityLabel={`${status.title}. ${status.hint}`}>
-            <VoiceOrb size={camOn ? 110 : 200} mode={orbMode} level={level} />
+            <VoiceOrb size={200} mode={orbMode} level={level} />
           </Pressable>
           <Text variant="titleLarge" align="center" style={{ marginTop: space.x2 }}>
             {status.title}
@@ -320,14 +318,6 @@ export function NariVoiceCall({
         </View>
 
         <View style={styles.captionWrap}>
-          {camOn ? (
-            <View style={[styles.pill, { alignSelf: 'center', marginBottom: space.x3 }]}>
-              <Ionicons name="eye-off-outline" size={14} color={colors.textSecondary} />
-              <Text variant="caption" tone="secondary">
-                Nari can hear you but can't see video yet
-              </Text>
-            </View>
-          ) : null}
           {caption ? (
             <View style={styles.caption}>
               <Text variant="caption" tone={caption.who === 'system' ? 'warm' : 'tertiary'}>
@@ -341,14 +331,6 @@ export function NariVoiceCall({
         </View>
 
         <View style={[styles.controls, { paddingBottom: insets.bottom + space.x6 }]}>
-          <Pressable
-            onPress={() => void toggleCam()}
-            style={[styles.ctrl, camOn && { backgroundColor: colors.textPrimary }]}
-            accessibilityRole="button"
-            accessibilityLabel={camOn ? 'Turn camera off' : 'Turn camera on'}
-          >
-            <Ionicons name={camOn ? 'videocam' : 'videocam-outline'} size={26} color={camOn ? colors.canvas : colors.textPrimary} />
-          </Pressable>
           <Pressable
             onPress={() => void toggleMic()}
             style={[styles.ctrl, phase === 'paused' && { backgroundColor: colors.textPrimary }]}
@@ -368,7 +350,7 @@ export function NariVoiceCall({
             }}
             style={[styles.ctrl, { backgroundColor: colors.dangerFill }]}
             accessibilityRole="button"
-            accessibilityLabel="End voice chat"
+            accessibilityLabel="End voice call"
           >
             <Ionicons name="close" size={30} color="#FFFFFF" />
           </Pressable>
@@ -391,7 +373,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.08)',
   },
   liveDot: { width: 8, height: 8, borderRadius: 4 },
-  smallBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.12)' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   captionWrap: { paddingHorizontal: space.x5, minHeight: 96, justifyContent: 'flex-end' },
   caption: {

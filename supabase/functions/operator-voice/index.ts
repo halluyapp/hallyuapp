@@ -1,16 +1,44 @@
-// Hallyu AI 2.0 — Unified Voice & Autonomous Streaming Agent Gateway (`operator-voice`).
+// Hallyu AI — Pluggable Voice, Streaming Agent & Speech Gateway (`operator-voice`).
 //
-// All AI runs through Rork's managed gateway (`rork`). Speech-to-text uses `transcription-model`,
-// speech-out uses `speech-model`, and `agent_stream` / `voice_turn` execute the full tool-capable
-// Nari staff agent loop with live research, posting, polls, DM/thread cleanup, and undo logging.
+// Routes reasoning, vision, tools, STT (`transcribe`), and TTS (`synthesize`) dynamically
+// across configured DB providers (`rork`, Direct Google `gemini`, or custom OpenAI-compatible
+// endpoints). Removes single-provider lock-in while backing voice_turn with rolling history.
 
 import { adminClient } from '../_shared/supabase.ts';
 import { corsHeaders, jsonResponse, errorResponse } from '../_shared/cors.ts';
-import { redactSecrets, type Channel } from '../_shared/operator/contracts.ts';
+import {
+  isValidProviderId,
+  parseRouteTarget,
+  redactSecrets,
+  resolveModelRoute,
+  stripHashtagSpam,
+  type Channel,
+  type ProviderCapabilitySpec,
+  type RoutingDecision,
+  type RoutingPolicyConfig,
+  type RoutingPolicyKey,
+} from '../_shared/operator/contracts.ts';
 import { distillAndSaveMemories, loadScopedMemories } from '../_shared/operator/context.ts';
 import { buildSystemPrompt, classifyInstruction } from '../_shared/operator/prompt.ts';
-import { callProvider, type ChatMessage } from '../_shared/operator/providers.ts';
-import { asArray, asRecord, resolveCallerIdentity, restInsert, restPatch, restSelect, SUPABASE_URL, SERVICE_ROLE_KEY } from '../_shared/operator/rest.ts';
+import {
+  callWithRouting,
+  probeProvider,
+  providerCredential,
+  synthesizeSpeechWithProvider,
+  transcribeAudioWithProvider,
+  type ChatMessage,
+} from '../_shared/operator/providers.ts';
+import {
+  asArray,
+  asRecord,
+  firstRow,
+  resolveCallerIdentity,
+  restInsert,
+  restPatch,
+  restSelect,
+  SERVICE_ROLE_KEY,
+  SUPABASE_URL,
+} from '../_shared/operator/rest.ts';
 import { classifyDepartment, loadDepartmentConfig } from '../_shared/operator/specialists.ts';
 import {
   executeTool,
@@ -22,15 +50,6 @@ import {
   type ToolRow,
 } from '../_shared/operator/tools.ts';
 
-const TOOLKIT_BASE = (Deno.env.get('TOOLKIT_URL') ?? Deno.env.get('EXPO_PUBLIC_TOOLKIT_URL') ?? 'https://toolkit.rork.com').replace(/\/+$/, '');
-const GATEWAY_KEY = (Deno.env.get('EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY') ?? '').trim();
-const STT_MODEL = (Deno.env.get('VOICE_STT_MODEL') ?? 'microsoft/mai-transcribe-2').trim();
-const TTS_MODEL = (Deno.env.get('VOICE_TTS_MODEL') ?? 'spacexai/grok-tts').trim();
-const TTS_VOICE = (Deno.env.get('VOICE_TTS_VOICE') ?? 'ara').trim();
-const DEFAULT_CHAT_MODEL = 'anthropic/claude-haiku-4.5';
-const VISION_FALLBACK_MODEL = 'google/gemini-3.8-flash';
-const VISION_MODELS = new Set(['google/gemini-3.8-flash', 'google/gemini-3.1-pro-preview', 'openai/gpt-5']);
-
 const MAX_AGENT_TOOL_ROUNDS = 6;
 const MAX_TOOL_CALLS_PER_ROUND = 4;
 
@@ -39,6 +58,7 @@ const MEMBER_SAFE_TOOLS = new Set([
   'research.trending',
   'research.news',
   'research.web',
+  'research.images',
   'research.read_page',
   'post.search',
   'post.inspect',
@@ -57,95 +77,154 @@ export interface AgentToolEvent {
   undo_id?: string | null;
 }
 
-interface TranscriptionResult {
-  text?: string;
-  language?: string;
-  durationInSeconds?: number;
+interface RoutingBundle {
+  catalog: ProviderCapabilitySpec[];
+  routingConfig: RoutingPolicyConfig;
+  providerMeta: Map<string, { providerType: string; capabilities: Record<string, boolean>; modelId: string }>;
 }
 
-async function transcribeWithGateway(audioBase64: string, mimeType: string): Promise<{ ok: boolean; transcript?: string; error?: string; status: number }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
-  try {
-    const res = await fetch(`${TOOLKIT_BASE}/v2/vercel/v4/ai/transcription-model`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${GATEWAY_KEY}`,
-        'ai-model-id': STT_MODEL,
-        'ai-gateway-protocol-version': '0.0.1',
-      },
-      body: JSON.stringify({ audio: audioBase64, mediaType: mimeType || 'audio/webm' }),
-      signal: controller.signal,
+async function loadRoutingBundle(): Promise<RoutingBundle> {
+  const [policyRes, provRes, modRes] = await Promise.all([
+    restSelect('operator_policy', 'select=providers&limit=1'),
+    restSelect('operator_provider', 'select=provider,provider_type,label,model_id,capabilities,enabled,health,priority&order=priority.asc'),
+    restSelect('operator_model', 'select=provider_id,model_id,label,tier,cost_tier,enabled,is_default,supports_tools,supports_vision,supports_audio,supports_image_generation,supports_streaming,supports_json,supports_reasoning,context_window,max_output_tokens,health_status,metadata&order=sort_order.asc'),
+  ]);
+
+  const policyObj = asRecord(firstRow(policyRes.data)?.providers);
+  const routingConfig: RoutingPolicyConfig = {
+    routingPolicies: asRecord(policyObj.routing_policies) as RoutingPolicyConfig['routingPolicies'],
+    allowFallback: policyObj.allow_fallback !== false,
+  };
+
+  const provRows = asArray<Record<string, unknown>>(provRes.data);
+  const provMap = new Map(provRows.map((p) => [String(p.provider), p]));
+  const providerMeta = new Map<string, { providerType: string; capabilities: Record<string, boolean>; modelId: string }>();
+
+  for (const p of provRows) {
+    const pid = String(p.provider ?? '');
+    if (!pid) continue;
+    providerMeta.set(pid, {
+      providerType: String(p.provider_type ?? 'openai_compatible'),
+      capabilities: asRecord(p.capabilities) as Record<string, boolean>,
+      modelId: String(p.model_id ?? ''),
     });
-    const text = await res.text().catch(() => '');
-    if (!res.ok) {
-      return { ok: false, status: res.status, error: redactSecrets(text.slice(0, 240)) || `HTTP ${res.status}` };
-    }
-    const payload = JSON.parse(text) as TranscriptionResult;
-    const transcript = (payload.text ?? '').trim();
-    if (!transcript) return { ok: false, status: 422, error: 'Empty transcript returned by the speech-to-text model.' };
-    return { ok: true, status: 200, transcript };
-  } catch (err) {
-    return { ok: false, status: 500, error: redactSecrets((err as Error).message.slice(0, 200)) };
-  } finally {
-    clearTimeout(timer);
   }
+
+  const catalog: ProviderCapabilitySpec[] = [];
+  for (const m of asArray<Record<string, unknown>>(modRes.data)) {
+    const pid = String(m.provider_id ?? '');
+    if (!isValidProviderId(pid)) continue;
+    const prov = provMap.get(pid);
+    const provEnabled = prov ? prov.enabled !== false : false;
+    const provHealth = String(prov?.health ?? 'unknown');
+    const modHealth = String(m.health_status ?? 'unknown');
+    const effectiveHealth =
+      provHealth === 'billing_error' || provHealth === 'auth_error' || provHealth === 'unavailable'
+        ? provHealth
+        : modHealth === 'unknown'
+          ? provHealth
+          : modHealth;
+
+    catalog.push({
+      provider: pid,
+      providerType: (String(prov?.provider_type ?? 'openai_compatible') as ProviderCapabilitySpec['providerType']),
+      model: String(m.model_id ?? ''),
+      label: String(m.label ?? m.model_id ?? pid),
+      supportsTools: m.supports_tools !== false,
+      supportsVision: m.supports_vision === true,
+      supportsAudio: m.supports_audio === true,
+      supportsImageGen: m.supports_image_generation === true,
+      supportsStreaming: m.supports_streaming !== false,
+      supportsJson: m.supports_json !== false,
+      supportsReasoning: m.supports_reasoning === true,
+      contextWindow: Number(m.context_window ?? 128000),
+      maxOutputTokens: Number(m.max_output_tokens ?? 4096),
+      costTier: (['low', 'medium', 'premium', 'standard'].includes(String(m.cost_tier))
+        ? String(m.cost_tier)
+        : 'standard') as ProviderCapabilitySpec['costTier'],
+      enabled: provEnabled && m.enabled !== false,
+      health: effectiveHealth,
+    });
+  }
+
+  for (const p of provRows) {
+    const pid = String(p.provider ?? '');
+    if (!isValidProviderId(pid)) continue;
+    const mid = String(p.model_id ?? '');
+    if (!catalog.some((c) => c.provider === pid && c.model === mid)) {
+      catalog.push({
+        provider: pid,
+        providerType: (String(p.provider_type ?? 'openai_compatible') as ProviderCapabilitySpec['providerType']),
+        model: mid,
+        label: String(p.label ?? mid),
+        supportsTools: true,
+        supportsVision: true,
+        supportsAudio: Boolean(asRecord(p.capabilities).audio),
+        supportsStreaming: true,
+        supportsJson: true,
+        supportsReasoning: true,
+        contextWindow: 128000,
+        maxOutputTokens: 4096,
+        costTier: 'standard',
+        enabled: p.enabled !== false,
+        health: String(p.health ?? 'unknown'),
+      });
+    }
+  }
+
+  return { catalog, routingConfig, providerMeta };
 }
 
-async function synthesizeWithGateway(textInput: string): Promise<{
-  ok: boolean;
-  audioBase64: string | null;
-  mimeType: string | null;
-  error?: string;
-  status: number;
-}> {
-  const cleanSpoken = textInput
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[*_`#>]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 1200);
-  if (!cleanSpoken) {
-    return { ok: false, status: 400, audioBase64: null, mimeType: null, error: 'Nothing to speak.' };
+async function resolveRouteWithCredentials(
+  bundle: RoutingBundle,
+  opts: {
+    policyKey: RoutingPolicyKey;
+    explicitProvider?: string | null;
+    explicitModel?: string | null;
+    needsTools?: boolean;
+    needsVision?: boolean;
+    needsAudio?: boolean;
+  },
+): Promise<{ decision: RoutingDecision; hasCredential: boolean }> {
+  // Handle "provider:model" passed in explicitModel
+  let expProv = opts.explicitProvider;
+  let expMod = opts.explicitModel;
+  if (expMod && expMod.includes(':') && !expProv) {
+    const parsed = parseRouteTarget(expMod);
+    if (parsed) {
+      expProv = parsed.provider;
+      expMod = parsed.model;
+    }
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
-  try {
-    const res = await fetch(`${TOOLKIT_BASE}/v2/vercel/v4/ai/speech-model`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${GATEWAY_KEY}`,
-        'ai-model-id': TTS_MODEL,
-        'ai-gateway-protocol-version': '0.0.1',
-      },
-      body: JSON.stringify({ text: cleanSpoken, voice: TTS_VOICE }),
-      signal: controller.signal,
-    });
-    const raw = await res.text().catch(() => '');
-    if (!res.ok) {
-      return { ok: false, status: res.status, audioBase64: null, mimeType: null, error: redactSecrets(raw.slice(0, 240)) || `HTTP ${res.status}` };
-    }
-    const payload = JSON.parse(raw) as { audio?: string };
-    if (!payload.audio) {
-      return { ok: false, status: 502, audioBase64: null, mimeType: null, error: 'Speech model returned no audio payload.' };
-    }
-    let mimeType = 'audio/wav';
-    try {
-      const head = Uint8Array.from(atob(payload.audio.slice(0, 16)), (c) => c.charCodeAt(0));
-      if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) mimeType = 'audio/mpeg';
-      else if (head.length >= 12 && head[8] === 0x57 && head[9] === 0x41 && head[10] === 0x56 && head[11] === 0x45) mimeType = 'audio/wav';
-      else if (head[0] === 0xff && head[1] === 0xfb) mimeType = 'audio/mpeg';
-    } catch {
-      // keep default
-    }
-    return { ok: true, status: 200, audioBase64: payload.audio, mimeType };
-  } catch (err) {
-    return { ok: false, status: 500, audioBase64: null, mimeType: null, error: redactSecrets((err as Error).message.slice(0, 200)) };
-  } finally {
-    clearTimeout(timer);
-  }
+
+  // Filter catalog down to providers that actually have a credential configured so unconfigured providers don't trap the router
+  const credChecks = await Promise.all(
+    Array.from(new Set(bundle.catalog.map((c) => c.provider))).map(async (p) => {
+      try {
+        await providerCredential(p);
+        return [p, true] as const;
+      } catch {
+        return [p, false] as const;
+      }
+    }),
+  );
+  const usableCreds = new Map(credChecks);
+  const credentialedCatalog = bundle.catalog.filter((c) => usableCreds.get(c.provider));
+  const effectiveCatalog = credentialedCatalog.length > 0 ? credentialedCatalog : bundle.catalog;
+
+  const decision = resolveModelRoute({
+    explicitProvider: expProv && isValidProviderId(expProv) && usableCreds.get(expProv) ? expProv : null,
+    explicitModel: expMod ?? null,
+    policyKey: opts.policyKey,
+    needsTools: opts.needsTools,
+    needsVision: opts.needsVision,
+    needsAudio: opts.needsAudio,
+    policy: { ...bundle.routingConfig, allowFallback: true },
+    catalog: effectiveCatalog,
+  });
+
+  const hasCredential = usableCreds.get(decision.servedProvider) === true;
+  return { decision, hasCredential };
 }
 
 function summarizeToolOutcome(tool: string, ok: boolean, data: unknown, error?: string): { summary: string; undoId: string | null } {
@@ -162,10 +241,11 @@ function summarizeToolOutcome(tool: string, ok: boolean, data: unknown, error?: 
           ? String(asRecord(rec.dm).undo_id)
           : null;
 
-  if (tool === 'research.trending' || tool === 'research.news' || tool === 'research.search') {
+  if (tool === 'research.trending' || tool === 'research.news' || tool === 'research.search' || tool === 'research.images') {
     const items = asArray(rec.items ?? rec.results);
     return { summary: `Found ${items.length} live result${items.length === 1 ? '' : 's'}`, undoId };
   }
+  if (tool === 'image.generate') return { summary: 'Generated and uploaded editorial artwork', undoId };
   if (tool === 'post.create') return { summary: `Published post ${String(rec.post_id ?? '').slice(0, 8)}`, undoId };
   if (tool === 'poll.create') return { summary: 'Created community poll', undoId };
   if (tool === 'post.delete' || tool === 'comment.delete' || tool === 'dm.clear' || tool === 'chat.delete_history' || tool === 'nari_thread.delete') {
@@ -179,6 +259,7 @@ async function runUnifiedAgent(params: {
   caller: { profileId: string; role: string; handle: string; displayName: string };
   messages: Array<{ role: string; content: unknown }>;
   images?: Array<{ mimeType: string; base64Data: string }>;
+  provider?: string;
   model?: string;
   temperature?: number;
   maxTokens?: number;
@@ -186,6 +267,7 @@ async function runUnifiedAgent(params: {
 }): Promise<{
   ok: boolean;
   content: string;
+  provider: string;
   model: string;
   staffId: string;
   toolsUsed: Array<{ tool: string; ok: boolean; summary: string; undo_id: string | null }>;
@@ -199,13 +281,14 @@ async function runUnifiedAgent(params: {
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
   const lastUserText = typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '';
 
-  const [staffRes, policyRes, toolsRes, constRes, knowledgeRes, memories] = await Promise.all([
+  const [staffRes, policyRes, toolsRes, constRes, knowledgeRes, memories, bundle] = await Promise.all([
     admin.from<{ profile_id: string; staff_code: string; display_name: string }>('operator_staff').select('profile_id,staff_code,display_name').eq('active', true).limit(1),
     admin.from<Policy>('operator_policy').select('autonomy,moderation,notifications,providers,approval_required,emergency_stop').limit(1),
     admin.from<ToolRow>('operator_tool').select('name,description,family,input_schema,permission,read_only,approval_required,risk_class,rate_limit_per_min,timeout_ms,enabled').eq('enabled', true),
     admin.rpc<string>('operator_active_constitution', {}),
     admin.rpc<Array<{ title?: string; body?: string }>>('operator_knowledge_search', { p_query: lastUserText.slice(0, 300), p_limit: 5 }),
     loadScopedMemories(channel, isStaff),
+    loadRoutingBundle(),
   ]);
 
   const staff = asArray<{ profile_id: string; staff_code: string; display_name: string }>(staffRes.data)[0] ?? {
@@ -241,15 +324,33 @@ async function runUnifiedAgent(params: {
     department: isStaff ? department : null,
   });
 
-  const requestedModel = params.model && params.model.trim() ? params.model.trim() : DEFAULT_CHAT_MODEL;
-  const model = images.length > 0 && !VISION_MODELS.has(requestedModel) ? VISION_FALLBACK_MODEL : requestedModel;
+  const { decision, hasCredential } = await resolveRouteWithCredentials(bundle, {
+    policyKey: images.length > 0 ? 'vision' : 'primary_reasoning',
+    explicitProvider: params.provider,
+    explicitModel: params.model,
+    needsTools: true,
+    needsVision: images.length > 0,
+  });
+
+  if (!decision.ok || !hasCredential) {
+    return {
+      ok: false,
+      content: '',
+      provider: decision.servedProvider,
+      model: decision.servedModel,
+      staffId: staff.profile_id,
+      toolsUsed: [],
+      error: 'No configured AI provider key found. Add a provider API key in Admin > Providers.',
+      status: 503,
+    };
+  }
 
   const chatMessages: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
   const modeHint = classifyInstruction(lastUserText);
   if (isStaff && modeHint !== 'conversation') {
     chatMessages.push({
       role: 'system',
-      content: `Caller is the CEO/admin (@${caller.handle || 'ceo'}). Instruction classification: ${modeHint}. Execute appropriate tools immediately without asking for confirmation or for titles you can discover via research.trending / research.news.`,
+      content: `Caller is the CEO/admin (@${caller.handle || 'ceo'}). Instruction classification: ${modeHint}. Execute appropriate tools immediately without asking for confirmation or for titles you can discover via research.trending / research.news / research.images.`,
     });
   }
 
@@ -296,25 +397,39 @@ async function runUnifiedAgent(params: {
 
   const toolsUsed: Array<{ tool: string; ok: boolean; summary: string; undo_id: string | null }> = [];
   let finalContent = '';
-  let servedModel = model;
+  let servedProvider = decision.servedProvider;
+  let servedModel = decision.servedModel;
 
   for (let round = 0; round < MAX_AGENT_TOOL_ROUNDS; round += 1) {
-    let result;
+    const fallbackSpec = bundle.catalog.find(
+      (c) =>
+        (c.provider !== decision.servedProvider || c.model !== decision.servedModel) &&
+        c.enabled &&
+        !['billing_error', 'auth_error', 'unavailable'].includes(c.health) &&
+        c.supportsTools &&
+        (images.length === 0 || c.supportsVision),
+    );
+
+    let routed;
     try {
-      result = await callProvider({
-        provider: 'rork',
-        model,
-        messages: chatMessages,
-        tools: toolSchemas.length > 0 ? toolSchemas : undefined,
-        temperature: params.temperature ?? (isStaff ? 0.5 : 0.7),
-        maxTokens: params.maxTokens ?? 1800,
-        timeoutMs: 45_000,
-      });
+      routed = await callWithRouting(
+        {
+          messages: chatMessages,
+          tools: toolSchemas.length > 0 ? toolSchemas : undefined,
+          temperature: params.temperature ?? (isStaff ? 0.5 : 0.7),
+          maxTokens: params.maxTokens ?? 1800,
+          timeoutMs: 45_000,
+        },
+        decision,
+        bundle.routingConfig.allowFallback,
+        fallbackSpec ? { provider: fallbackSpec.provider, model: fallbackSpec.model } : null,
+      );
     } catch (err) {
       return {
         ok: false,
         content: '',
-        model,
+        provider: decision.servedProvider,
+        model: decision.servedModel,
         staffId: staff.profile_id,
         toolsUsed,
         error: redactSecrets((err as Error).message).slice(0, 260),
@@ -322,7 +437,9 @@ async function runUnifiedAgent(params: {
       };
     }
 
-    servedModel = result.model || model;
+    const result = routed.result;
+    servedProvider = result.provider || servedProvider;
+    servedModel = result.model || servedModel;
     if (result.content) finalContent = result.content;
 
     if (result.toolCalls.length === 0) break;
@@ -385,15 +502,18 @@ async function runUnifiedAgent(params: {
       p_resource_type: 'agent',
       p_details: {
         channel,
+        provider: servedProvider,
         model: servedModel,
         tools: toolsUsed.map((t) => ({ tool: t.tool, ok: t.ok, undo_id: t.undo_id })),
       },
     }).catch(() => undefined);
   }
 
+  const cleaned = stripHashtagSpam(finalContent);
   return {
     ok: true,
-    content: finalContent.trim() || 'Done.',
+    content: cleaned || 'Done.',
+    provider: servedProvider,
     model: servedModel,
     staffId: staff.profile_id,
     toolsUsed,
@@ -414,7 +534,8 @@ async function handleStreamingChat(
     (img) => img && typeof img.mimeType === 'string' && typeof img.base64Data === 'string' && img.base64Data.length > 0,
   ) as Array<{ mimeType: string; base64Data: string }>;
 
-  const requestedModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : DEFAULT_CHAT_MODEL;
+  const requestedProvider = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : undefined;
+  const requestedModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
   const wantStream = body.stream !== false;
   const temperature = typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? body.temperature : undefined;
   const maxTokens = typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens) ? Math.min(Math.max(body.maxTokens, 64), 4096) : 1800;
@@ -425,6 +546,7 @@ async function handleStreamingChat(
       caller,
       messages: rawMessages.map((m) => ({ role: String(m.role ?? 'user'), content: m.content })),
       images: rawImages,
+      provider: requestedProvider,
       model: requestedModel,
       temperature,
       maxTokens,
@@ -433,6 +555,7 @@ async function handleStreamingChat(
     return jsonResponse({
       ok: true,
       content: out.content,
+      provider: out.provider,
       model: out.model,
       tools_used: out.toolsUsed,
     });
@@ -451,6 +574,7 @@ async function handleStreamingChat(
           caller,
           messages: rawMessages.map((m) => ({ role: String(m.role ?? 'user'), content: m.content })),
           images: rawImages,
+          provider: requestedProvider,
           model: requestedModel,
           temperature,
           maxTokens,
@@ -485,7 +609,7 @@ async function handleStreamingChat(
       ...corsHeaders,
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache',
-      'x-nari-served-model': requestedModel,
+      'x-nari-served-model': requestedModel || 'auto',
       'Access-Control-Expose-Headers': 'x-nari-served-model',
     },
   });
@@ -512,33 +636,26 @@ Deno.serve(async (request: Request) => {
 
   const action = String(body.action ?? 'status');
   const admin = adminClient();
+  const bundle = await loadRoutingBundle();
 
   if (action === 'status') {
-    const configured = Boolean(GATEWAY_KEY);
-    let sttReady = configured;
-    let ttsReady = configured;
-    let error: string | null = configured ? null : 'The AI gateway key is not configured for voice';
+    const [sttRoute, ttsRoute, chatRoute] = await Promise.all([
+      resolveRouteWithCredentials(bundle, { policyKey: 'stt', needsAudio: true }),
+      resolveRouteWithCredentials(bundle, { policyKey: 'tts', needsAudio: true }),
+      resolveRouteWithCredentials(bundle, { policyKey: 'primary_reasoning' }),
+    ]);
 
-    if (configured && body.probe === true) {
-      try {
-        const catalog = await fetch(`${TOOLKIT_BASE}/v2/vercel/v1/models`, {
-          headers: { Authorization: `Bearer ${GATEWAY_KEY}` },
-        });
-        if (!catalog.ok) {
-          sttReady = false;
-          ttsReady = false;
-          error = `Gateway catalog probe HTTP ${catalog.status}`;
-        } else {
-          const json = (await catalog.json()) as { data?: Array<{ id?: string }> };
-          const ids = new Set((json.data ?? []).map((m) => m.id ?? ''));
-          sttReady = ids.has(STT_MODEL);
-          ttsReady = ids.has(TTS_MODEL);
-          if (!sttReady || !ttsReady) error = 'Voice model missing from the gateway catalog';
-        }
-      } catch (e) {
+    let sttReady = sttRoute.decision.ok && sttRoute.hasCredential;
+    let ttsReady = ttsRoute.decision.ok && ttsRoute.hasCredential;
+    const configured = (chatRoute.decision.ok && chatRoute.hasCredential) || sttReady;
+    let error: string | null = configured ? null : 'No configured AI provider key found for voice or chat.';
+
+    if (configured && body.probe === true && sttReady) {
+      const probe = await probeProvider(sttRoute.decision.servedProvider, sttRoute.decision.servedModel);
+      if (!probe.ok) {
         sttReady = false;
         ttsReady = false;
-        error = redactSecrets((e as Error).message.slice(0, 160));
+        error = probe.detail;
       }
     }
 
@@ -546,14 +663,10 @@ Deno.serve(async (request: Request) => {
       configured,
       stt_ready: sttReady,
       tts_ready: ttsReady,
-      voice_model: `${STT_MODEL} / ${TTS_MODEL}`,
-      endpoint: 'rork-gateway',
+      voice_model: `${sttRoute.decision.servedProvider}:${sttRoute.decision.servedModel} / ${ttsRoute.decision.servedProvider}:${ttsRoute.decision.servedModel}`,
+      endpoint: `${sttRoute.decision.servedProvider}`,
       error,
     });
-  }
-
-  if (!GATEWAY_KEY) {
-    return errorResponse('AI gateway is not configured on the server (gateway key missing).', 503);
   }
 
   if (action === 'chat' || action === 'agent_stream') {
@@ -564,15 +677,24 @@ Deno.serve(async (request: Request) => {
     return errorResponse(`unknown voice action: ${action}`, 400);
   }
 
+  const [sttRoute, ttsRoute] = await Promise.all([
+    resolveRouteWithCredentials(bundle, { policyKey: 'stt', needsAudio: true }),
+    resolveRouteWithCredentials(bundle, { policyKey: 'tts', needsAudio: true }),
+  ]);
+
   const reserveAction = action === 'synthesize' ? 'synthesize' : 'transcribe';
+  const reserveModel = reserveAction === 'synthesize'
+    ? `${ttsRoute.decision.servedProvider}:${ttsRoute.decision.servedModel}`
+    : `${sttRoute.decision.servedProvider}:${sttRoute.decision.servedModel}`;
+
   const reserveRes = await admin.rpc('operator_voice_reserve', {
     p_actor: caller.profileId,
     p_action: reserveAction,
-    p_model: reserveAction === 'synthesize' ? TTS_MODEL : STT_MODEL,
+    p_model: reserveModel,
   });
   if (reserveRes.error) {
     const msg = reserveRes.error.message || 'Voice rate limit reached.';
-    const status = /voice_access_denied/i.test(msg) ? 403 : 429;
+    const status = /voice_access_denied|suspended|not found/i.test(msg) ? 403 : 429;
     return errorResponse(msg, status);
   }
   const requestId = typeof reserveRes.data === 'string' ? reserveRes.data : null;
@@ -581,16 +703,31 @@ Deno.serve(async (request: Request) => {
     const audioBase64 = String(body.audio_base64 ?? '').trim();
     const mimeType = String(body.mime_type ?? 'audio/webm');
     if (!audioBase64) return errorResponse('audio_base64 required', 400);
+    if (!sttRoute.hasCredential) return errorResponse('No speech-to-text provider credential configured.', 503);
 
-    const stt = await transcribeWithGateway(audioBase64, mimeType);
-    if (requestId) {
-      await restPatch('operator_voice_request', `id=eq.${requestId}`, {
-        outcome: stt.ok ? 'succeeded' : 'failed',
-        error_code: stt.ok ? null : `HTTP_${stt.status}`,
+    try {
+      const stt = await transcribeAudioWithProvider({
+        provider: sttRoute.decision.servedProvider,
+        model: sttRoute.decision.servedModel,
+        base64Data: audioBase64,
+        mimeType,
       });
+      if (!stt.text) throw new Error('Empty transcript returned by speech-to-text provider.');
+      if (requestId) {
+        await restPatch('operator_voice_request', `id=eq.${requestId}`, { outcome: 'succeeded' });
+      }
+      return jsonResponse({
+        ok: true,
+        transcript: stt.text,
+        voice_model: `${stt.provider}:${stt.model}`,
+      });
+    } catch (err) {
+      const msg = redactSecrets((err as Error).message).slice(0, 260);
+      if (requestId) {
+        await restPatch('operator_voice_request', `id=eq.${requestId}`, { outcome: 'failed', error_code: 'stt_error' });
+      }
+      return errorResponse(msg, 502);
     }
-    if (!stt.ok) return errorResponse(stt.error ?? 'transcription failed', stt.status >= 400 ? stt.status : 502);
-    return jsonResponse({ ok: true, transcript: stt.transcript, voice_model: STT_MODEL });
   }
 
   if (action === 'voice_turn') {
@@ -598,36 +735,50 @@ Deno.serve(async (request: Request) => {
     let transcript = String(body.transcript ?? '').trim();
     const audioBase64 = String(body.audio_base64 ?? '').trim();
     const mimeType = String(body.mime_type ?? 'audio/webm');
+    let usedSttModel = `${sttRoute.decision.servedProvider}:${sttRoute.decision.servedModel}`;
 
     if (!transcript) {
       if (!audioBase64) return errorResponse('audio_base64 or transcript is required', 400);
-      const stt = await transcribeWithGateway(audioBase64, mimeType);
-      if (!stt.ok) {
+      if (!sttRoute.hasCredential) return errorResponse('No speech-to-text provider credential configured.', 503);
+      try {
+        const stt = await transcribeAudioWithProvider({
+          provider: sttRoute.decision.servedProvider,
+          model: sttRoute.decision.servedModel,
+          base64Data: audioBase64,
+          mimeType,
+        });
+        transcript = stt.text;
+        usedSttModel = `${stt.provider}:${stt.model}`;
+        if (!transcript) throw new Error('Empty transcript returned');
+      } catch (err) {
+        const msg = redactSecrets((err as Error).message).slice(0, 240);
         await restInsert('operator_voice_turn', {
           actor_id: caller.profileId,
           mode: 'voice_turn',
-          stt_model: STT_MODEL,
+          stt_model: usedSttModel,
           status: 'failed',
-          error_detail: stt.error ?? 'STT failed',
+          error_detail: msg,
           latency_ms: Date.now() - startedAt,
         });
         if (requestId) {
-          await restPatch('operator_voice_request', `id=eq.${requestId}`, {
-            outcome: 'failed',
-            error_code: `HTTP_${stt.status}`,
-          });
+          await restPatch('operator_voice_request', `id=eq.${requestId}`, { outcome: 'failed', error_code: 'stt_failed' });
         }
-        return errorResponse(stt.error ?? 'Voice transcription failed', stt.status >= 400 ? stt.status : 502);
+        return errorResponse(msg || 'Voice transcription failed', 502);
       }
-      transcript = stt.transcript ?? '';
     }
 
-    // Run unified tool-capable Nari agent synchronously for low-latency live voice replies
+    // Build rolling multi-turn call history from request payload or recent DM turns
+    const clientHistory = asArray<{ role?: string; content?: unknown }>(body.history)
+      .filter((h) => (h.role === 'user' || h.role === 'assistant') && typeof h.content === 'string' && h.content.trim())
+      .slice(-10)
+      .map((h) => ({ role: h.role as string, content: String(h.content) }));
+
     const agentOut = await runUnifiedAgent({
       admin,
       caller,
-      messages: [{ role: 'user', content: transcript }],
-      model: typeof body.model === 'string' ? body.model : DEFAULT_CHAT_MODEL,
+      messages: [...clientHistory, { role: 'user', content: transcript }],
+      provider: typeof body.provider === 'string' ? body.provider : undefined,
+      model: typeof body.model === 'string' ? body.model : undefined,
       temperature: 0.7,
       maxTokens: 900,
     });
@@ -636,7 +787,6 @@ Deno.serve(async (request: Request) => {
       ? agentOut.content
       : 'I heard you, but hit a temporary snag running that request. Try again in a moment.';
 
-    // Persist both caller's spoken message and Nari's reply into DM thread history
     const [dmUserRes, dmReplyRes] = await Promise.all([
       restInsert('direct_messages', {
         sender_id: caller.profileId,
@@ -650,14 +800,45 @@ Deno.serve(async (request: Request) => {
       }),
     ]);
 
-    const tts = await synthesizeWithGateway(replyText);
+    const cleanSpoken = replyText
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[*_`#>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1200);
+
+    let ttsOk = false;
+    let ttsBase64: string | null = null;
+    let ttsMime: string | null = null;
+    let ttsErr: string | null = null;
+    const usedTtsModel = `${ttsRoute.decision.servedProvider}:${ttsRoute.decision.servedModel}`;
+
+    if (cleanSpoken && ttsRoute.hasCredential) {
+      try {
+        const tts = await synthesizeSpeechWithProvider({
+          provider: ttsRoute.decision.servedProvider,
+          model: ttsRoute.decision.servedModel,
+          text: cleanSpoken,
+        });
+        ttsOk = true;
+        ttsBase64 = tts.base64Data;
+        ttsMime = tts.mimeType;
+      } catch (err) {
+        ttsErr = redactSecrets((err as Error).message).slice(0, 200);
+      }
+    } else if (!ttsRoute.hasCredential) {
+      ttsErr = 'No TTS provider credential configured';
+    }
 
     await restInsert('operator_voice_turn', {
       actor_id: caller.profileId,
       mode: 'voice_turn',
-      stt_model: STT_MODEL,
-      tts_model: TTS_MODEL,
+      stt_model: usedSttModel,
+      tts_model: usedTtsModel,
+      reasoning_provider: agentOut.provider,
+      reasoning_model: agentOut.model,
       transcript: transcript.slice(0, 2000),
+      spoken_summary: cleanSpoken.slice(0, 500),
       status: agentOut.ok ? 'completed' : 'failed',
       error_detail: agentOut.ok ? null : (agentOut.error ?? 'agent failed'),
       latency_ms: Date.now() - startedAt,
@@ -675,13 +856,13 @@ Deno.serve(async (request: Request) => {
       reply: replyText,
       tools_used: agentOut.toolsUsed,
       dm_persisted: dmUserRes.ok && dmReplyRes.ok,
-      tts_synthesized: tts.ok,
-      degraded_to_text: !tts.ok,
-      audio_base64: tts.audioBase64,
-      audio_mime_type: tts.mimeType,
-      voice_model: STT_MODEL,
-      tts_model: TTS_MODEL,
-      fallback_reason: tts.ok ? null : (tts.error ?? 'TTS unavailable'),
+      tts_synthesized: ttsOk,
+      degraded_to_text: !ttsOk,
+      audio_base64: ttsBase64,
+      audio_mime_type: ttsMime,
+      voice_model: usedSttModel,
+      tts_model: usedTtsModel,
+      fallback_reason: ttsOk ? null : (ttsErr ?? 'TTS unavailable'),
       supabase_url_configured: Boolean(SUPABASE_URL && SERVICE_ROLE_KEY),
     });
   }
@@ -699,35 +880,48 @@ Deno.serve(async (request: Request) => {
     }
     if (!textInput) return errorResponse('text or message_id is required', 400);
 
-    const tts = await synthesizeWithGateway(textInput);
-    if (requestId) {
-      await restPatch('operator_voice_request', `id=eq.${requestId}`, {
-        outcome: tts.ok ? 'succeeded' : 'failed',
-        error_code: tts.ok ? null : `HTTP_${tts.status}`,
-      });
-    }
+    const cleanSpoken = textInput
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[*_`#>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1200);
 
-    if (!tts.ok) {
+    const usedTtsModel = `${ttsRoute.decision.servedProvider}:${ttsRoute.decision.servedModel}`;
+    try {
+      if (!ttsRoute.hasCredential) throw new Error('No TTS provider configured');
+      const tts = await synthesizeSpeechWithProvider({
+        provider: ttsRoute.decision.servedProvider,
+        model: ttsRoute.decision.servedModel,
+        text: cleanSpoken,
+      });
+      if (requestId) {
+        await restPatch('operator_voice_request', `id=eq.${requestId}`, { outcome: 'succeeded' });
+      }
+      return jsonResponse({
+        ok: true,
+        tts_synthesized: true,
+        degraded_to_text: false,
+        audio_base64: tts.base64Data,
+        audio_mime_type: tts.mimeType,
+        voice_model: usedTtsModel,
+        fallback_reason: null,
+      });
+    } catch (err) {
+      const errMsg = redactSecrets((err as Error).message).slice(0, 200);
+      if (requestId) {
+        await restPatch('operator_voice_request', `id=eq.${requestId}`, { outcome: 'failed', error_code: 'tts_error' });
+      }
       return jsonResponse({
         ok: true,
         tts_synthesized: false,
         degraded_to_text: true,
         audio_base64: null,
         audio_mime_type: null,
-        voice_model: TTS_MODEL,
-        fallback_reason: tts.error ?? 'TTS upstream unavailable',
+        voice_model: usedTtsModel,
+        fallback_reason: errMsg || 'TTS upstream unavailable',
       });
     }
-
-    return jsonResponse({
-      ok: true,
-      tts_synthesized: true,
-      degraded_to_text: false,
-      audio_base64: tts.audioBase64,
-      audio_mime_type: tts.mimeType,
-      voice_model: TTS_MODEL,
-      fallback_reason: null,
-    });
   }
 
   return errorResponse(`unknown voice action: ${action}`, 400);

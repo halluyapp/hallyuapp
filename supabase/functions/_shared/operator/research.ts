@@ -216,6 +216,8 @@ export async function fetchTrendingEntertainment(opts: {
       popularity: row.popularity ?? null,
       vote_average: row.vote_average ?? null,
       origin_country: row.origin_country ?? null,
+      poster_url: typeof row.poster_path === 'string' && row.poster_path ? `https://image.tmdb.org/t/p/w780${row.poster_path}` : null,
+      backdrop_url: typeof row.backdrop_path === 'string' && row.backdrop_path ? `https://image.tmdb.org/t/p/w1280${row.backdrop_path}` : null,
       overview: wrapUntrustedContent('tmdb', String(row.overview ?? ''), 500),
       source_url: row.id ? `https://www.themoviedb.org/${row.first_air_date ? 'tv' : 'movie'}/${row.id}` : null,
       retrieved_at: new Date().toISOString(),
@@ -226,6 +228,126 @@ export async function fetchTrendingEntertainment(opts: {
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function fetchEntertainmentImages(opts: {
+  query: string;
+  world?: string;
+  limit?: number;
+}): Promise<{ ok: boolean; query: string; items: Array<Record<string, unknown>> }> {
+  const query = opts.query.trim();
+  const limit = Math.min(Math.max(opts.limit ?? 6, 1), 12);
+  if (!query) return { ok: false, query, items: [] };
+
+  const token = (Deno.env.get('TMDB_ACCESS_TOKEN') ?? '').trim();
+  const apiKey = (Deno.env.get('TMDB_API_KEY') ?? '').trim();
+  const worldSuffix =
+    opts.world === 'kdrama' ? 'korean drama' :
+    opts.world === 'cdrama' ? 'chinese drama' :
+    opts.world === 'anime' ? 'anime' :
+    '';
+
+  const tmdbSearch = async (): Promise<Array<Record<string, unknown>>> => {
+    if (!token && !apiKey) return [];
+    const base = `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(query)}&language=en-US&page=1`;
+    const url = token ? base : `${base}&api_key=${encodeURIComponent(apiKey)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const res = await fetch(url, {
+        headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        signal: controller.signal,
+      });
+      if (!res.ok) return [];
+      const payload = (await res.json()) as { results?: Array<Record<string, unknown>> };
+      const out: Array<Record<string, unknown>> = [];
+      for (const row of payload.results ?? []) {
+        const title = String(row.name ?? row.title ?? row.original_name ?? query);
+        if (typeof row.backdrop_path === 'string' && row.backdrop_path) {
+          out.push({
+            title: `${title} (backdrop)`,
+            url: `https://image.tmdb.org/t/p/w1280${row.backdrop_path}`,
+            mime_type: 'image/jpeg',
+            source: 'tmdb_backdrop',
+            attribution: 'TMDB',
+          });
+        }
+        if (typeof row.poster_path === 'string' && row.poster_path) {
+          out.push({
+            title: `${title} (poster)`,
+            url: `https://image.tmdb.org/t/p/w780${row.poster_path}`,
+            mime_type: 'image/jpeg',
+            source: 'tmdb_poster',
+            attribution: 'TMDB',
+          });
+        }
+        if (out.length >= limit) break;
+      }
+      return out.slice(0, limit);
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const wikimediaSearch = async (): Promise<Array<Record<string, unknown>>> => {
+    const q = worldSuffix && !query.toLowerCase().includes(worldSuffix) ? `${query} ${worldSuffix}` : query;
+    const url =
+      'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6' +
+      `&gsrsearch=${encodeURIComponent(q)}&gsrlimit=8&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=1280&format=json&origin=*`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'HallyuOperator/3.0 (media-research; contact: staff@hallyu.app)' },
+        signal: controller.signal,
+      });
+      if (!res.ok) return [];
+      const payload = (await res.json()) as {
+        query?: {
+          pages?: Record<string, {
+            title?: string;
+            imageinfo?: Array<{ url?: string; thumburl?: string; mime?: string; width?: number; height?: number }>;
+          }>;
+        };
+      };
+      const out: Array<Record<string, unknown>> = [];
+      for (const page of Object.values(payload.query?.pages ?? {})) {
+        const info = page.imageinfo?.[0];
+        const mime = String(info?.mime ?? '').toLowerCase();
+        const urlCandidate = info?.thumburl || info?.url;
+        if (!urlCandidate || !/^image\/(jpeg|jpg|png|webp)$/.test(mime)) continue;
+        if (typeof info?.width === 'number' && info.width < 400) continue;
+        out.push({
+          title: String(page.title ?? query).replace(/^File:/i, ''),
+          url: urlCandidate,
+          width: info?.width ?? null,
+          height: info?.height ?? null,
+          mime_type: mime,
+          source: 'wikimedia_commons',
+          attribution: 'Wikimedia Commons',
+        });
+      }
+      return out.slice(0, limit);
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const [tmdbItems, wikiItems] = await Promise.all([tmdbSearch(), wikimediaSearch()]);
+  const seen = new Set<string>();
+  const combined: Array<Record<string, unknown>> = [];
+  for (const item of [...tmdbItems, ...wikiItems]) {
+    const u = String(item.url ?? '');
+    if (!u || seen.has(u)) continue;
+    seen.add(u);
+    combined.push(item);
+    if (combined.length >= limit) break;
+  }
+  return { ok: combined.length > 0, query, items: combined };
 }
 
 function decodeXmlEntities(raw: string): string {

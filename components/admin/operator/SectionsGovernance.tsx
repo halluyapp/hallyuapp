@@ -11,6 +11,8 @@ import {
   type OperatorModelOption,
   type OperatorPolicy,
   type OperatorProvider,
+  type OperatorProviderModelRow,
+  type OperatorRoutingPolicy,
   type OperatorTool,
   type OperatorUndoEntry,
   type OperatorUsageRow,
@@ -277,19 +279,83 @@ export function MemorySection({
 
 // ── 11. Providers & Model Routing Section ─────────────────────────────────────────────────────────
 
+const ROUTING_ROLES: Array<{ key: string; label: string; filter?: (m: OperatorProviderModelRow) => boolean }> = [
+  { key: 'primary_reasoning', label: 'Chat & Reasoning' },
+  { key: 'vision', label: 'Vision (Images)', filter: (m) => m.supports_vision === true },
+  { key: 'stt', label: 'Voice STT', filter: (m) => m.supports_audio === true },
+  { key: 'tts', label: 'Voice TTS', filter: (m) => m.supports_audio === true },
+  { key: 'image_generation', label: 'Image Generation', filter: (m) => m.supports_image_generation === true },
+  { key: 'fast_classification', label: 'Fast Classifier' },
+  { key: 'secondary_fallback', label: 'Secondary Fallback' },
+];
+
 export function ProvidersSection({
   providers,
   models,
+  providerModels = [],
+  routingPolicy,
   recentUsage,
   onReload,
 }: {
   providers: OperatorProvider[];
   models: OperatorModelOption[];
+  providerModels?: OperatorProviderModelRow[];
+  routingPolicy?: OperatorRoutingPolicy;
   recentUsage: OperatorUsageRow[];
   onReload: () => void;
 }) {
   const toast = useToast();
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  // Add / Configure Provider state
+  const [slug, setSlug] = useState('');
+  const [label, setLabel] = useState('');
+  const [adapterType, setAdapterType] = useState<'rork' | 'gemini' | 'openai_compatible'>('openai_compatible');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [modelId, setModelId] = useState('');
+  const [secretInput, setSecretInput] = useState('');
+  const [capTools, setCapTools] = useState(true);
+  const [capVision, setCapVision] = useState(true);
+  const [capAudio, setCapAudio] = useState(false);
+  const [capImageGen, setCapImageGen] = useState(false);
+  const [savingProvider, setSavingProvider] = useState(false);
+
+  // Per-provider quick write-only secret updater
+  const [editingSecretFor, setEditingSecretFor] = useState<string | null>(null);
+  const [inlineSecret, setInlineSecret] = useState('');
+
+  // Capability routing state
+  const [routesDraft, setRoutesDraft] = useState<Record<string, string>>(() => ({
+    ...(routingPolicy?.routing_policies ?? {}),
+  }));
+  const [allowFallbackDraft, setAllowFallbackDraft] = useState<boolean>(routingPolicy?.allow_fallback !== false);
+  const [savingRoutes, setSavingRoutes] = useState(false);
+
+  React.useEffect(() => {
+    setRoutesDraft({ ...(routingPolicy?.routing_policies ?? {}) });
+    setAllowFallbackDraft(routingPolicy?.allow_fallback !== false);
+  }, [routingPolicy]);
+
+  const allRoutes = useMemo(() => {
+    if (providerModels.length > 0) return providerModels;
+    const derived: OperatorProviderModelRow[] = [];
+    for (const mGroup of models) {
+      for (const mId of mGroup.models ?? []) {
+        const det = mGroup.model_details?.find((d) => d.model_id === mId);
+        derived.push({
+          provider_id: mGroup.provider,
+          model_id: mId,
+          route_key: `${mGroup.provider}:${mId}`,
+          label: det?.label || `${mGroup.label} · ${mId}`,
+          enabled: true,
+          supports_tools: det?.supports_tools,
+          supports_vision: det?.supports_vision,
+          supports_audio: det?.supports_audio,
+        });
+      }
+    }
+    return derived;
+  }, [providerModels, models]);
 
   const probe = async (provider: string, model?: string) => {
     setBusyKey(`probe:${provider}`);
@@ -309,28 +375,132 @@ export function ProvidersSection({
     }
   };
 
+  const loadPresetForEdit = (p: OperatorProvider) => {
+    setSlug(p.provider);
+    setLabel(p.label);
+    const pt = p.provider_type === 'gemini' ? 'gemini' : p.provider_type === 'rork' ? 'rork' : 'openai_compatible';
+    setAdapterType(pt);
+    setBaseUrl(p.base_url || '');
+    setModelId(p.model_id || '');
+    const caps = p.capabilities ?? {};
+    setCapTools(caps.tools !== false);
+    setCapVision(caps.vision === true);
+    setCapAudio(caps.audio === true || caps.stt === true || caps.tts === true);
+    setCapImageGen(caps.image_generation === true);
+  };
+
+  const saveProvider = async () => {
+    const cleanSlug = slug.trim().toLowerCase();
+    const cleanUrl = baseUrl.trim();
+    const cleanModel = modelId.trim();
+    if (!cleanSlug || !cleanUrl || !cleanModel) {
+      toast.show({ message: 'Provider slug, HTTPS base URL, and default model ID are required', tone: 'danger' });
+      return;
+    }
+    setSavingProvider(true);
+    try {
+      await operatorApi.upsertProvider({
+        provider: cleanSlug,
+        label: label.trim() || cleanSlug.toUpperCase(),
+        provider_type: adapterType,
+        base_url: cleanUrl,
+        model_id: cleanModel,
+        capabilities: {
+          chat: true,
+          tools: capTools,
+          vision: capVision,
+          audio: capAudio,
+          stt: capAudio,
+          tts: capAudio,
+          image_generation: capImageGen,
+          streaming: true,
+          json: true,
+        },
+      });
+      if (secretInput.trim()) {
+        await operatorApi.setProviderSecret(cleanSlug, secretInput.trim());
+        setSecretInput('');
+      }
+      toast.show({ message: `Saved provider ${cleanSlug} (${adapterType})`, tone: 'success' });
+      setSlug('');
+      setLabel('');
+      setBaseUrl('');
+      setModelId('');
+      onReload();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Failed to save provider', tone: 'danger' });
+    } finally {
+      setSavingProvider(false);
+    }
+  };
+
+  const saveInlineSecret = async (providerSlug: string) => {
+    setBusyKey(`secret:${providerSlug}`);
+    try {
+      await operatorApi.setProviderSecret(providerSlug, inlineSecret.trim());
+      setInlineSecret('');
+      setEditingSecretFor(null);
+      toast.show({ message: `Updated Vault credential for ${providerSlug.toUpperCase()}`, tone: 'success' });
+      onReload();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Failed to update API key', tone: 'danger' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const saveRouting = async () => {
+    setSavingRoutes(true);
+    try {
+      await operatorApi.updateProviderRouting({
+        routing_policies: routesDraft,
+        allow_fallback: allowFallbackDraft,
+      });
+      toast.show({ message: 'Capability routing policy saved', tone: 'success' });
+      onReload();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Routing update failed', tone: 'danger' });
+    } finally {
+      setSavingRoutes(false);
+    }
+  };
+
   return (
     <View style={{ gap: space.x3 }}>
       <Card>
         <SectionTitle
-          title="Isolated AI Providers & Routing"
-          subtitle="Distinct base URLs & server secrets per provider; explicit observable routing telemetry"
+          title="Pluggable AI Providers & Routing"
+          subtitle="Isolated Vault keys, multi-adapter routing (Rork, direct Gemini, OpenAI-compatible) & live probes"
           right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={onReload} />}
         />
       </Card>
 
       {providers.map((p) => {
         const modelCat = models.find((m) => m.provider === p.provider);
+        const caps = p.capabilities ?? {};
+        const capTags = [
+          caps.tools !== false ? 'TOOLS' : null,
+          caps.vision ? 'VISION' : null,
+          caps.audio || caps.stt || caps.tts ? 'AUDIO' : null,
+          caps.image_generation ? 'IMAGE GEN' : null,
+        ].filter(Boolean) as string[];
+        const isEditingKey = editingSecretFor === p.provider;
+
         return (
           <Card key={p.provider}>
             <View style={sharedStyles.rowBetween}>
-              <View style={{ flex: 1 }}>
+              <View style={{ flex: 1, gap: 2 }}>
                 <Text variant="titleSmall">
                   {p.label} {p.is_default ? '· PRIMARY' : ''}
                 </Text>
-                <Text variant="caption" tone="tertiary">
-                  Active: {p.model_id} · RPM limit {p.rpm_limit ?? 60}
+                <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                  {(p.provider_type || 'rork').toUpperCase()} · {p.model_id} · RPM {p.rpm_limit ?? 60}
                 </Text>
+                {p.base_url ? (
+                  <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                    {p.base_url}
+                  </Text>
+                ) : null}
               </View>
               <Switch
                 value={p.enabled}
@@ -344,13 +514,37 @@ export function ProvidersSection({
               />
             </View>
 
-            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <StatusTag label={p.health} />
+              <StatusTag label={p.has_secret ? 'key_set' : 'missing_key'} />
+              {capTags.map((tag) => (
+                <View key={tag} style={sharedStyles.statusTag}>
+                  <Text variant="caption" tone="secondary" style={{ fontSize: 10, fontWeight: '700' }}>
+                    {tag}
+                  </Text>
+                </View>
+              ))}
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <ActionBtn
                 label="Live Probe"
                 tone="secondary"
                 busy={busyKey === `probe:${p.provider}`}
                 onPress={() => void probe(p.provider, p.model_id)}
+              />
+              <ActionBtn
+                label={isEditingKey ? 'Cancel Key' : 'Set API Key'}
+                tone="secondary"
+                onPress={() => {
+                  setInlineSecret('');
+                  setEditingSecretFor(isEditingKey ? null : p.provider);
+                }}
+              />
+              <ActionBtn
+                label="Edit Adapter"
+                tone="ghost"
+                onPress={() => loadPresetForEdit(p)}
               />
               {modelCat?.models?.map((mId) => (
                 <FilterChip
@@ -368,6 +562,27 @@ export function ProvidersSection({
               ))}
             </View>
 
+            {isEditingKey ? (
+              <View style={[sharedStyles.listItem, { gap: space.x2 }]}>
+                <LabeledInput
+                  label={`Write-Only Vault Key for ${p.provider.toUpperCase()} (never displayed again)`}
+                  value={inlineSecret}
+                  onChangeText={setInlineSecret}
+                  placeholder="Paste API key (or leave empty to clear)"
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <ActionBtn
+                    label="Save Key to Vault"
+                    tone="primary"
+                    busy={busyKey === `secret:${p.provider}`}
+                    onPress={() => void saveInlineSecret(p.provider)}
+                  />
+                </View>
+              </View>
+            ) : null}
+
             {p.last_error_detail ? (
               <Text variant="caption" style={{ color: colors.danger }}>
                 Last error: {p.last_error_detail}
@@ -376,6 +591,123 @@ export function ProvidersSection({
           </Card>
         );
       })}
+
+      <Card>
+        <SectionTitle
+          title="Capability Routing Matrix"
+          subtitle="Assign distinct provider:model routes per capability without code changes"
+          right={
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text variant="caption" tone="secondary">
+                Allow Failover
+              </Text>
+              <Switch
+                value={allowFallbackDraft}
+                onValueChange={setAllowFallbackDraft}
+                trackColor={{ false: colors.surface3, true: colors.accent }}
+              />
+            </View>
+          }
+        />
+
+        <View style={{ gap: space.x2 }}>
+          {ROUTING_ROLES.map((role) => {
+            const currentVal = routesDraft[role.key] || '';
+            const eligible = allRoutes.filter((m) => m.enabled && (!role.filter || role.filter(m)));
+            const list = eligible.length > 0 ? eligible : allRoutes;
+            return (
+              <View key={role.key} style={sharedStyles.listItem}>
+                <View style={sharedStyles.rowBetween}>
+                  <Text variant="label">{role.label}</Text>
+                  <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                    {currentVal || 'auto'}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {list.slice(0, 10).map((m) => (
+                    <FilterChip
+                      key={`${role.key}:${m.route_key}`}
+                      label={m.route_key}
+                      active={currentVal === m.route_key}
+                      onPress={() => setRoutesDraft((prev) => ({ ...prev, [role.key]: m.route_key }))}
+                    />
+                  ))}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+        <ActionBtn label="Save Routing Policy" tone="primary" busy={savingRoutes} onPress={() => void saveRouting()} />
+      </Card>
+
+      <Card>
+        <SectionTitle
+          title="Add or Configure Provider"
+          subtitle="Plug in Rork, direct Gemini API, or any OpenAI-compatible provider (Groq, OpenRouter, Together, Mistral)"
+        />
+        <LabeledInput
+          label="Provider Slug"
+          value={slug}
+          onChangeText={setSlug}
+          placeholder="e.g., gemini, openrouter, groq"
+          autoCapitalize="none"
+        />
+        <LabeledInput
+          label="Display Label"
+          value={label}
+          onChangeText={setLabel}
+          placeholder="e.g., Direct Gemini API"
+        />
+        <View style={{ gap: 4 }}>
+          <Text variant="caption" tone="secondary" style={{ fontWeight: '600' }}>
+            Adapter Kind
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {(['rork', 'gemini', 'openai_compatible'] as const).map((kind) => (
+              <FilterChip
+                key={kind}
+                label={kind}
+                active={adapterType === kind}
+                onPress={() => {
+                  setAdapterType(kind);
+                  if (kind === 'gemini' && !baseUrl.trim()) {
+                    setBaseUrl('https://generativelanguage.googleapis.com/v1beta');
+                  }
+                }}
+              />
+            ))}
+          </View>
+        </View>
+        <LabeledInput
+          label="HTTPS Base URL"
+          value={baseUrl}
+          onChangeText={setBaseUrl}
+          placeholder="https://api.openai.com/v1"
+          autoCapitalize="none"
+        />
+        <LabeledInput
+          label="Default Model ID"
+          value={modelId}
+          onChangeText={setModelId}
+          placeholder="e.g., gemini-4-hydrogen or gpt-4.1-mini"
+          autoCapitalize="none"
+        />
+        <LabeledInput
+          label="API Key (write-only Vault storage)"
+          value={secretInput}
+          onChangeText={setSecretInput}
+          placeholder="Optional if already configured in Vault"
+          secureTextEntry
+          autoCapitalize="none"
+        />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          <FilterChip label="Tools" active={capTools} onPress={() => setCapTools((v) => !v)} />
+          <FilterChip label="Vision" active={capVision} onPress={() => setCapVision((v) => !v)} />
+          <FilterChip label="Audio (STT/TTS)" active={capAudio} onPress={() => setCapAudio((v) => !v)} />
+          <FilterChip label="Image Gen" active={capImageGen} onPress={() => setCapImageGen((v) => !v)} />
+        </View>
+        <ActionBtn label="Save Provider" tone="primary" busy={savingProvider} onPress={() => void saveProvider()} />
+      </Card>
 
       <Card>
         <SectionTitle title="Recent Model Call Ledger" subtitle="Requested vs served telemetry & latency" />

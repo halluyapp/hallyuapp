@@ -233,6 +233,8 @@ export function LabeledInput({
   placeholder,
   multiline,
   keyboardType,
+  secureTextEntry,
+  autoCapitalize,
 }: {
   label: string;
   value: string;
@@ -240,6 +242,8 @@ export function LabeledInput({
   placeholder?: string;
   multiline?: boolean;
   keyboardType?: 'default' | 'numeric';
+  secureTextEntry?: boolean;
+  autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
 }) {
   return (
     <View style={{ gap: 4 }}>
@@ -253,6 +257,9 @@ export function LabeledInput({
         placeholderTextColor={colors.textTertiary}
         multiline={multiline}
         keyboardType={keyboardType}
+        secureTextEntry={secureTextEntry}
+        autoCapitalize={autoCapitalize}
+        autoCorrect={secureTextEntry || autoCapitalize === 'none' ? false : undefined}
         style={[sharedStyles.input, multiline ? { minHeight: 84, textAlignVertical: 'top' } : null]}
       />
     </View>

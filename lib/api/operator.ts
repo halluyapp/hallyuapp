@@ -50,7 +50,10 @@ export interface OperatorProvider {
   label: string;
   model_id: string;
   base_url?: string;
-  provider_type?: string;
+  provider_type?: 'rork' | 'gemini' | 'openai_compatible' | string;
+  capabilities?: Record<string, boolean> | null;
+  custom_headers?: Record<string, string> | null;
+  has_secret?: boolean;
   enabled: boolean;
   is_default: boolean;
   priority?: number;
@@ -62,6 +65,27 @@ export interface OperatorProvider {
   rpm_limit: number | null;
   notes?: string | null;
   updated_at?: string;
+}
+
+export interface OperatorProviderModelRow {
+  provider_id: string;
+  model_id: string;
+  route_key: string;
+  label: string;
+  tier?: string;
+  enabled: boolean;
+  is_default?: boolean;
+  supports_tools?: boolean;
+  supports_vision?: boolean;
+  supports_audio?: boolean;
+  supports_image_generation?: boolean;
+  health_status?: string;
+}
+
+export interface OperatorRoutingPolicy {
+  allow_fallback?: boolean;
+  routing_policies?: Record<string, string>;
+  [key: string]: unknown;
 }
 
 export interface OperatorUsageRow {
@@ -604,8 +628,9 @@ export const operatorApi = {
   providers: () =>
     callOperatorAdmin<{
       providers: OperatorProvider[];
+      models?: OperatorProviderModelRow[];
       recent_usage: OperatorUsageRow[];
-      routing_policy?: Record<string, unknown>;
+      routing_policy?: OperatorRoutingPolicy;
     }>('providers'),
   probeProvider: (provider: string, model?: string) =>
     callOperatorAdmin<{ ok: boolean; provider: string; model: string; probe: { ok: boolean; status: number; latencyMs: number; detail?: string } }>(
@@ -614,6 +639,29 @@ export const operatorApi = {
     ),
   toggleProvider: (provider: string, enabled: boolean) =>
     callOperatorAdmin<{ ok: boolean }>('provider_toggle', { provider, enabled }),
+  upsertProvider: (input: {
+    provider: string;
+    label: string;
+    provider_type: 'rork' | 'gemini' | 'openai_compatible';
+    base_url: string;
+    model_id: string;
+    enabled?: boolean;
+    priority?: number;
+    capabilities?: Record<string, boolean>;
+    custom_headers?: Record<string, string>;
+    notes?: string;
+  }) =>
+    callOperatorAdmin<{ ok: boolean; provider: string; model_id: string; route_key: string }>(
+      'provider_upsert',
+      input as Record<string, unknown>,
+    ),
+  setProviderSecret: (provider: string, secret: string) =>
+    callOperatorAdmin<{ ok: boolean; provider: string; configured: boolean }>('provider_set_secret', {
+      provider,
+      secret,
+    }),
+  updateProviderRouting: (input: { routing_policies?: Record<string, string>; allow_fallback?: boolean }) =>
+    callOperatorAdmin<{ ok: boolean; routing_policy: OperatorRoutingPolicy }>('routing_update', input as Record<string, unknown>),
   models: () => callOperatorAdmin<{ models: OperatorModelOption[] }>('models'),
   activeModel: () => callOperatorAdmin<{ active: OperatorActiveModelInfo | null }>('active_model'),
   setActiveModel: (provider: string, model: string) =>

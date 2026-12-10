@@ -6,23 +6,37 @@
 // when executing gated writes, write read-back verification, and secret-redacted auditing.
 
 import type { AdminClient } from '../supabase.ts';
-import type { ToolSchema } from './providers.ts';
+import {
+  generateImageWithProvider,
+  type ToolSchema,
+} from './providers.ts';
 import {
   encodeToolName,
   evaluateToolPermission,
   isSafeResearchUrl,
+  isValidProviderId,
   matchesApiToolName,
   redactSecrets,
+  resolveModelRoute,
+  stripHashtagSpam,
   validateCampaignWindows,
   validateExecutionPlan,
   verifyApprovalBinding,
   wrapUntrustedContent,
   type ApprovalRecord,
   type Channel,
+  type ProviderCapabilitySpec,
   type RiskClass,
+  type RoutingPolicyConfig,
 } from './contracts.ts';
 import { asArray, firstRow, restDelete, restInsert, restPatch, restSelect } from './rest.ts';
-import { corroborateClaim, fetchAndExtractPage, fetchEntertainmentNews, fetchTrendingEntertainment } from './research.ts';
+import {
+  corroborateClaim,
+  fetchAndExtractPage,
+  fetchEntertainmentImages,
+  fetchEntertainmentNews,
+  fetchTrendingEntertainment,
+} from './research.ts';
 import type { DepartmentConfig } from './specialists.ts';
 
 export interface Policy {
@@ -119,6 +133,153 @@ async function recordUndo(
   } catch {
     return null;
   }
+}
+
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
+
+function decodeBase64Bytes(b64: string): Uint8Array {
+  const clean = b64.replace(/^data:[^;]+;base64,/, '').trim();
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function uploadStaffImageSource(
+  ctx: ToolContext,
+  source: { url?: string; base64Data?: string; mimeType?: string },
+): Promise<{ storagePath: string; publicUrl: string; mimeType: string; bytes: number }> {
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
+  const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+  if (!supabaseUrl || !serviceKey) {
+    throw new Error('Supabase storage credentials are not configured');
+  }
+
+  let bytes: Uint8Array;
+  let mimeType = (source.mimeType || 'image/jpeg').toLowerCase().split(';')[0].trim();
+
+  if (source.base64Data) {
+    bytes = decodeBase64Bytes(source.base64Data);
+  } else if (source.url) {
+    const safe = isSafeResearchUrl(source.url);
+    if (!safe.ok) throw new Error(`Blocked unsafe media URL: ${safe.reason}`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const res = await fetch(safe.url.toString(), {
+        headers: { 'User-Agent': 'HallyuOperator/3.0 (media-upload; contact: staff@hallyu.app)', Accept: 'image/*' },
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`Media download failed: HTTP ${res.status}`);
+      const hdrMime = (res.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+      if (hdrMime && ALLOWED_IMAGE_MIME_EXT[hdrMime]) mimeType = hdrMime;
+      const contentLen = Number(res.headers.get('content-length') ?? '0');
+      if (contentLen > MAX_IMAGE_BYTES) throw new Error('Image exceeds 8MB limit');
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } finally {
+      clearTimeout(timer);
+    }
+  } else {
+    throw new Error('Image source missing url or base64Data');
+  }
+
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) {
+    throw new Error(`Invalid image payload size (${bytes.byteLength} bytes)`);
+  }
+  const ext = ALLOWED_IMAGE_MIME_EXT[mimeType] ?? 'jpg';
+  const finalMime = ALLOWED_IMAGE_MIME_EXT[mimeType] ? mimeType : 'image/jpeg';
+  const storagePath = `u/${ctx.staffId}/nari_${crypto.randomUUID()}.${ext}`;
+
+  const uploadRes = await fetch(`${supabaseUrl}/storage/v1/object/media/${storagePath}`, {
+    method: 'PUT',
+    headers: {
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
+      'Content-Type': finalMime,
+      'x-upsert': 'false',
+    },
+    body: bytes,
+  });
+  if (!uploadRes.ok) {
+    const errText = await uploadRes.text().catch(() => '');
+    throw new Error(`Storage upload failed HTTP ${uploadRes.status}: ${errText.slice(0, 200)}`);
+  }
+
+  return {
+    storagePath,
+    publicUrl: `${supabaseUrl}/storage/v1/object/public/media/${storagePath}`,
+    mimeType: finalMime,
+    bytes: bytes.byteLength,
+  };
+}
+
+async function loadImageGenerationRoute(explicitProvider?: string | null): Promise<{
+  provider: string;
+  model: string;
+} | null> {
+  const [policyRes, providersRes, modelsRes] = await Promise.all([
+    restSelect('operator_policy', 'select=providers&limit=1'),
+    restSelect('operator_provider', 'select=provider,provider_type,model_id,enabled,health'),
+    restSelect('operator_model', 'select=provider_id,model_id,label,enabled,supports_tools,supports_vision,supports_audio,supports_streaming,supports_json,supports_reasoning,supports_image_generation,context_window,max_output_tokens,cost_tier,health_status'),
+  ]);
+  const pRow = firstRow(policyRes.data) ?? {};
+  const providersCfg = (pRow.providers as Record<string, unknown>) ?? {};
+  const routing = (providersCfg.routing_policies as Record<string, string>) ?? {};
+  const allowFallback = providersCfg.allow_fallback !== false;
+
+  const pHealth = new Map<string, { enabled: boolean; health: string; type: string }>();
+  for (const row of asArray<Record<string, unknown>>(providersRes.data)) {
+    pHealth.set(String(row.provider ?? ''), {
+      enabled: row.enabled !== false,
+      health: String(row.health ?? 'available'),
+      type: String(row.provider_type ?? 'openai_compatible'),
+    });
+  }
+
+  const catalog: ProviderCapabilitySpec[] = [];
+  for (const m of asArray<Record<string, unknown>>(modelsRes.data)) {
+    const pid = String(m.provider_id ?? '');
+    const pState = pHealth.get(pid);
+    catalog.push({
+      provider: pid,
+      providerType: (pState?.type as ProviderCapabilitySpec['providerType']) ?? 'openai_compatible',
+      model: String(m.model_id ?? ''),
+      label: String(m.label ?? ''),
+      supportsTools: m.supports_tools !== false,
+      supportsVision: m.supports_vision === true,
+      supportsAudio: m.supports_audio === true,
+      supportsImageGen: m.supports_image_generation === true || String(m.model_id ?? '').includes('image') || String(m.model_id ?? '').includes('dall') || String(m.model_id ?? '').includes('flux') || pid === 'rork',
+      supportsStreaming: m.supports_streaming !== false,
+      supportsJson: m.supports_json !== false,
+      supportsReasoning: m.supports_reasoning === true,
+      contextWindow: Number(m.context_window ?? 128000),
+      maxOutputTokens: Number(m.max_output_tokens ?? 4096),
+      costTier: (m.cost_tier as ProviderCapabilitySpec['costTier']) ?? 'standard',
+      enabled: m.enabled !== false && (pState?.enabled ?? true),
+      health: pState?.health === 'auth_error' || pState?.health === 'billing_error' ? pState.health : String(m.health_status ?? 'available'),
+    });
+  }
+
+  const policy: RoutingPolicyConfig = {
+    routingPolicies: routing,
+    allowFallback,
+  };
+
+  const decision = resolveModelRoute({
+    explicitProvider: explicitProvider && isValidProviderId(explicitProvider) ? explicitProvider : null,
+    policyKey: 'image_generation',
+    needsImageGen: true,
+    policy,
+    catalog: catalog.filter((c) => c.providerType !== 'gemini'),
+  });
+  return decision.ok ? { provider: decision.servedProvider, model: decision.servedModel } : null;
 }
 
 async function enforceNotificationPolicy(ctx: ToolContext, title: string): Promise<ToolOutcome | null> {
@@ -330,10 +491,16 @@ const handlers: Record<string, Handler> = {
 
   'post.inspect': async (_ctx, input) => {
     const postId = str(input, 'post_id');
-    const res = await restSelect(
-      'posts',
-      `select=id,author_id,title,body,world,type,spoiler,state,visibility,created_at&id=eq.${postId}&limit=1`,
-    );
+    const [res, mediaRes] = await Promise.all([
+      restSelect(
+        'posts',
+        `select=id,author_id,title,body,world,type,spoiler,state,visibility,created_at&id=eq.${postId}&limit=1`,
+      ),
+      restSelect(
+        'post_media',
+        `select=id,kind,storage_path,poster_path,position,width,height&post_id=eq.${postId}&order=position.asc`,
+      ),
+    ]);
     if (!res.ok) return fail('lookup_failed', res.error ?? 'post lookup failed');
     const row = firstRow(res.data);
     if (!row) return fail('not_found', 'post not found');
@@ -341,23 +508,36 @@ const handlers: Record<string, Handler> = {
       ok: true,
       data: {
         ...row,
+        media: asArray(mediaRes.data),
         body_untrusted: wrapUntrustedContent(`post:${postId}`, String(row.body ?? ''), 2000),
       },
     };
   },
 
   'post.draft': async (ctx, input) => {
-    const body = str(input, 'body').trim();
+    const keepTags = input.keep_hashtags === true;
+    const body = stripHashtagSpam(str(input, 'body'), { keepHashtags: keepTags });
+    const title = stripHashtagSpam(str(input, 'title', ''), { keepHashtags: keepTags });
     if (!body) return fail('empty_body', 'draft body is required');
+    const mediaRefs: Array<Record<string, unknown>> = [];
+    if (typeof input.image_url === 'string' && input.image_url.trim()) {
+      mediaRefs.push({ url: input.image_url.trim(), kind: 'image' });
+    }
+    if (Array.isArray(input.media_urls)) {
+      for (const u of input.media_urls) {
+        if (typeof u === 'string' && u.trim()) mediaRefs.push({ url: u.trim(), kind: 'image' });
+      }
+    }
     const res = await restInsert('operator_post_draft', {
       author_id: ctx.staffId,
       created_by_task_id: ctx.taskId,
       conversation_id: ctx.conversationId,
       world: str(input, 'world', '') || null,
       post_type: str(input, 'type', 'post'),
-      title: str(input, 'title', '') || null,
+      title: title || null,
       body: body.slice(0, 4000),
-      hashtags: Array.isArray(input.hashtags) ? input.hashtags : [],
+      hashtags: keepTags && Array.isArray(input.hashtags) ? input.hashtags.slice(0, 3) : [],
+      media_refs: mediaRefs,
       status: 'draft',
     });
     if (!res.ok) return fail('draft_failed', res.error ?? 'draft creation failed');
@@ -366,19 +546,90 @@ const handlers: Record<string, Handler> = {
   },
 
   'post.create': async (ctx, input) => {
-    const body = str(input, 'body').trim();
+    const keepTags = input.keep_hashtags === true;
+    const body = stripHashtagSpam(str(input, 'body'), { keepHashtags: keepTags });
+    const title = stripHashtagSpam(str(input, 'title', ''), { keepHashtags: keepTags });
     if (!body) return fail('empty_body', 'post body is empty');
-    const data = await rpc(ctx, 'operator_create_post', {
-      p_title: str(input, 'title', '') || null,
+    const cleanHashtags = keepTags && Array.isArray(input.hashtags)
+      ? input.hashtags.filter((h): h is string => typeof h === 'string' && h.trim().length > 1 && !/^those$/i.test(h.trim())).slice(0, 3)
+      : [];
+
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_create_post', {
+      p_title: title || null,
       p_body: body.slice(0, 4000),
       p_type: str(input, 'type', 'post'),
       p_world: str(input, 'world', '') || null,
       p_kind: null,
       p_spoiler: str(input, 'spoiler', 'none') || 'none',
       p_visibility: 'public',
-      p_hashtags: Array.isArray(input.hashtags) ? input.hashtags : [],
+      p_hashtags: cleanHashtags,
     });
-    return { ok: true, data };
+
+    const postId = String(data?.post_id ?? '');
+    const attachedMedia: Array<unknown> = [];
+    const storagePaths = Array.isArray(input.storage_paths)
+      ? input.storage_paths.filter((s): s is string => typeof s === 'string' && s.startsWith(`u/${ctx.staffId}/`))
+      : [];
+    const imageUrls = [
+      ...(typeof input.image_url === 'string' && input.image_url.trim() ? [input.image_url.trim()] : []),
+      ...(Array.isArray(input.image_urls) ? input.image_urls.filter((u): u is string => typeof u === 'string' && Boolean(u.trim())) : []),
+    ].slice(0, 4);
+
+    if (postId) {
+      let position = 0;
+      for (const path of storagePaths.slice(0, 4)) {
+        try {
+          const attached = await rpc(ctx, 'operator_attach_post_media', {
+            p_post_id: postId,
+            p_storage_path: path,
+            p_kind: 'image',
+            p_position: position++,
+          });
+          attachedMedia.push(attached);
+        } catch {
+          // non-fatal per media attachment
+        }
+      }
+
+      if (imageUrls.length === 0 && storagePaths.length === 0 && typeof input.generate_image_prompt === 'string' && input.generate_image_prompt.trim()) {
+        const gen = await handlers['image.generate'](ctx, {
+          prompt: input.generate_image_prompt.trim(),
+          aspect_ratio: str(input, 'aspect_ratio', '16:9'),
+        });
+        const genPath = (gen.data as Record<string, unknown> | undefined)?.storage_path;
+        if (gen.ok && typeof genPath === 'string') {
+          try {
+            const attached = await rpc(ctx, 'operator_attach_post_media', {
+              p_post_id: postId,
+              p_storage_path: genPath,
+              p_kind: 'image',
+              p_position: position++,
+            });
+            attachedMedia.push(attached);
+          } catch {
+            // keep post published even if attachment failed
+          }
+        }
+      }
+
+      for (const rawUrl of imageUrls) {
+        if (position >= 4) break;
+        try {
+          const uploaded = await uploadStaffImageSource(ctx, { url: rawUrl });
+          const attached = await rpc(ctx, 'operator_attach_post_media', {
+            p_post_id: postId,
+            p_storage_path: uploaded.storagePath,
+            p_kind: 'image',
+            p_position: position++,
+          });
+          attachedMedia.push(attached);
+        } catch {
+          // keep post published if one external image URL fails validation/download
+        }
+      }
+    }
+
+    return { ok: true, data: { ...data, media: attachedMedia } };
   },
 
   'post.edit': async (ctx, input) => {
@@ -449,7 +700,7 @@ const handlers: Record<string, Handler> = {
 
   'comment.reply': async (ctx, input) => {
     const commentId = str(input, 'comment_id');
-    const body = str(input, 'body').trim();
+    const body = stripHashtagSpam(str(input, 'body'));
     if (!body) return fail('empty_body', 'reply body is empty');
     const parent = await restSelect('comments', `select=id,post_id,author_id&id=eq.${commentId}&limit=1`);
     const parentRow = firstRow(parent.data);
@@ -497,8 +748,8 @@ const handlers: Record<string, Handler> = {
       return fail('invalid_poll', 'poll requires 2 to 4 options');
     }
     if (!postId) {
-      const postBody = str(input, 'body').trim() || question;
-      const postTitle = str(input, 'title').trim() || question.slice(0, 110);
+      const postBody = stripHashtagSpam(str(input, 'body')) || question;
+      const postTitle = stripHashtagSpam(str(input, 'title')) || question.slice(0, 110);
       const world = str(input, 'world').trim() || 'kdrama';
       const created = await rpc<Record<string, unknown>>(ctx, 'operator_create_post', {
         p_title: postTitle,
@@ -847,6 +1098,56 @@ const handlers: Record<string, Handler> = {
         retrieved_at: page.retrievedAt,
       },
     };
+  },
+
+  'research.images': async (_ctx, input) => {
+    const query = str(input, 'query').trim();
+    if (query.length < 2) return fail('invalid_query', 'image search query is too short');
+    const world = str(input, 'world', '');
+    const limit = Math.min(Math.max(num(input, 'limit', 6), 1), 12);
+    const res = await fetchEntertainmentImages({ query, world, limit });
+    if (!res.ok) return fail('no_images_found', `no verified images found for "${query}"`);
+    return { ok: true, data: { query: res.query, items: res.items } };
+  },
+
+  'image.generate': async (ctx, input) => {
+    const prompt = str(input, 'prompt').trim();
+    if (prompt.length < 4) return fail('invalid_prompt', 'image generation prompt must be at least 4 characters');
+    const style = str(input, 'style', '').trim();
+    const fullPrompt = style ? `${prompt}. Style: ${style}` : prompt;
+    const explicitProvider = str(input, 'provider', '').trim() || null;
+    const route = await loadImageGenerationRoute(explicitProvider);
+    if (!route) {
+      return fail(
+        'no_image_provider',
+        'No image generation provider is configured. Use research.images for real drama stills/posters or add an OpenAI-compatible image provider in Control Center.',
+      );
+    }
+    try {
+      const generated = await generateImageWithProvider({
+        provider: route.provider,
+        model: route.model,
+        prompt: fullPrompt,
+        aspectRatio: str(input, 'aspect_ratio', '16:9'),
+      });
+      const uploaded = await uploadStaffImageSource(ctx, {
+        base64Data: generated.base64Data,
+        mimeType: generated.mimeType,
+      });
+      return {
+        ok: true,
+        data: {
+          storage_path: uploaded.storagePath,
+          public_url: uploaded.publicUrl,
+          mime_type: uploaded.mimeType,
+          provider: generated.provider,
+          model: generated.model,
+          verified: true,
+        },
+      };
+    } catch (error) {
+      return fail('image_generation_failed', (error as Error).message);
+    }
   },
 
   'research.save': async (_ctx, input) => {

@@ -1,6 +1,10 @@
+// GENERATED FILE — do not edit by hand.
+// Source: supabase/functions/operator-admin/index.ts (plus its imports from supabase/functions/_shared).
+// Regenerate with: node scripts/build-operator-bundles.mjs
 // supabase/functions/_shared/supabase.ts
-var SUPABASE_URL = (Deno.env.get("SUPABASE_URL") ?? "").replace(/\/$/, "");
-var SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+var globalEnv = typeof Deno !== "undefined" ? Deno.env : { get: (k) => process.env[k] ?? "" };
+var SUPABASE_URL = (globalEnv.get("SUPABASE_URL") ?? "").replace(/\/$/, "");
+var SERVICE_ROLE_KEY = globalEnv.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 var QueryBuilder = class {
   constructor(table) {
     this.table = table;
@@ -182,9 +186,55 @@ function errorResponse(message, status = 400) {
 }
 
 // supabase/functions/_shared/operator/contracts.ts
-var VALID_PROVIDERS = /* @__PURE__ */ new Set(["rork"]);
+var PROVIDER_SLUG_RE = /^[a-z0-9_.-]{2,48}$/;
 function isValidProviderId(value) {
-  return typeof value === "string" && VALID_PROVIDERS.has(value);
+  return typeof value === "string" && PROVIDER_SLUG_RE.test(value.trim().toLowerCase());
+}
+function isPrivateIpv4(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const octets = m.slice(1, 5).map(Number);
+  if (octets.some((o) => o < 0 || o > 255)) return true;
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+function isSafeResearchUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, reason: "invalid_url" };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { ok: false, reason: "unsupported_scheme" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: "embedded_credentials_disallowed" };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host === "metadata.google.internal") {
+    return { ok: false, reason: "internal_hostname_blocked" };
+  }
+  if (isPrivateIpv4(host)) {
+    return { ok: false, reason: "private_ipv4_blocked" };
+  }
+  if (host === "::1" || host === "::" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80") || host.startsWith("::ffff:")) {
+    return { ok: false, reason: "private_ipv6_blocked" };
+  }
+  return { ok: true, url: parsed };
+}
+function isSafeProviderBaseUrl(rawUrl) {
+  const safe = isSafeResearchUrl(rawUrl);
+  if (!safe.ok) return safe;
+  if (safe.url.protocol !== "https:") {
+    return { ok: false, reason: "https_required_for_providers" };
+  }
+  return safe;
 }
 function redactSecrets(input) {
   return input.replace(/sbp_[0-9a-fA-F]{16,}/g, "[REDACTED_SBP_TOKEN]").replace(/sk-[a-zA-Z0-9_-]{12,}/g, "[REDACTED_API_KEY]").replace(/coa_[a-zA-Z0-9_-]{12,}/g, "[REDACTED_COARENA_KEY]").replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_GOOGLE_KEY]").replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED_TOKEN]").replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, "[REDACTED_JWT]");
@@ -240,89 +290,15 @@ function validateCampaignWindows(input) {
   return { valid: true };
 }
 
-// supabase/functions/_shared/operator/providers.ts
-var ProviderError = class extends Error {
-  provider;
-  status;
-  code;
-  retryable;
-  constructor(provider, message, status, code, retryable) {
-    super(redactSecrets(message));
-    this.name = "ProviderError";
-    this.provider = provider;
-    this.status = status;
-    this.code = code;
-    this.retryable = retryable;
-  }
-};
-var TOOLKIT_BASE = (Deno.env.get("TOOLKIT_URL") ?? Deno.env.get("EXPO_PUBLIC_TOOLKIT_URL") ?? "https://toolkit.rork.com").replace(/\/+$/, "");
-var PROVIDERS = {
-  rork: { id: "rork", baseUrl: `${TOOLKIT_BASE}/v2/vercel/v1`, apiKeyEnv: "EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY", protocol: "openai_compatible" }
-};
-async function vaultCredential(provider) {
-  const url = (Deno.env.get("SUPABASE_URL") ?? "").trim();
-  const serviceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
-  if (!url || !serviceKey) return null;
-  try {
-    const response = await fetch(`${url}/rest/v1/rpc/operator_provider_secret`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`
-      },
-      body: JSON.stringify({ p_provider: provider })
-    });
-    if (!response.ok) return null;
-    const value = await response.json();
-    return typeof value === "string" && value.trim() ? value.trim() : null;
-  } catch {
-    return null;
-  }
-}
-async function providerCredential(provider) {
-  const runtime = PROVIDERS[provider];
-  const envKey = (Deno.env.get(runtime.apiKeyEnv) ?? "").trim();
-  if (envKey) return envKey;
-  const vaultKey = await vaultCredential(provider);
-  if (vaultKey) return vaultKey;
-  throw new ProviderError(provider, `${runtime.apiKeyEnv} is not configured`, 0, "missing_credential", false);
-}
-async function probeProvider(provider, model) {
-  const runtime = PROVIDERS[provider];
-  const startedAt = Date.now();
-  try {
-    const apiKey = await providerCredential(provider);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15e3);
-    let response;
-    try {
-      response = await fetch(`${runtime.baseUrl}/models`, {
-        method: "GET",
-        headers: { Authorization: `Bearer ${apiKey}` },
-        signal: controller.signal
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    const latencyMs = Date.now() - startedAt;
-    if (response.ok) return { ok: true, status: response.status, detail: `verified (${model})`, latencyMs };
-    const text = (await response.text().catch(() => "")).slice(0, 160);
-    return { ok: false, status: response.status, detail: redactSecrets(text) || `HTTP ${response.status}`, latencyMs };
-  } catch (error) {
-    const latencyMs = Date.now() - startedAt;
-    if (error instanceof ProviderError) {
-      return { ok: false, status: error.status, detail: `${error.code}: ${error.message.slice(0, 160)}`, latencyMs };
-    }
-    return { ok: false, status: 0, detail: redactSecrets(error.message.slice(0, 160)), latencyMs };
-  }
-}
-
 // supabase/functions/_shared/operator/rest.ts
-var SUPABASE_URL2 = (Deno.env.get("SUPABASE_URL") ?? "").replace(/\/$/, "");
-var SERVICE_ROLE_KEY2 = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+var restGlobalEnv = typeof Deno !== "undefined" ? Deno.env : { get: (k) => process.env[k] ?? "" };
+var SUPABASE_URL2 = (restGlobalEnv.get("SUPABASE_URL") ?? "").replace(/\/$/, "");
+var SERVICE_ROLE_KEY2 = restGlobalEnv.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 function asArray(value) {
   return Array.isArray(value) ? value : [];
+}
+function asRecord(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 function firstRow(data) {
   if (Array.isArray(data)) return data[0] ?? null;
@@ -389,7 +365,7 @@ async function resolveCallerIdentity(token) {
       const profile = await admin.from("profiles").select("id,role,handle,display_name,account_status").eq("auth_sub", user.id).limit(1);
       row = asArray(profile.data)[0];
       if (!row) {
-        const link = await admin.from("profile_auth_links").select("profile_id").eq("auth_user_id", user.id).limit(1);
+        const link = await admin.from("profile_auth_links").select("profile_id").eq("auth_sub", user.id).limit(1);
         const linkedId = asArray(link.data)[0]?.profile_id;
         if (typeof linkedId === "string" && linkedId.length > 0) {
           const linkedProfile = await admin.from("profiles").select("id,role,handle,display_name,account_status").eq("id", linkedId).limit(1);
@@ -430,6 +406,166 @@ async function resolveAdminCaller(token) {
   if (!identity) return null;
   if (identity.role !== "admin" && identity.role !== "ceo") return null;
   return identity;
+}
+
+// supabase/functions/_shared/operator/providers.ts
+var ProviderError = class extends Error {
+  provider;
+  status;
+  code;
+  retryable;
+  constructor(provider, message, status, code, retryable) {
+    super(redactSecrets(message));
+    this.name = "ProviderError";
+    this.provider = provider;
+    this.status = status;
+    this.code = code;
+    this.retryable = retryable;
+  }
+};
+var TOOLKIT_BASE = (Deno.env.get("TOOLKIT_URL") ?? Deno.env.get("EXPO_PUBLIC_TOOLKIT_URL") ?? "https://toolkit.rork.com").replace(/\/+$/, "");
+var GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta";
+var STATIC_FALLBACKS = {
+  rork: {
+    id: "rork",
+    providerType: "rork",
+    baseUrl: `${TOOLKIT_BASE}/v2/vercel/v1`,
+    customHeaders: {},
+    capabilities: { chat: true, tools: true, vision: true, audio: true, stt: true, tts: true, image_generation: true },
+    enabled: true
+  },
+  gemini: {
+    id: "gemini",
+    providerType: "gemini",
+    baseUrl: GEMINI_DEFAULT_BASE,
+    customHeaders: {},
+    capabilities: { chat: true, tools: true, vision: true, audio: true, stt: true, tts: true, image_generation: false },
+    enabled: true
+  }
+};
+var runtimeCache = null;
+var CACHE_TTL_MS = 15e3;
+function clearProviderCache() {
+  runtimeCache = null;
+}
+function sanitizeCustomHeaders(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const blocked = /* @__PURE__ */ new Set(["host", "content-length", "authorization", "x-goog-api-key", "cookie", "connection"]);
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.trim();
+    if (!key || blocked.has(key.toLowerCase())) continue;
+    if (typeof v === "string" && v.trim()) {
+      out[key] = v.trim().slice(0, 500);
+    }
+  }
+  return out;
+}
+async function loadProviderRuntime(provider, forceRefresh = false) {
+  const slug = provider.trim().toLowerCase();
+  const now = Date.now();
+  if (!forceRefresh && runtimeCache && now - runtimeCache.loadedAt < CACHE_TTL_MS) {
+    const cached = runtimeCache.map.get(slug);
+    if (cached) return cached;
+  }
+  const res = await restSelect(
+    "operator_provider",
+    "select=provider,provider_type,base_url,custom_headers,capabilities,enabled"
+  );
+  if (res.ok && Array.isArray(res.data)) {
+    const map = /* @__PURE__ */ new Map();
+    for (const row of asArray(res.data)) {
+      const id = String(row.provider ?? "").trim().toLowerCase();
+      if (!id) continue;
+      const pTypeRaw = String(row.provider_type ?? (id === "gemini" ? "gemini" : id === "rork" ? "rork" : "openai_compatible"));
+      const providerType = pTypeRaw === "gemini" ? "gemini" : pTypeRaw === "rork" ? "rork" : "openai_compatible";
+      const defaultBase = providerType === "gemini" ? GEMINI_DEFAULT_BASE : providerType === "rork" ? `${TOOLKIT_BASE}/v2/vercel/v1` : "";
+      const rawUrl = String(row.base_url ?? defaultBase).trim().replace(/\/+$/, "");
+      const capsObj = row.capabilities && typeof row.capabilities === "object" && !Array.isArray(row.capabilities) ? row.capabilities : {};
+      map.set(id, {
+        id,
+        providerType,
+        baseUrl: rawUrl || defaultBase,
+        customHeaders: sanitizeCustomHeaders(row.custom_headers),
+        capabilities: capsObj,
+        enabled: row.enabled !== false
+      });
+    }
+    runtimeCache = { loadedAt: now, map };
+    const found = map.get(slug);
+    if (found) return found;
+  }
+  if (STATIC_FALLBACKS[slug]) return STATIC_FALLBACKS[slug];
+  throw new ProviderError(slug, `unknown provider: ${slug}`, 0, "unknown_provider", false);
+}
+async function vaultCredential(provider) {
+  const url = (Deno.env.get("SUPABASE_URL") ?? "").trim();
+  const serviceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
+  if (!url || !serviceKey) return null;
+  try {
+    const response = await fetch(`${url}/rest/v1/rpc/operator_provider_secret`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`
+      },
+      body: JSON.stringify({ p_provider: provider })
+    });
+    if (!response.ok) return null;
+    const value = await response.json();
+    return typeof value === "string" && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+async function providerCredential(provider) {
+  const slug = provider.trim().toLowerCase();
+  const vaultKey = await vaultCredential(slug);
+  if (vaultKey) return vaultKey;
+  if (slug === "rork") {
+    const envKey = (Deno.env.get("EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY") ?? "").trim();
+    if (envKey) return envKey;
+  }
+  if (slug === "gemini") {
+    const envKey = (Deno.env.get("GEMINI_API_KEY") ?? "").trim();
+    if (envKey) return envKey;
+  }
+  const dynamicEnv = `${slug.replace(/[^a-z0-9]+/gi, "_").toUpperCase()}_API_KEY`;
+  const customEnv = (Deno.env.get(dynamicEnv) ?? "").trim();
+  if (customEnv) return customEnv;
+  throw new ProviderError(slug, `No API key configured for provider "${slug}"`, 0, "missing_credential", false);
+}
+async function probeProvider(provider, model) {
+  const startedAt = Date.now();
+  try {
+    const runtime = await loadProviderRuntime(provider, true);
+    const safeBase = isSafeProviderBaseUrl(runtime.baseUrl);
+    if (!safeBase.ok) {
+      return { ok: false, status: 0, detail: `blocked url: ${safeBase.reason}`, latencyMs: Date.now() - startedAt };
+    }
+    const apiKey = await providerCredential(runtime.id);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15e3);
+    let response;
+    try {
+      const url = `${runtime.baseUrl.replace(/\/+$/, "")}/models`;
+      const headers = runtime.providerType === "gemini" ? { "x-goog-api-key": apiKey, "User-Agent": "aistudio-build", ...runtime.customHeaders } : { Authorization: `Bearer ${apiKey}`, ...runtime.customHeaders };
+      response = await fetch(url, { method: "GET", headers, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+    const latencyMs = Date.now() - startedAt;
+    if (response.ok) return { ok: true, status: response.status, detail: `verified (${model})`, latencyMs };
+    const text = (await response.text().catch(() => "")).slice(0, 160);
+    return { ok: false, status: response.status, detail: redactSecrets(text) || `HTTP ${response.status}`, latencyMs };
+  } catch (error) {
+    const latencyMs = Date.now() - startedAt;
+    if (error instanceof ProviderError) {
+      return { ok: false, status: error.status, detail: `${error.code}: ${error.message.slice(0, 160)}`, latencyMs };
+    }
+    return { ok: false, status: 0, detail: redactSecrets(error.message.slice(0, 160)), latencyMs };
+  }
 }
 
 // supabase/functions/operator-admin/index.ts
@@ -1006,18 +1142,34 @@ Deno.serve(async (request) => {
         return jsonResponse({ ok: true });
       }
       case "providers": {
-        const [provRes, usageRes, policyRes] = await Promise.all([
+        const [provRes, modRes, usageRes, policyRes] = await Promise.all([
           restSelect("operator_provider", "select=*&order=priority.asc"),
+          restSelect("operator_model", "select=provider_id,model_id,route_key,label,tier,enabled,is_default,supports_tools,supports_vision,supports_audio,supports_image_generation,health_status&order=sort_order.asc"),
           restSelect("operator_provider_usage", "select=provider,model,served_model,outcome,input_tokens,output_tokens,total_tokens,latency_ms,substituted,substitution_reason,fallback_from_provider,created_at&order=created_at.desc&limit=200"),
           restSelect("operator_policy", "select=providers&limit=1")
         ]);
+        const provList = asArray(provRes.ok ? provRes.data : []);
+        const secretFlags = await Promise.all(
+          provList.map(async (p) => {
+            const slug = String(p.provider ?? "");
+            try {
+              await providerCredential(slug);
+              return [slug, true];
+            } catch {
+              return [slug, false];
+            }
+          })
+        );
+        const secretMap = new Map(secretFlags);
         return jsonResponse({
-          providers: provRes.ok ? provRes.data ?? [] : [],
+          providers: provList.map((p) => ({ ...p, has_secret: secretMap.get(String(p.provider ?? "")) === true })),
+          models: modRes.ok ? modRes.data ?? [] : [],
           recent_usage: usageRes.ok ? usageRes.data ?? [] : [],
           routing_policy: firstRow(policyRes.data)?.providers ?? {}
         });
       }
       case "provider_probe": {
+        clearProviderCache();
         const providerRaw = String(body.provider ?? "");
         if (!isValidProviderId(providerRaw)) return errorResponse("valid provider required", 400);
         const provLookup = await restSelect("operator_provider", `select=model_id&provider=eq.${providerRaw}&limit=1`);
@@ -1031,6 +1183,7 @@ Deno.serve(async (request) => {
         return jsonResponse({ ok: true, provider: providerRaw, model, probe });
       }
       case "provider_toggle": {
+        clearProviderCache();
         const providerRaw = String(body.provider ?? "");
         if (!isValidProviderId(providerRaw) || typeof body.enabled !== "boolean") {
           return errorResponse("provider and boolean enabled required", 400);
@@ -1041,6 +1194,145 @@ Deno.serve(async (request) => {
         });
         if (!res.ok) return errorResponse(res.error ?? "provider toggle failed", 500);
         return jsonResponse({ ok: true });
+      }
+      case "provider_upsert": {
+        clearProviderCache();
+        const slug = String(body.provider ?? "").trim().toLowerCase();
+        if (!isValidProviderId(slug)) {
+          return errorResponse("provider slug must be 2\u201348 lowercase letters, numbers, dots, underscores, or hyphens", 400);
+        }
+        const label = String(body.label ?? slug).trim().slice(0, 100);
+        const modelId = String(body.model_id ?? "").trim().slice(0, 160);
+        if (!modelId) return errorResponse("default model_id is required", 400);
+        const pTypeRaw = String(body.provider_type ?? (slug === "gemini" ? "gemini" : slug === "rork" ? "rork" : "openai_compatible"));
+        const providerType = pTypeRaw === "gemini" ? "gemini" : pTypeRaw === "rork" ? "rork" : "openai_compatible";
+        const baseUrl = String(body.base_url ?? "").trim().replace(/\/+$/, "");
+        const safe = isSafeProviderBaseUrl(baseUrl);
+        if (!safe.ok) return errorResponse(`Invalid base URL: ${safe.reason}`, 400);
+        const caps = asRecord(body.capabilities);
+        const capabilities = {
+          chat: caps.chat !== false,
+          tools: caps.tools !== false,
+          vision: caps.vision === true,
+          streaming: caps.streaming !== false,
+          json: caps.json !== false,
+          reasoning: caps.reasoning === true,
+          audio: caps.audio === true || caps.stt === true || caps.tts === true,
+          stt: caps.stt === true,
+          tts: caps.tts === true,
+          image_generation: caps.image_generation === true
+        };
+        const customHeaders = body.custom_headers && typeof body.custom_headers === "object" && !Array.isArray(body.custom_headers) ? body.custom_headers : {};
+        const existing = await restSelect("operator_provider", `select=provider&provider=eq.${encodeURIComponent(slug)}&limit=1`);
+        const rowPayload = {
+          provider: slug,
+          label,
+          model_id: modelId,
+          base_url: baseUrl,
+          provider_type: providerType,
+          capabilities,
+          custom_headers: customHeaders,
+          priority: typeof body.priority === "number" ? Math.trunc(body.priority) : 20,
+          enabled: body.enabled !== false,
+          notes: body.notes ? String(body.notes).slice(0, 300) : `Custom ${providerType} adapter`,
+          updated_at: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        const upRes = firstRow(existing.data) ? await restPatch("operator_provider", `provider=eq.${encodeURIComponent(slug)}`, rowPayload) : await restInsert("operator_provider", { ...rowPayload, is_default: false, health: "unknown" });
+        if (!upRes.ok) return errorResponse(upRes.error ?? "provider save failed", 500);
+        const routeKey = `${slug}:${modelId}`;
+        const existingModel = await restSelect("operator_model", `select=id&route_key=eq.${encodeURIComponent(routeKey)}&limit=1`);
+        const modelPayload = {
+          provider_id: slug,
+          model_id: modelId,
+          route_key: routeKey,
+          label: `${label} \xB7 ${modelId}`,
+          tier: capabilities.reasoning ? "reasoning_pro" : "standard",
+          enabled: body.enabled !== false,
+          supports_tools: capabilities.tools,
+          supports_vision: capabilities.vision,
+          supports_streaming: capabilities.streaming,
+          supports_json: capabilities.json,
+          supports_reasoning: capabilities.reasoning,
+          supports_audio: capabilities.audio,
+          supports_image_generation: capabilities.image_generation,
+          health_status: "unknown",
+          updated_at: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        if (firstRow(existingModel.data)) {
+          await restPatch("operator_model", `route_key=eq.${encodeURIComponent(routeKey)}`, modelPayload);
+        } else {
+          await restInsert("operator_model", { ...modelPayload, is_default: false });
+        }
+        await admin.rpc("operator_audit_write", {
+          p_action: "provider.upserted",
+          p_outcome: "succeeded",
+          p_actor: caller.profileId,
+          p_actor_type: "admin",
+          p_resource_type: "provider",
+          p_resource_id: slug,
+          p_details: { provider_type: providerType, model_id: modelId, base_url: baseUrl }
+        });
+        return jsonResponse({ ok: true, provider: slug, model_id: modelId, route_key: routeKey });
+      }
+      case "provider_set_secret": {
+        clearProviderCache();
+        const slug = String(body.provider ?? "").trim().toLowerCase();
+        if (!isValidProviderId(slug)) return errorResponse("valid provider required", 400);
+        const secret = typeof body.secret === "string" ? body.secret.trim() : "";
+        if (secret.length > 0 && secret.length < 8) {
+          return errorResponse("API key must be at least 8 characters (or empty to clear)", 400);
+        }
+        const res = await admin.rpc("operator_set_provider_secret", {
+          p_provider: slug,
+          p_secret: secret,
+          p_actor: caller.profileId
+        });
+        if (res.error) return errorResponse(redactSecrets(res.error.message), 400);
+        return jsonResponse({ ok: true, provider: slug, configured: secret.length > 0 });
+      }
+      case "routing_update": {
+        clearProviderCache();
+        const polRes = await restSelect("operator_policy", "select=providers&limit=1");
+        const currentProviders = asRecord(firstRow(polRes.data)?.providers);
+        const currentRoutes = asRecord(currentProviders.routing_policies);
+        const incomingRoutes = asRecord(body.routing_policies);
+        const mergedRoutes = { ...currentRoutes };
+        for (const key of [
+          "primary_reasoning",
+          "secondary_fallback",
+          "fast_classification",
+          "research",
+          "vision",
+          "voice",
+          "stt",
+          "tts",
+          "image_generation"
+        ]) {
+          if (typeof incomingRoutes[key] === "string" && incomingRoutes[key].trim()) {
+            mergedRoutes[key] = incomingRoutes[key].trim();
+          }
+        }
+        const updatedProviders = {
+          ...currentProviders,
+          ...typeof body.allow_fallback === "boolean" ? { allow_fallback: body.allow_fallback } : {},
+          routing_policies: mergedRoutes
+        };
+        const patchRes = await restPatch("operator_policy", "id=eq.true", {
+          providers: updatedProviders,
+          updated_at: (/* @__PURE__ */ new Date()).toISOString(),
+          updated_by: caller.profileId
+        });
+        if (!patchRes.ok) return errorResponse(patchRes.error ?? "routing update failed", 500);
+        await admin.rpc("operator_audit_write", {
+          p_action: "provider.routing.updated",
+          p_outcome: "succeeded",
+          p_actor: caller.profileId,
+          p_actor_type: "admin",
+          p_resource_type: "operator_policy",
+          p_resource_id: "providers",
+          p_details: { routing_keys: Object.keys(incomingRoutes) }
+        });
+        return jsonResponse({ ok: true, routing_policy: updatedProviders });
       }
       case "set_active_model": {
         const provider = String(body.provider ?? "");
@@ -1235,6 +1527,67 @@ Deno.serve(async (request) => {
           counts[key] = (counts[key] ?? 0) + 1;
         }
         return jsonResponse({ providers: providers.data ?? [], workers: workers.data ?? [], task_counts: counts });
+      }
+      case "undo_list": {
+        const limit = Math.min(Math.max(Number(body.limit ?? 60), 1), 150);
+        const res = await restSelect(
+          "operator_undo_log",
+          `select=id,actor_id,task_id,tool_name,entity_type,entity_id,summary,snapshot,restored_at,restored_by,created_at&order=created_at.desc&limit=${limit}`
+        );
+        if (!res.ok) return errorResponse(res.error ?? "failed loading undo log", 500);
+        return jsonResponse({ entries: res.data ?? [] });
+      }
+      case "undo_restore": {
+        const undoId = String(body.undo_id ?? "").trim();
+        if (!undoId) return errorResponse("undo_id required", 400);
+        const res = await admin.rpc("operator_restore_undo", {
+          p_undo_id: undoId,
+          p_actor: caller.profileId
+        });
+        if (res.error) return errorResponse(res.error.message, 400);
+        return jsonResponse({ ok: true, result: res.data });
+      }
+      case "schedule_run_now": {
+        const name = String(body.name ?? "").trim();
+        if (!name) return errorResponse("schedule name required", 400);
+        const schedRes = await restSelect("operator_schedule", `select=*&name=eq.${encodeURIComponent(name)}&limit=1`);
+        const sched = firstRow(schedRes.data);
+        if (!sched) return errorResponse("schedule not found", 404);
+        const task = await admin.rpc("operator_create_task", {
+          p_task_type: String(sched.task_type ?? "research"),
+          p_input: { ...asRecord(sched.payload), schedule_name: name, channel: "system_schedule", manual_trigger: true },
+          p_conversation: null,
+          p_requester: caller.profileId,
+          p_destination_type: null,
+          p_destination_id: null,
+          p_idempotency_key: `manual:${name}:${Date.now()}`,
+          p_priority: 2,
+          p_source_event: null
+        });
+        if (task.error) return errorResponse(task.error.message, 500);
+        await restPatch("operator_schedule", `id=eq.${String(sched.id)}`, {
+          last_run_at: (/* @__PURE__ */ new Date()).toISOString(),
+          last_task_id: task.data,
+          last_status: "triggered_now"
+        });
+        await admin.rpc("operator_redispatch_queued", { p_limit: 3 }).catch(() => 0);
+        return jsonResponse({ ok: true, task_id: task.data });
+      }
+      case "delete_chat_history": {
+        const threadId = body.thread_id ? String(body.thread_id).trim() : "";
+        if (threadId) {
+          const res2 = await admin.rpc("operator_delete_nari_thread", { p_thread_id: threadId, p_actor: caller.profileId });
+          if (res2.error) return errorResponse(res2.error.message, 400);
+          return jsonResponse({ ok: true, result: res2.data });
+        }
+        const targetProfile = body.profile_id ? String(body.profile_id).trim() : caller.profileId;
+        const res = await admin.rpc("operator_clear_dm_history", {
+          p_profile_a: targetProfile,
+          p_profile_b: "a1111111-1111-4111-8111-111111111111",
+          p_actor: caller.profileId
+        });
+        if (res.error) return errorResponse(res.error.message, 400);
+        return jsonResponse({ ok: true, result: res.data });
       }
       default:
         return errorResponse(`unknown action: ${action || "(none)"}`, 400);

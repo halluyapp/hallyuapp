@@ -3738,6 +3738,7 @@ export type Database = {
           provider_type: string;
           capabilities: Json;
           priority: number;
+          custom_headers: Json;
           provider: string;
           label: string;
           model_id: string;
@@ -3757,6 +3758,7 @@ export type Database = {
           provider_type?: string;
           capabilities?: Json;
           priority?: number;
+          custom_headers?: Json;
           provider: string;
           label: string;
           model_id: string;
@@ -3776,6 +3778,7 @@ export type Database = {
           provider_type?: string;
           capabilities?: Json;
           priority?: number;
+          custom_headers?: Json;
           provider?: string;
           label?: string;
           model_id?: string;
@@ -4174,6 +4177,7 @@ export type Database = {
           supports_tools: boolean;
           supports_vision: boolean;
           supports_audio: boolean;
+          supports_image_generation: boolean;
           cost_tier: string;
           tier: string;
           updated_at: string;
@@ -4204,6 +4208,7 @@ export type Database = {
           supports_tools?: boolean;
           supports_vision?: boolean;
           supports_audio?: boolean;
+          supports_image_generation?: boolean;
           cost_tier?: string;
           tier?: string;
           updated_at?: string;
@@ -4234,6 +4239,7 @@ export type Database = {
           supports_tools?: boolean;
           supports_vision?: boolean;
           supports_audio?: boolean;
+          supports_image_generation?: boolean;
           cost_tier?: string;
           tier?: string;
           updated_at?: string;

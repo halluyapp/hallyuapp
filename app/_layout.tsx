@@ -5,6 +5,8 @@
 // so a release-mode JS exception can never silently kill the process. See lib/crash.ts.
 import '../lib/textEncoding';
 import '../lib/crash';
+import '../lib/webFonts';
+import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFonts } from 'expo-font';
 import { Stack, usePathname, useRootNavigationState, useRouter } from 'expo-router';
@@ -63,6 +65,7 @@ const FONT_GATE_MS = 1200;
 
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({
+    ...Ionicons.font,
     'Pretendard-Regular': require('../assets/fonts/Pretendard-Regular.otf'),
     'Pretendard-Medium': require('../assets/fonts/Pretendard-Medium.otf'),
     'Pretendard-SemiBold': require('../assets/fonts/Pretendard-SemiBold.otf'),

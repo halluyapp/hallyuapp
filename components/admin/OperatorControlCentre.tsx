@@ -18,7 +18,9 @@ import {
   type OperatorOverview,
   type OperatorPolicy,
   type OperatorProvider,
+  type OperatorProviderModelRow,
   type OperatorResearchItem,
+  type OperatorRoutingPolicy,
   type OperatorSchedule,
   type OperatorTool,
   type OperatorTask,
@@ -62,7 +64,13 @@ interface CentreData {
   automations?: { schedules: OperatorSchedule[]; research: OperatorResearchItem[] };
   intelligence?: { analytics: OperatorAnalytics | null; usage: OperatorUsageRow[]; tasks: Array<Record<string, unknown>> };
   memory?: { memories: OperatorMemoryItem[]; knowledge: OperatorKnowledgeItem[] };
-  providers?: { providers: OperatorProvider[]; recent_usage: OperatorUsageRow[]; models: OperatorModelOption[] };
+  providers?: {
+    providers: OperatorProvider[];
+    providerModels?: OperatorProviderModelRow[];
+    recent_usage: OperatorUsageRow[];
+    routing_policy?: OperatorRoutingPolicy;
+    models: OperatorModelOption[];
+  };
   tools?: OperatorTool[];
   audit?: { entries: OperatorAuditEntry[]; undoEntries: OperatorUndoEntry[] };
   settings?: { policy: OperatorPolicy | null; workers: OperatorWorker[]; constitutions: OperatorConstitutionVersion[] };
@@ -136,7 +144,16 @@ export function OperatorControlCentre() {
             operatorApi.providers(),
             operatorApi.models().catch(() => ({ models: [] as OperatorModelOption[] })),
           ]);
-          setData((prev) => ({ ...prev, providers: { ...provRes, models: modelsRes.models ?? [] } }));
+          setData((prev) => ({
+            ...prev,
+            providers: {
+              providers: provRes.providers ?? [],
+              providerModels: provRes.models ?? [],
+              recent_usage: provRes.recent_usage ?? [],
+              routing_policy: provRes.routing_policy,
+              models: modelsRes.models ?? [],
+            },
+          }));
           break;
         }
         case 'tools': {
@@ -339,6 +356,8 @@ export function OperatorControlCentre() {
             <ProvidersSection
               providers={data.providers?.providers ?? []}
               models={data.providers?.models ?? []}
+              providerModels={data.providers?.providerModels ?? []}
+              routingPolicy={data.providers?.routing_policy}
               recentUsage={data.providers?.recent_usage ?? []}
               onReload={() => reloadCurrent()}
             />
