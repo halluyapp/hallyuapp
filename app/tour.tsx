@@ -10,7 +10,7 @@ export default function TourScreen() {
   const auth = useAuth();
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.canvas }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.canvas }} edges={[]}>
       <HallyuMotionTour
         onClose={() => {
           if (router.canGoBack()) {
@@ -20,6 +20,7 @@ export default function TourScreen() {
           }
         }}
         onGetStarted={() => router.push('/(auth)/sign-up')}
+        onSignIn={() => router.push('/(auth)/sign-in')}
         onOpenFeed={() => {
           if (auth.status !== 'signedIn') {
             auth.continueAsGuest();
