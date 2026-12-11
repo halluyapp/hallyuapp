@@ -247,9 +247,9 @@ export function ShareCardModal({
           <Button label="Share" icon="share-social-outline" onPress={handleSystemShare} style={{ flex: 1 }} />
           {post && onSaveImage ? (
             <Button
-              label="Save image"
+              label={post.video ? 'Save video' : 'Save image'}
               variant="secondary"
-              icon="camera-outline"
+              icon={post.video ? 'videocam-outline' : 'camera-outline'}
               onPress={() => {
                 haptic.select();
                 onClose();

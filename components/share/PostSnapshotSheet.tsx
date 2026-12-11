@@ -1,16 +1,25 @@
 import { Ionicons } from '@expo/vector-icons';
+import { ResizeMode, Video } from 'expo-av';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as MediaLibrary from 'expo-media-library';
-import React, { useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { captureRef } from 'react-native-view-shot';
 import { colors, fonts, radius, space } from '../../constants/theme';
+import { normalizeMediaUrl } from '../../lib/api/client';
 import { recordPostShare } from '../../lib/api/features';
+import { refreshSignedUrl } from '../../lib/api/media';
 import { extractOstFromBody } from '../../lib/api/ost';
 import { compact } from '../../lib/format';
 import { haptic } from '../../lib/hooks';
+import { saveVideo } from '../../lib/media';
 import type { Drama, Post, User } from '../../lib/model';
+import {
+  buildExportFilename,
+  exportBrandedPostVideoWeb,
+  resolvePostVideoUri,
+} from '../../lib/videoCardExport';
 import { VerificationSeal } from '../recognition/VerificationSeal';
 import { Avatar } from '../ui/Avatar';
 import { Button } from '../ui/Button';
@@ -28,6 +37,7 @@ export interface PostSnapshotSheetProps {
 }
 
 type CardThemeKey = 'obsidian' | 'crimson' | 'editorial';
+type ExportMode = 'video' | 'image';
 
 interface CardTheme {
   key: CardThemeKey;
@@ -94,14 +104,54 @@ function validUri(v: unknown): v is string {
 }
 
 /**
- * "Save as image": renders the post as a sleek, X-style branded snapshot card with theme choices,
- * multi-image & video-poster support, poll preview, and one-tap PNG download / photo-library save.
+ * X-style "Save post as image / video": renders the post as a sleek branded Hallyu card with
+ * Obsidian/Cinema/Paper themes, full un-truncated post copy, OST & drama metadata, and one-tap
+ * export — downloading as a real branded video (.mp4/.webm) when the post has a video, or as a
+ * high-resolution PNG image for text/photo posts.
  */
 export function PostSnapshotSheet({ visible, onClose, post, author, drama }: PostSnapshotSheetProps) {
   const toast = useToast();
   const cardRef = useRef<View>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exportPct, setExportPct] = useState(0);
   const [themeKey, setThemeKey] = useState<CardThemeKey>('obsidian');
+  const [previewMuted, setPreviewMuted] = useState(true);
+
+  const initialVideoUri = useMemo(() => {
+    const raw = resolvePostVideoUri(post);
+    return raw ? (normalizeMediaUrl(raw) ?? raw) : null;
+  }, [post]);
+  const [activeVideoUri, setActiveVideoUri] = useState<string | null>(initialVideoUri);
+  const resolvedVideoUri = activeVideoUri ?? initialVideoUri;
+  const hasVideo = Boolean(resolvedVideoUri || post.video?.storagePath);
+  const [mode, setMode] = useState<ExportMode>(hasVideo ? 'video' : 'image');
+
+  useEffect(() => {
+    setActiveVideoUri(initialVideoUri);
+  }, [initialVideoUri]);
+
+  useEffect(() => {
+    if (visible) {
+      setMode(hasVideo ? 'video' : 'image');
+      setExportPct(0);
+      setPreviewMuted(true);
+      const storageTarget = post.video?.storagePath;
+      if (storageTarget && (!initialVideoUri || !validUri(initialVideoUri))) {
+        let cancelled = false;
+        void refreshSignedUrl(storageTarget, true).then((fresh) => {
+          if (!cancelled && fresh) setActiveVideoUri(fresh);
+        });
+        return () => {
+          cancelled = true;
+        };
+      }
+    } else if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+  }, [visible, hasVideo, post.video?.storagePath, initialVideoUri]);
+
   const theme = CARD_THEMES.find((t) => t.key === themeKey) ?? CARD_THEMES[0];
 
   const photos = useMemo(
@@ -119,7 +169,112 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
     [post.reactions],
   );
 
-  const save = async () => {
+  const statsLabel = useMemo(
+    () =>
+      [
+        reactionTotal > 0
+          ? `${compact(reactionTotal)} ${reactionTotal === 1 ? 'reaction' : 'reactions'}`
+          : null,
+        post.commentCount > 0
+          ? `${compact(post.commentCount)} ${post.commentCount === 1 ? 'reply' : 'replies'}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    [reactionTotal, post.commentCount],
+  );
+
+  const cancelExport = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setBusy(false);
+    setExportPct(0);
+  };
+
+  const saveVideoCard = async () => {
+    if ((!resolvedVideoUri && !post.video?.storagePath) || busy) return;
+    setBusy(true);
+    setExportPct(2);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      let playableUri = resolvedVideoUri;
+      if ((!playableUri || !validUri(playableUri)) && post.video?.storagePath) {
+        const fresh = await refreshSignedUrl(post.video.storagePath, true);
+        if (fresh) {
+          playableUri = fresh;
+          setActiveVideoUri(fresh);
+        }
+      }
+      if (!playableUri || !validUri(playableUri)) {
+        throw new Error('Sign in to download this member video.');
+      }
+      if (Platform.OS === 'web') {
+        const stem = buildExportFilename(author?.handle, post.id, 'mp4').replace(/\.mp4$/, '');
+        const res = await exportBrandedPostVideoWeb({
+          videoUri: playableUri,
+          posterUri: videoPoster,
+          authorName: author?.displayName ?? 'Hallyu member',
+          authorHandle: author?.handle ?? 'member',
+          authorAvatarUrl: author?.avatarUrl ?? null,
+          verified: Boolean(author?.verified || author?.verificationTier),
+          rating: post.rating ?? null,
+          heading: heading ?? null,
+          body: cleanSnapshotBody || null,
+          ostLabel: snapshotOst ? `${snapshotOst.title} · ${snapshotOst.artist}` : null,
+          dramaLabel: drama ? `${drama.title} (${drama.year})` : null,
+          dateLabel: formatSnapshotDate(post.createdAt),
+          statsLabel: statsLabel || null,
+          filenameStem: stem,
+          theme: {
+            ...theme,
+            accent: colors.accent,
+            warm: colors.warm,
+          },
+          onProgress: (pct) => setExportPct(pct),
+          signal: controller.signal,
+        });
+        toast.show({
+          message:
+            res.mode === 'branded_video'
+              ? `Branded post video downloaded (.${res.ext})`
+              : 'Video downloaded to your device',
+          icon: 'videocam-outline',
+          tone: 'success',
+        });
+      } else {
+        const res = await saveVideo({
+          key: post.video?.key ?? playableUri,
+          url: playableUri,
+          postId: post.id,
+          onProgress: (p) => setExportPct(p.percent),
+        });
+        toast.show({
+          message: res.already ? 'Video is already saved to your device' : 'Saved video to your device',
+          icon: 'videocam-outline',
+          tone: 'success',
+        });
+      }
+      haptic.success();
+      void recordPostShare(post.id, 'save_video').catch(() => {});
+      onClose();
+    } catch (err) {
+      if (err instanceof Error && err.message === 'ABORTED') {
+        toast.show({ message: 'Video export cancelled' });
+      } else {
+        toast.show({
+          message: err instanceof Error ? err.message : 'Could not save the video',
+          tone: 'danger',
+        });
+      }
+    } finally {
+      abortRef.current = null;
+      setBusy(false);
+      setExportPct(0);
+    }
+  };
+
+  const saveImageCard = async () => {
     if (!cardRef.current || busy) return;
     setBusy(true);
     try {
@@ -144,13 +299,13 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
             backgroundColor: theme.canvasBg,
             scale,
             logging: false,
-            ignoreElements: (el) => el.tagName === 'IMG',
+            ignoreElements: (el) => el.tagName === 'IMG' || el.tagName === 'VIDEO',
           });
         }
         const dataUri = canvas.toDataURL('image/png');
         const a = document.createElement('a');
         a.href = dataUri;
-        a.download = `hallyu-${author?.handle ?? 'post'}-${post.id.slice(0, 8)}.png`;
+        a.download = buildExportFilename(author?.handle, post.id, 'png');
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -172,190 +327,309 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
     }
   };
 
+  const isVideoMode = hasVideo && mode === 'video';
+  const sheetTitle = isVideoMode ? 'Save post as video' : 'Save post as image';
+  const sheetSubtitle = isVideoMode
+    ? 'Same Hallyu card format · exports as playable video'
+    : 'Ready to share anywhere';
+
+  const primaryButtonLabel = isVideoMode
+    ? busy
+      ? exportPct > 0
+        ? `Rendering video… ${exportPct}%`
+        : 'Preparing video…'
+      : Platform.OS === 'web'
+        ? 'Download branded video'
+        : 'Save video to device'
+    : busy
+      ? 'Rendering image…'
+      : Platform.OS === 'web'
+        ? 'Download PNG image'
+        : 'Save to photo library';
+
+  const stickyFooter = (
+    <View style={styles.footerWrap}>
+      {busy && isVideoMode ? (
+        <View style={styles.progressWrap}>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${Math.max(4, exportPct)}%` }]} />
+          </View>
+          <View style={styles.progressRow}>
+            <Text variant="caption" tone="secondary">
+              Encoding video with audio & card branding…
+            </Text>
+            <Pressable onPress={cancelExport} hitSlop={8}>
+              <Text variant="caption" style={{ color: colors.accent, fontFamily: fonts.semibold }}>
+                Cancel
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+      <Button
+        label={primaryButtonLabel}
+        icon={isVideoMode ? 'videocam-outline' : 'download-outline'}
+        loading={busy}
+        block
+        onPress={() => void (isVideoMode ? saveVideoCard() : saveImageCard())}
+      />
+    </View>
+  );
+
   return (
-    <Sheet visible={visible} onClose={onClose} title="Save post as image" subtitle="Ready to share anywhere">
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+    <Sheet
+      visible={visible}
+      onClose={busy ? cancelExport : onClose}
+      title={sheetTitle}
+      subtitle={sheetSubtitle}
+      footer={stickyFooter}
+    >
+      <View style={styles.scrollContent}>
         <View style={styles.container}>
-        {/* Theme selector */}
-        <View style={styles.themeRow} accessibilityRole="tablist">
-          {CARD_THEMES.map((item) => {
-            const active = item.key === themeKey;
-            return (
+          {/* Format switcher when post contains video */}
+          {hasVideo ? (
+            <View style={styles.themeRow} accessibilityRole="tablist">
               <Pressable
-                key={item.key}
                 onPress={() => {
+                  if (busy) return;
                   haptic.select();
-                  setThemeKey(item.key);
+                  setMode('video');
                 }}
                 accessibilityRole="tab"
-                accessibilityLabel={`${item.label} theme`}
-                accessibilityState={{ selected: active }}
-                style={[styles.themeBtn, active ? styles.themeBtnActive : null]}
+                accessibilityLabel="Export as video card"
+                accessibilityState={{ selected: mode === 'video' }}
+                style={[styles.themeBtn, mode === 'video' ? styles.themeBtnActive : null]}
               >
-                <View style={[styles.themeSwatch, { backgroundColor: item.gradient[0], borderColor: item.border }]} />
-                <Text variant="label" tone={active ? 'primary' : 'secondary'}>
-                  {item.label}
+                <Ionicons
+                  name="videocam"
+                  size={15}
+                  color={mode === 'video' ? colors.accent : colors.textSecondary}
+                />
+                <Text variant="label" tone={mode === 'video' ? 'primary' : 'secondary'}>
+                  Video card
                 </Text>
               </Pressable>
-            );
-          })}
-        </View>
-
-        {/* Exportable card */}
-        <View ref={cardRef} collapsable={false} style={[styles.canvas, { backgroundColor: theme.canvasBg, borderColor: theme.border }]}>
-          <LinearGradient colors={theme.gradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.card}>
-            <View style={styles.authorRow}>
-              <Avatar uri={author?.avatarUrl} name={author?.displayName ?? 'Member'} size="md" />
-              <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                  <Text variant="label" numberOfLines={1} style={{ fontFamily: fonts.bold, color: theme.textPrimary, fontSize: 15 }}>
-                    {author?.displayName ?? 'Hallyu member'}
-                  </Text>
-                  <VerificationSeal tier={author?.verificationTier} verified={author?.verified} size={14} />
-                </View>
-                <Text variant="caption" numberOfLines={1} style={{ color: theme.textTertiary }}>
-                  @{author?.handle ?? 'member'}
-                </Text>
-              </View>
-              {post.rating ? (
-                <View style={styles.rating}>
-                  <Ionicons name="star" size={13} color={colors.warm} />
-                  <Text variant="label" style={{ color: colors.warm }} numeric>
-                    {post.rating.toFixed(1)}/10
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-
-            {heading ? (
-              <Text variant="title" style={{ fontFamily: fonts.bold, color: theme.textPrimary, fontSize: 19, lineHeight: 25 }}>
-                {heading}
-              </Text>
-            ) : null}
-
-            {cleanSnapshotBody ? (
-              <Text
-                variant="body"
-                style={[
-                  styles.body,
-                  cleanSnapshotBody.length > 700 ? styles.bodyLong : null,
-                  { color: theme.textPrimary, fontFamily: fonts.medium },
-                ]}
+              <Pressable
+                onPress={() => {
+                  if (busy) return;
+                  haptic.select();
+                  setMode('image');
+                }}
+                accessibilityRole="tab"
+                accessibilityLabel="Export as image card"
+                accessibilityState={{ selected: mode === 'image' }}
+                style={[styles.themeBtn, mode === 'image' ? styles.themeBtnActive : null]}
               >
-                {cleanSnapshotBody}
-              </Text>
-            ) : null}
+                <Ionicons
+                  name="image-outline"
+                  size={15}
+                  color={mode === 'image' ? colors.textPrimary : colors.textSecondary}
+                />
+                <Text variant="label" tone={mode === 'image' ? 'primary' : 'secondary'}>
+                  Still image
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
 
-            {snapshotOst ? (
-              <View style={[styles.dramaRow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-                <Ionicons name="musical-notes" size={16} color={colors.accent} />
-                <View style={{ flex: 1 }}>
-                  <Text variant="label" numberOfLines={1} style={{ color: theme.textPrimary }}>
-                    {snapshotOst.title}
+          {/* Theme selector */}
+          <View style={styles.themeRow} accessibilityRole="tablist">
+            {CARD_THEMES.map((item) => {
+              const active = item.key === themeKey;
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => {
+                    if (busy) return;
+                    haptic.select();
+                    setThemeKey(item.key);
+                  }}
+                  accessibilityRole="tab"
+                  accessibilityLabel={`${item.label} theme`}
+                  accessibilityState={{ selected: active }}
+                  style={[styles.themeBtn, active ? styles.themeBtnActive : null]}
+                >
+                  <View style={[styles.themeSwatch, { backgroundColor: item.gradient[0], borderColor: item.border }]} />
+                  <Text variant="label" tone={active ? 'primary' : 'secondary'}>
+                    {item.label}
                   </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {/* Exportable card */}
+          <View ref={cardRef} collapsable={false} style={[styles.canvas, { backgroundColor: theme.canvasBg, borderColor: theme.border }]}>
+            <LinearGradient colors={theme.gradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.card}>
+              <View style={styles.authorRow}>
+                <Avatar uri={author?.avatarUrl} name={author?.displayName ?? 'Member'} size="md" />
+                <View style={{ flex: 1 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                    <Text variant="label" numberOfLines={1} style={{ fontFamily: fonts.bold, color: theme.textPrimary, fontSize: 15 }}>
+                      {author?.displayName ?? 'Hallyu member'}
+                    </Text>
+                    <VerificationSeal tier={author?.verificationTier} verified={author?.verified} size={14} />
+                  </View>
                   <Text variant="caption" numberOfLines={1} style={{ color: theme.textTertiary }}>
-                    {snapshotOst.artist} · OST
+                    @{author?.handle ?? 'member'}
                   </Text>
                 </View>
-              </View>
-            ) : null}
-
-            {photos.length === 1 ? (
-              <ExpoImage source={{ uri: photos[0] }} style={styles.imageSingle} contentFit="cover" />
-            ) : photos.length > 1 ? (
-              <View style={styles.imageGrid}>
-                {photos.map((uri, idx) => (
-                  <ExpoImage key={`${uri}-${idx}`} source={{ uri }} style={styles.imageTile} contentFit="cover" />
-                ))}
-              </View>
-            ) : videoPoster ? (
-              <View style={styles.videoWrap}>
-                <ExpoImage source={{ uri: videoPoster }} style={styles.imageSingle} contentFit="cover" />
-                <View style={styles.videoPlayBadge}>
-                  <Ionicons name="play" size={18} color="#fff" />
-                </View>
-              </View>
-            ) : null}
-
-            {post.poll ? (
-              <View style={[styles.pollBox, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-                <Text variant="label" style={{ color: theme.textPrimary, marginBottom: 4 }}>
-                  {post.poll.question}
-                </Text>
-                {post.poll.options.slice(0, 4).map((opt, i) => {
-                  const total = post.poll?.totalVotes || 0;
-                  const votes = post.poll?.counts?.[i] ?? 0;
-                  const pct = total > 0 ? Math.round((votes / total) * 100) : 0;
-                  return (
-                    <View key={`${opt}-${i}`} style={styles.pollRow}>
-                      <Text variant="caption" numberOfLines={1} style={{ flex: 1, color: theme.textSecondary }}>
-                        {opt}
-                      </Text>
-                      {total > 0 ? (
-                        <Text variant="caption" style={{ color: theme.textTertiary }} numeric>
-                          {pct}%
-                        </Text>
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </View>
-            ) : null}
-
-            {drama ? (
-              <View style={[styles.dramaRow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-                <Poster drama={drama} width={44} rounded={radius.xs} />
-                <View style={{ flex: 1 }}>
-                  <Text variant="label" numberOfLines={1} style={{ color: theme.textPrimary }}>
-                    {drama.title}
-                  </Text>
-                  <Text variant="caption" style={{ color: theme.textTertiary }}>
-                    {drama.year}
-                    {drama.rating ? ` · ★ ${drama.rating.toFixed(1)}` : ''}
-                  </Text>
-                </View>
-              </View>
-            ) : null}
-
-            <View style={[styles.footer, { borderTopColor: theme.border }]}>
-              <View style={{ gap: 2 }}>
-                <Text variant="caption" style={{ color: theme.textTertiary }}>
-                  {formatSnapshotDate(post.createdAt)}
-                </Text>
-                {reactionTotal > 0 || post.commentCount > 0 ? (
-                  <Text variant="caption" style={{ color: theme.textSecondary }} numeric>
-                    {[
-                      reactionTotal > 0
-                        ? `${compact(reactionTotal)} ${reactionTotal === 1 ? 'reaction' : 'reactions'}`
-                        : null,
-                      post.commentCount > 0
-                        ? `${compact(post.commentCount)} ${post.commentCount === 1 ? 'reply' : 'replies'}`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </Text>
+                {post.rating ? (
+                  <View style={styles.rating}>
+                    <Ionicons name="star" size={13} color={colors.warm} />
+                    <Text variant="label" style={{ color: colors.warm }} numeric>
+                      {post.rating.toFixed(1)}/10
+                    </Text>
+                  </View>
                 ) : null}
               </View>
-              <View style={styles.brand}>
-                <Text variant="overline" style={{ color: theme.textPrimary, letterSpacing: 1.6, fontFamily: fonts.extrabold }}>
-                  HALLYU
-                </Text>
-                <View style={styles.brandDot} />
-              </View>
-            </View>
-          </LinearGradient>
-        </View>
 
-        <Button
-          label={busy ? 'Rendering image…' : Platform.OS === 'web' ? 'Download PNG image' : 'Save to photo library'}
-          icon="download-outline"
-          loading={busy}
-          block
-          onPress={() => void save()}
-        />
+              {heading ? (
+                <Text variant="title" style={{ fontFamily: fonts.bold, color: theme.textPrimary, fontSize: 19, lineHeight: 25 }}>
+                  {heading}
+                </Text>
+              ) : null}
+
+              {cleanSnapshotBody ? (
+                <Text
+                  variant="body"
+                  style={[
+                    styles.body,
+                    cleanSnapshotBody.length > 700 ? styles.bodyLong : null,
+                    { color: theme.textPrimary, fontFamily: fonts.medium },
+                  ]}
+                >
+                  {cleanSnapshotBody}
+                </Text>
+              ) : null}
+
+              {snapshotOst ? (
+                <View style={[styles.dramaRow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                  <Ionicons name="musical-notes" size={16} color={colors.accent} />
+                  <View style={{ flex: 1 }}>
+                    <Text variant="label" numberOfLines={1} style={{ color: theme.textPrimary }}>
+                      {snapshotOst.title}
+                    </Text>
+                    <Text variant="caption" numberOfLines={1} style={{ color: theme.textTertiary }}>
+                      {snapshotOst.artist} · OST
+                    </Text>
+                  </View>
+                </View>
+              ) : null}
+
+              {hasVideo && isVideoMode && resolvedVideoUri ? (
+                <View style={styles.videoWrap}>
+                  <Video
+                    source={{ uri: resolvedVideoUri }}
+                    posterSource={videoPoster ? { uri: videoPoster } : undefined}
+                    usePoster={Boolean(videoPoster)}
+                    style={styles.videoPreview}
+                    resizeMode={ResizeMode.COVER}
+                    shouldPlay={visible && !busy}
+                    isLooping
+                    isMuted={previewMuted}
+                  />
+                  <Pressable
+                    onPress={() => {
+                      haptic.light();
+                      setPreviewMuted((m) => !m);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={previewMuted ? 'Unmute preview' : 'Mute preview'}
+                    style={styles.videoMuteBadge}
+                  >
+                    <Ionicons
+                      name={previewMuted ? 'volume-mute' : 'volume-high'}
+                      size={15}
+                      color="#fff"
+                    />
+                  </Pressable>
+                  <View style={styles.videoFormatTag}>
+                    <Ionicons name="videocam" size={11} color="#fff" />
+                    <Text variant="caption" style={{ color: '#fff', fontSize: 11, fontFamily: fonts.semibold }}>
+                      VIDEO
+                    </Text>
+                  </View>
+                </View>
+              ) : photos.length === 1 ? (
+                <ExpoImage source={{ uri: photos[0] }} style={styles.imageSingle} contentFit="cover" />
+              ) : photos.length > 1 ? (
+                <View style={styles.imageGrid}>
+                  {photos.map((uri, idx) => (
+                    <ExpoImage key={`${uri}-${idx}`} source={{ uri }} style={styles.imageTile} contentFit="cover" />
+                  ))}
+                </View>
+              ) : videoPoster ? (
+                <View style={styles.videoWrap}>
+                  <ExpoImage source={{ uri: videoPoster }} style={styles.imageSingle} contentFit="cover" />
+                  <View style={styles.videoPlayBadge}>
+                    <Ionicons name="play" size={18} color="#fff" />
+                  </View>
+                </View>
+              ) : null}
+
+              {post.poll ? (
+                <View style={[styles.pollBox, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                  <Text variant="label" style={{ color: theme.textPrimary, marginBottom: 4 }}>
+                    {post.poll.question}
+                  </Text>
+                  {post.poll.options.slice(0, 4).map((opt, i) => {
+                    const total = post.poll?.totalVotes || 0;
+                    const votes = post.poll?.counts?.[i] ?? 0;
+                    const pct = total > 0 ? Math.round((votes / total) * 100) : 0;
+                    return (
+                      <View key={`${opt}-${i}`} style={styles.pollRow}>
+                        <Text variant="caption" numberOfLines={1} style={{ flex: 1, color: theme.textSecondary }}>
+                          {opt}
+                        </Text>
+                        {total > 0 ? (
+                          <Text variant="caption" style={{ color: theme.textTertiary }} numeric>
+                            {pct}%
+                          </Text>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {drama ? (
+                <View style={[styles.dramaRow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                  <Poster drama={drama} width={44} rounded={radius.xs} />
+                  <View style={{ flex: 1 }}>
+                    <Text variant="label" numberOfLines={1} style={{ color: theme.textPrimary }}>
+                      {drama.title}
+                    </Text>
+                    <Text variant="caption" style={{ color: theme.textTertiary }}>
+                      {drama.year}
+                      {drama.rating ? ` · ★ ${drama.rating.toFixed(1)}` : ''}
+                    </Text>
+                  </View>
+                </View>
+              ) : null}
+
+              <View style={[styles.footer, { borderTopColor: theme.border }]}>
+                <View style={{ gap: 2 }}>
+                  <Text variant="caption" style={{ color: theme.textTertiary }}>
+                    {formatSnapshotDate(post.createdAt)}
+                  </Text>
+                  {statsLabel ? (
+                    <Text variant="caption" style={{ color: theme.textSecondary }} numeric>
+                      {statsLabel}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={styles.brand}>
+                  <Text variant="overline" style={{ color: theme.textPrimary, letterSpacing: 1.6, fontFamily: fonts.extrabold }}>
+                    HALLYU
+                  </Text>
+                  <View style={styles.brandDot} />
+                </View>
+              </View>
+            </LinearGradient>
+          </View>
         </View>
-      </ScrollView>
+      </View>
     </Sheet>
   );
 }
@@ -369,6 +643,12 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 500,
     gap: space.x4,
+  },
+  footerWrap: {
+    width: '100%',
+    maxWidth: 500,
+    alignSelf: 'center',
+    gap: space.x3,
   },
   themeRow: {
     flexDirection: 'row',
@@ -411,7 +691,8 @@ const styles = StyleSheet.create({
   imageSingle: { width: '100%', aspectRatio: 4 / 3, borderRadius: radius.md },
   imageGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   imageTile: { width: '48.5%', aspectRatio: 4 / 3, borderRadius: radius.sm },
-  videoWrap: { position: 'relative' },
+  videoWrap: { position: 'relative', borderRadius: radius.md, overflow: 'hidden', backgroundColor: '#000' },
+  videoPreview: { width: '100%', aspectRatio: 16 / 10, borderRadius: radius.md },
   videoPlayBadge: {
     position: 'absolute',
     right: 12,
@@ -422,6 +703,29 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.68)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  videoMuteBadge: {
+    position: 'absolute',
+    right: 10,
+    bottom: 10,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoFormatTag: {
+    position: 'absolute',
+    left: 10,
+    top: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: 'rgba(0,0,0,0.7)',
   },
   pollBox: {
     padding: space.x3,
@@ -453,4 +757,21 @@ const styles = StyleSheet.create({
   },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   brandDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent },
+  progressWrap: { gap: 6 },
+  progressTrack: {
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: colors.surface2,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: colors.accent,
+    borderRadius: 3,
+  },
+  progressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
 });

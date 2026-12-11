@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { hasModeratorAccess } from '../lib/roles';
 import { formatClock } from '../lib/watchRules';
 import { ShareCardModal } from '../components/share/ShareCardModal';
+import { PostSnapshotSheet } from '../components/share/PostSnapshotSheet';
 import { VideoAccessSheet } from '../components/video/VideoAccessSheet';
 import { normalizeMediaUrl } from '../lib/api/client';
 import { fetchVideoAccessStatus, type VideoAccessStatus } from '../lib/api/features';
@@ -204,6 +205,7 @@ function ShortItem({
   const [menu, setMenu] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [replyText, setReplyText] = useState('');
   const [failed, setFailed] = useState(false);
   const [videoUri, setVideoUri] = useState<string | undefined>(() => normalizeMediaUrl(post.video?.url));
@@ -434,7 +436,7 @@ function ShortItem({
         </View>
       ) : null}
 
-      <Animated.View style={[styles.rail, { bottom: bottomPad + 8, opacity: chrome }]} pointerEvents={chromeVisible ? 'auto' : 'none'}>
+      <Animated.View style={[styles.rail, { bottom: bottomPad + 8, zIndex: 6 }]} pointerEvents="auto">
         <Pressable onPress={() => router.push(`/user/${author?.handle}`)} accessibilityRole="button" accessibilityLabel={`Open ${author?.displayName}`}>
           <Avatar uri={author?.avatarUrl} avatarPath={author?.avatarPath} name={author?.displayName ?? '?'} size={44} ring />
         </Pressable>
@@ -457,6 +459,17 @@ function ShortItem({
         </Pressable>
         <Pressable onPress={() => require('save posts', () => { dispatch({ type: 'save', postId: post.id }); toast.show({ message: isSaved(post.id) ? 'Removed from saved' : 'Saved', aboveTabBar: false }); })} style={styles.railItem} accessibilityRole="button" accessibilityLabel={isSaved(post.id) ? 'Unsave' : 'Save'}>
           <Ionicons name={isSaved(post.id) ? 'bookmark' : 'bookmark-outline'} size={26} color={colors.onMedia} />
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            haptic.light();
+            setSnapshotOpen(true);
+          }}
+          style={styles.railItem}
+          accessibilityRole="button"
+          accessibilityLabel="Save short as video"
+        >
+          <Ionicons name="videocam-outline" size={25} color={colors.onMedia} />
         </Pressable>
         <Pressable
           onPress={() => {
@@ -617,9 +630,28 @@ function ShortItem({
         onClose={() => setShareOpen(false)}
         post={post}
         drama={drama}
+        author={author}
+        onSaveImage={() => setSnapshotOpen(true)}
+      />
+
+      <PostSnapshotSheet
+        visible={snapshotOpen}
+        onClose={() => setSnapshotOpen(false)}
+        post={post}
+        author={author}
+        drama={drama}
       />
 
       <Sheet visible={menu} onClose={() => setMenu(false)} title="This short">
+        <SheetRow
+          icon="videocam-outline"
+          label="Save as video"
+          detail="A branded video card of this short"
+          onPress={() => {
+            setMenu(false);
+            setSnapshotOpen(true);
+          }}
+        />
         <SheetRow icon="open-outline" label="Open as post" onPress={() => { setMenu(false); router.push(`/post/${post.id}`); }} />
         <SheetRow icon={muted ? 'volume-high-outline' : 'volume-mute-outline'} label={muted ? 'Unmute' : 'Mute'} onPress={() => { setMenu(false); onToggleMute(); }} />
         {author ? <SheetRow icon="person-remove-outline" label={`Mute @${author.handle}`} onPress={() => { setMenu(false); dispatch({ type: 'muteUser', userId: author.id, on: true }); toast.show({ message: `Muted @${author.handle}`, aboveTabBar: false }); }} /> : null}

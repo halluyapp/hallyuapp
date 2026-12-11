@@ -34,6 +34,14 @@ import {
   parseOstParam,
   serializeOstParam,
 } from '../lib/api/ost';
+import {
+  buildExportFilename,
+  computeVideoCardLayout,
+  pickSupportedVideoMimeType,
+  resolvePostVideoUri,
+  toEvenDimension,
+  wrapCanvasLines,
+} from '../lib/videoCardExport';
 
 test('syncReconcile: detects deleted, removed, and hidden server posts', () => {
   assert.equal(isServerPostRemoved('DELETE', 'active'), true);
@@ -224,4 +232,45 @@ test('ost helpers: round-trips soundtrack markers cleanly without leaking raw pa
   const restored = parseOstParam(param);
   assert.equal(restored?.title, 'Stay With Me');
 });
+
+test('videoCardExport: prefers MP4 when supported, falls back to WebM, and builds clean filenames', () => {
+  const mp4 = pickSupportedVideoMimeType((m) => m.startsWith('video/mp4'));
+  assert.equal(mp4.ext, 'mp4');
+
+  const webm = pickSupportedVideoMimeType((m) => m === 'video/webm;codecs=vp9,opus');
+  assert.equal(webm.ext, 'webm');
+  assert.equal(webm.mimeType, 'video/webm;codecs=vp9,opus');
+
+  const fallback = pickSupportedVideoMimeType(() => false);
+  assert.equal(fallback.ext, 'webm');
+
+  assert.equal(buildExportFilename('@Mina Kim!', 'post_123456789', 'mp4'), 'hallyu-minakim-post_123.mp4');
+  assert.equal(resolvePostVideoUri({ video: { url: 'https://cdn.hallyu.app/clip.mp4', duration: 12 } }), 'https://cdn.hallyu.app/clip.mp4');
+  assert.equal(resolvePostVideoUri({ video: undefined }), null);
+});
+
+test('videoCardExport: preserves 100% of long post text and guarantees even encoder dimensions', () => {
+  const longText =
+    'Episode 14 broke every single expectation we had since the pilot. '.repeat(14) +
+    '\n\nFinal verdict: best Korean thriller cinematography of 2026.';
+  const lines = wrapCanvasLines(longText, 48);
+  const rejoined = lines.filter(Boolean).join(' ');
+  assert.ok(rejoined.includes('best Korean thriller cinematography of 2026.'));
+  assert.ok(lines.length >= 16);
+
+  assert.equal(toEvenDimension(721) % 2, 0);
+  const layout = computeVideoCardLayout({
+    width: 721,
+    heading: 'Episode 14 Breakdown',
+    body: longText,
+    videoAspectRatio: 16 / 9,
+    hasOst: true,
+    hasDrama: true,
+  });
+  assert.equal(layout.width % 2, 0);
+  assert.equal(layout.height % 2, 0);
+  assert.ok(layout.videoRect.y > layout.bodyY, 'video viewport must sit cleanly below full post copy');
+  assert.ok(layout.footerY > layout.videoRect.y + layout.videoRect.h, 'footer must sit below video and metadata');
+});
+
 

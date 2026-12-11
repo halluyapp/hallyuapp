@@ -458,9 +458,9 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
             hitSlop={6}
             style={styles.action}
             accessibilityRole="button"
-            accessibilityLabel="Save post as image"
+            accessibilityLabel={post.video ? 'Save post as video' : 'Save post as image'}
           >
-            <Ionicons name="camera-outline" size={20} color={colors.textSecondary} />
+            <Ionicons name={post.video ? 'videocam-outline' : 'camera-outline'} size={20} color={colors.textSecondary} />
           </Pressable>
           {(post.video || post.images?.length) ? (
             <Pressable onPress={download} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={toDevice ? 'Saved to device' : 'Download media'} accessibilityState={{ busy: saving }}>
@@ -497,9 +497,9 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
           }}
         />
         <SheetRow
-          icon="camera-outline"
-          label="Save as image"
-          detail="A clean picture of this post"
+          icon={post.video ? 'videocam-outline' : 'camera-outline'}
+          label={post.video ? 'Save as video' : 'Save as image'}
+          detail={post.video ? 'A branded video card of this post' : 'A clean picture of this post'}
           onPress={() => {
             setMenu(false);
             setSnapshotOpen(true);
