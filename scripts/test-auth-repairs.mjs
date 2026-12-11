@@ -316,7 +316,7 @@ test('registration, AccountSync, and feed refresh retain their honesty invariant
   assert.ok(auth.includes(".eq('auth_sub', identity.sub)"));
   assert.ok(auth.includes('generation !== sessionGeneration.current'));
   assert.ok(auth.includes('run = provisionWithRetry('));
-  assert.ok(auth.includes('() => registerBackendProfile(identity, preferredName)'));
+  assert.match(auth, /\(\) => registerBackendProfile\(identity, preferredName(?:, provider)?\)/);
   const migration = fs.readFileSync('supabase/migrations/20261111100000_61_registration_owner_and_ceo_repairs.sql', 'utf8');
   assert.ok(migration.includes("public.generate_handle(coalesce(nullif(btrim(p_handle), ''), 'member'), v_id)"));
   assert.ok(!migration.includes("'member'), v_sub)"));

@@ -2,7 +2,7 @@
  * Authentication — Dual real backend auth (Google OAuth + Email/Password), with an honest device-local fallback.
  *
  * When the build carries a backend connection (constants/keys.ts `backendConfigured`), Hallyu supports:
- *   1. Google Sign-In through Rork Auth (lib/rorkAuth.ts) when configured, or Supabase GoTrue Google PKCE.
+ *   1. Google Sign-In through Supabase GoTrue Google PKCE (Rork Auth only when explicitly opted in).
  *   2. Email & Password sign-up / sign-in / password recovery through Supabase GoTrue (`supabaseAuth`).
  * Both paths hand their Bearer token to PostgREST (`accessToken` in lib/api/client.ts) and call the
  * idempotent `register_profile` RPC (migrations 58 & 61) keyed on `auth_sub` — the first registered
@@ -686,7 +686,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithGoogle = useCallback(async (preferredName?: string) => {
     setProvisioningError(null);
     try {
-      if (RorkAuth.rorkAuthConfigured()) {
+      // Google sign-in goes through Supabase Auth so every account lives in the Supabase
+      // project (visible under Authentication → Users). Rork Auth is only used when a build
+      // explicitly opts back in with EXPO_PUBLIC_GOOGLE_AUTH_PROVIDER=rork, or when this build
+      // has no Supabase client at all.
+      const preferRork = process.env.EXPO_PUBLIC_GOOGLE_AUTH_PROVIDER === 'rork' || !supabaseAuth;
+      if (preferRork && RorkAuth.rorkAuthConfigured()) {
         const identity = await RorkAuth.startGoogleSignIn();
         sessionGeneration.current += 1;
         setBackendAccessToken((await RorkAuth.readStoredTokens())?.accessToken ?? null);

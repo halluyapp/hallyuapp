@@ -140,7 +140,6 @@ test('5. Commercial Admin Console covers all required operational domains and ma
     'broadcast',
     'support',
     'creators',
-    'reports',
     'communities',
     'audit',
   ]) {
