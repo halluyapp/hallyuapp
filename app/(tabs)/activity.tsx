@@ -6,6 +6,9 @@ import { FollowButton } from '../../components/drama/FollowButton';
 import { Avatar } from '../../components/ui/Avatar';
 import { useTabBarMotion } from '../../components/navigation/TabBarMotion';
 import { Button } from '../../components/ui/Button';
+import { Dialog } from '../../components/ui/Dialog';
+import { IconButton } from '../../components/ui/IconButton';
+import { Sheet, SheetRow } from '../../components/ui/Sheet';
 import { Poster } from '../../components/ui/Poster';
 import { useRefresh } from '../../components/ui/Refresh';
 import { Screen, useListPadding } from '../../components/ui/Screen';
@@ -40,6 +43,9 @@ export default function Activity() {
   const [followReqs, setFollowReqs] = useState<IncomingFollowRequest[]>([]);
   const [followReqError, setFollowReqError] = useState<string | null>(null);
   const [busyReqId, setBusyReqId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const padding = useListPadding();
   const guest = auth.status !== 'signedIn';
 
@@ -168,6 +174,9 @@ export default function Activity() {
     }
   };
 
+  const opened = openId ? state.notifications.find((n) => n.id === openId) : undefined;
+  const openedInfo = opened ? describe(opened) : undefined;
+
   if (guest) {
     return (
       <Screen header={<TopBar mode="root" title="Activity" large />}>
@@ -177,7 +186,7 @@ export default function Activity() {
   }
 
   return (
-    <Screen header={<TopBar mode="root" title="Activity" large right={counts.all ? <Button label="Mark all read" variant="ghost" size="sm" onPress={() => dispatch({ type: 'readNotifications', group: 'all' })} /> : null} />}>
+    <Screen header={<TopBar mode="root" title="Activity" large right={state.notifications.length ? <IconButton icon="ellipsis-horizontal" label="Notification options" onPress={() => setMenuOpen(true)} /> : null} />}>
       <Segmented scrollable items={[{ key: 'all', label: 'All', dot: counts.all > 0 }, { key: 'social', label: 'Social', dot: counts.social > 0 }, { key: 'drama', label: 'Dramas', dot: counts.drama > 0 }, { key: 'mentions', label: 'Mentions', dot: counts.mentions > 0 }, { key: 'system', label: 'System', dot: counts.system > 0 }]} value={tab} onChange={setTab} />
       <SectionList
         refreshControl={refresh.control}
@@ -258,14 +267,14 @@ export default function Activity() {
           const actor = n.actorIds?.[0] ? getUser(n.actorIds[0]) : undefined;
           const drama = getDrama(n.dramaId);
           return (
-            <Pressable onPress={() => { dispatch({ type: 'readNotifications', id: n.id }); d.go(); }} style={({ pressed }) => [styles.row, !n.read ? styles.unread : null, pressed ? { backgroundColor: colors.surface2 } : null]} accessibilityRole="button" accessibilityLabel={`${n.read ? '' : 'Unread. '}${d.text}${d.sub ? `. ${d.sub}` : ''}. ${timeAgo(n.createdAt)}`}>
+            <Pressable onPress={() => { dispatch({ type: 'readNotifications', id: n.id }); d.go(); }} onLongPress={() => { haptic.select(); dispatch({ type: 'readNotifications', id: n.id }); setOpenId(n.id); }} delayLongPress={350} style={({ pressed }) => [styles.row, !n.read ? styles.unread : null, pressed ? { backgroundColor: colors.surface2 } : null]} accessibilityRole="button" accessibilityLabel={`${n.read ? '' : 'Unread. '}${d.text}${d.sub ? `. ${d.sub}` : ''}. ${timeAgo(n.createdAt)}`}>
               {actor ? <Avatar uri={actor.avatarUrl} name={actor.displayName} size="md" /> : drama ? <Poster drama={drama} width={40} rounded={6} /> : <View style={styles.sysIcon}><Ionicons name={d.icon} size={20} color={colors.textPrimary} /></View>}
               <View style={{ flex: 1 }}>
-                <Text variant="bodySmall" numberOfLines={2}>
+                <Text variant="bodySmall" numberOfLines={3}>
                   {d.text}
                 </Text>
                 {d.sub ? (
-                  <Text variant="caption" tone="secondary" numberOfLines={1}>
+                  <Text variant="caption" tone="secondary" numberOfLines={2}>
                     {d.sub}
                   </Text>
                 ) : null}
@@ -276,13 +285,47 @@ export default function Activity() {
               {n.kind === 'follow' && actor && (n.actorIds?.length ?? 0) === 1 ? (
                 <FollowButton kind="users" id={actor.id} name={actor.displayName} size="sm" />
               ) : (
-                <View style={styles.kindIcon}>
-                  <Ionicons name={d.icon} size={14} color={!n.read ? colors.accentText : colors.textTertiary} />
-                </View>
+                <Pressable
+                  onPress={() => { dispatch({ type: 'readNotifications', id: n.id }); setOpenId(n.id); }}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Show full notification"
+                  style={styles.kindIcon}
+                >
+                  <Ionicons name="ellipsis-horizontal" size={14} color={!n.read ? colors.accentText : colors.textTertiary} />
+                </Pressable>
               )}
             </Pressable>
           );
         }}
+      />
+
+      <Sheet visible={Boolean(opened)} onClose={() => setOpenId(null)} title={openedInfo?.text ?? 'Notification'} subtitle={opened ? `${timeAgo(opened.createdAt)} · ${GROUP_LABEL[opened.group]}` : undefined}>
+        {openedInfo?.sub || opened?.body ? (
+          <Text variant="body" tone="secondary" selectable style={{ paddingHorizontal: space.margin, paddingBottom: space.x3 }}>
+            {opened?.body && opened.body.length > (openedInfo?.sub?.length ?? 0) ? opened.body : openedInfo?.sub}
+          </Text>
+        ) : null}
+        <SheetRow icon="open-outline" label="Open" onPress={() => { const go = openedInfo?.go; setOpenId(null); go?.(); }} />
+        <SheetRow icon="trash-outline" label="Delete notification" tone="danger" onPress={() => { if (opened) dispatch({ type: 'deleteNotifications', ids: [opened.id] }); setOpenId(null); toast.show({ message: 'Notification deleted' }); }} />
+      </Sheet>
+
+      <Sheet visible={menuOpen} onClose={() => setMenuOpen(false)} title="Notifications">
+        <SheetRow icon="checkmark-done-outline" label="Mark all as read" disabled={!counts.all} onPress={() => { dispatch({ type: 'readNotifications', group: 'all' }); setMenuOpen(false); }} />
+        {tab !== 'all' ? (
+          <SheetRow icon="trash-outline" label={`Delete all ${GROUP_LABEL[tab]}`} tone="danger" onPress={() => { dispatch({ type: 'deleteNotifications', group: tab }); setMenuOpen(false); toast.show({ message: `${GROUP_LABEL[tab]} notifications deleted` }); }} />
+        ) : null}
+        <SheetRow icon="trash-bin-outline" label="Delete all notifications" tone="danger" onPress={() => { setMenuOpen(false); setConfirmClear(true); }} />
+      </Sheet>
+
+      <Dialog
+        visible={confirmClear}
+        title="Delete all notifications?"
+        body="This permanently clears your activity. New notifications will still arrive."
+        confirmLabel="Delete all"
+        confirmVariant="danger"
+        onCancel={() => setConfirmClear(false)}
+        onConfirm={() => { dispatch({ type: 'deleteNotifications', group: 'all' }); setConfirmClear(false); haptic.success(); toast.show({ message: 'All notifications deleted' }); }}
       />
     </Screen>
   );

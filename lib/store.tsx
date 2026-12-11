@@ -168,6 +168,7 @@ export type Action =
   | { type: 'deleteCollection'; id: string }
   | { type: 'collectionItem'; collectionId: string; dramaId: string; on: boolean; note?: string }
   | { type: 'readNotifications'; group?: NotificationGroup | 'all'; id?: string }
+  | { type: 'deleteNotifications'; group?: NotificationGroup | 'all'; ids?: string[] }
   | { type: 'draft'; draft: Draft }
   | { type: 'deleteDraft'; id: string }
   | { type: 'block'; userId: string; on: boolean }
@@ -416,6 +417,13 @@ function reducer(s: AppState, a: Action): AppState {
         ...s,
         notifications: s.notifications.map((n) => (a.id ? (n.id === a.id ? { ...n, read: true } : n) : !a.group || a.group === 'all' || n.group === a.group ? { ...n, read: true } : n)),
       };
+    case 'deleteNotifications': {
+      const ids = a.ids && a.ids.length ? new Set(a.ids) : null;
+      return {
+        ...s,
+        notifications: s.notifications.filter((n) => (ids ? !ids.has(n.id) : !(!a.group || a.group === 'all' || n.group === a.group))),
+      };
+    }
     case 'draft': {
       const exists = s.drafts.some((d) => d.id === a.draft.id);
       return { ...s, drafts: exists ? s.drafts.map((d) => (d.id === a.draft.id ? a.draft : d)) : [a.draft, ...s.drafts] };

@@ -94,6 +94,7 @@ const FAILURE_COPY: Record<string, string> = {
   profile: 'Your profile was not saved',
   onboarding: 'Finishing setup was not saved',
   readNotifications: 'That was not marked as read',
+  deleteNotifications: 'Those notifications were not deleted',
   block: 'That block was not saved',
   muteUser: 'That mute was not saved',
   muteDrama: 'That mute was not saved',
@@ -108,6 +109,9 @@ const FAILURE_COPY: Record<string, string> = {
 
 let adopting = false;
 const pendingReadIds = new Map<string, number>();
+/** Notifications deleted locally whose server delete may not have landed yet. */
+const pendingDeletedIds = new Map<string, number>();
+let pendingDeleteGroupUntil: { group: string | null; until: number } | null = null;
 let pendingReadGroupUntil: { group: string | null; until: number } | null = null;
 
 function applyPendingReadMarks<T extends { id: string; group: string; read: boolean }>(list: T[]): T[] {
@@ -118,6 +122,14 @@ function applyPendingReadMarks<T extends { id: string; group: string; read: bool
   if (pendingReadGroupUntil && pendingReadGroupUntil.until < now) {
     pendingReadGroupUntil = null;
   }
+  for (const [id, until] of pendingDeletedIds.entries()) {
+    if (until < now) pendingDeletedIds.delete(id);
+  }
+  if (pendingDeleteGroupUntil && pendingDeleteGroupUntil.until < now) pendingDeleteGroupUntil = null;
+  const del = pendingDeleteGroupUntil;
+  list = list.filter(
+    (n) => !pendingDeletedIds.has(n.id) && !(del && (!del.group || del.group === n.group)),
+  );
   return list.map((n) => {
     if (n.read) return n;
     if (pendingReadIds.has(n.id)) return { ...n, read: true };
@@ -150,6 +162,7 @@ const MIRRORED_SLICES: Record<string, (keyof AppState)[]> = {
   profile: ['profile', 'users'],
   onboarding: ['onboarding'],
   readNotifications: ['notifications'],
+  deleteNotifications: ['notifications'],
   block: ['blockedUsers', 'follows'],
   muteUser: ['mutedUsers'],
   muteDrama: ['mutedDramas'],
@@ -291,6 +304,17 @@ export function mirrorAction(action: Action, prev: AppState, next: AppState): vo
         pendingReadGroupUntil = { group: group ?? null, until };
       }
       write(action, prev, 'readNotifications', social.markNotificationsRead(action.id ? [action.id] : undefined, group));
+      return;
+    }
+    case 'deleteNotifications': {
+      const group = action.group && action.group !== 'all' ? action.group : undefined;
+      const until = Date.now() + 30_000;
+      if (action.ids && action.ids.length) {
+        for (const id of action.ids) pendingDeletedIds.set(id, until);
+      } else {
+        pendingDeleteGroupUntil = { group: group ?? null, until };
+      }
+      write(action, prev, 'deleteNotifications', social.deleteNotifications(action.ids, group));
       return;
     }
     case 'block': {

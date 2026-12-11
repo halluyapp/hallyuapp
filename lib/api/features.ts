@@ -21,7 +21,7 @@ import type {
 import { ensureBackendSessionToken, supabase } from './client';
 import { BackendReadError, classifyReadError } from './errors';
 import { serverTitleToDrama, type ServerTitleRow } from './feed';
-import { signedUrls } from './media';
+import { signedUrls, uploadDmImage } from './media';
 import { isUuid, resolveTitleUuid } from './social';
 
 interface RawPollPayload {
@@ -177,12 +177,20 @@ interface RawDirectMessage {
   body: string;
   shared_drama_id?: string | null;
   shared_post_id?: string | null;
+  message_type?: string | null;
+  rich_content?: { image_path?: string; width?: number | null; height?: number | null } | null;
   read_at?: string | null;
   created_at: string;
 }
 
 function toDirectMessage(raw: RawDirectMessage): DirectMessage {
+  const rich = raw.rich_content && typeof raw.rich_content === 'object' ? raw.rich_content : null;
+  const isImage = raw.message_type === 'image' && typeof rich?.image_path === 'string';
   return {
+    messageType: raw.message_type ?? 'text',
+    imagePath: isImage ? rich!.image_path : undefined,
+    imageWidth: isImage ? (rich!.width ?? null) : undefined,
+    imageHeight: isImage ? (rich!.height ?? null) : undefined,
     id: raw.id,
     senderId: raw.sender_id,
     recipientId: raw.recipient_id,
@@ -257,7 +265,47 @@ export async function fetchDirectMessages(peerHandle: string): Promise<DirectMes
   if (!Array.isArray(data)) {
     throw new BackendReadError('malformed', 'Conversation response had an unexpected format.');
   }
-  return (data as RawDirectMessage[]).map(toDirectMessage);
+  const list = (data as RawDirectMessage[]).map(toDirectMessage);
+  return withSignedImages(list);
+}
+
+/** Attach display URLs to photo messages (signed, short-lived). */
+export async function withSignedImages(list: DirectMessage[]): Promise<DirectMessage[]> {
+  const paths = [...new Set(list.map((m) => m.imagePath).filter((p): p is string => Boolean(p)))];
+  if (!paths.length) return list;
+  let urls = new Map<string, string>();
+  try {
+    urls = await signedUrls(paths);
+  } catch {
+    return list;
+  }
+  return list.map((m) => (m.imagePath && urls.get(m.imagePath) ? { ...m, imageUrl: urls.get(m.imagePath) } : m));
+}
+
+/** Sends a photo (with an optional caption) in a direct message. */
+export async function sendDirectImage(
+  recipientHandle: string,
+  myUserId: string,
+  localUri: string,
+  caption?: string,
+): Promise<DirectMessage> {
+  if (!supabase || !(await ensureBackendSessionToken())) {
+    throw new Error('Sign in to send messages');
+  }
+  const uploaded = await uploadDmImage(myUserId, localUri);
+  const { data, error } = await supabase.rpc('send_direct_image' as never, {
+    p_recipient_handle: recipientHandle.trim().replace(/^@/, ''),
+    p_image_path: uploaded.storagePath,
+    p_caption: caption?.trim() || null,
+    p_width: uploaded.width,
+    p_height: uploaded.height,
+  } as never);
+  if (error) throw new Error((error as { message: string }).message);
+  if (!data || typeof data !== 'object') {
+    throw new BackendReadError('malformed', 'Photo delivery could not be confirmed.');
+  }
+  const [msg] = await withSignedImages([toDirectMessage(data as RawDirectMessage)]);
+  return { ...msg, imageUrl: msg.imageUrl ?? localUri };
 }
 
 export async function sendDirectMessage(

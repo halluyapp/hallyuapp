@@ -553,6 +553,19 @@ export async function refreshSignedUrl(
   }
 }
 
+/** Upload a photo for a direct message into `u/<uid>/dm/…`; the conversation's two members can read it. */
+export async function uploadDmImage(
+  userId: string,
+  fileUri: string,
+): Promise<{ storagePath: string; width: number | null; height: number | null }> {
+  await requireUploadEnv();
+  const prepared = await prepareLocalImage(fileUri, 1600);
+  const storagePath = `u/${userId}/dm/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+  const local = await localBytes(prepared.uri);
+  await putObject(storagePath, prepared.uri, 'image/jpeg', undefined, local.blob);
+  return { storagePath, width: prepared.width, height: prepared.height };
+}
+
 /** Upload a member's profile avatar into their own private `u/<uid>/…` folder and sign it. */
 export async function uploadAvatar(userId: string, fileUri: string): Promise<{ storagePath: string; signedUrl: string }> {
   await requireUploadEnv();

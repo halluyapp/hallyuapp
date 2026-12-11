@@ -248,6 +248,14 @@ export interface DirectMessage {
   body: string;
   sharedDramaId?: ID;
   sharedPostId?: ID;
+  /** 'text' (default) or 'image'. */
+  messageType?: string;
+  /** Storage path of a photo sent in the conversation (media bucket). */
+  imagePath?: string;
+  /** Display URL for the photo: a signed URL, or the local file while it is still sending. */
+  imageUrl?: string;
+  imageWidth?: number | null;
+  imageHeight?: number | null;
   readAt?: string | null;
   createdAt: string;
 }
