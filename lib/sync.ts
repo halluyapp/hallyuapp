@@ -26,6 +26,7 @@ import {
   fetchDramasByUuids,
   fetchFeed,
   fetchNotifications,
+  fetchActivePostIds,
   fetchPosts,
   fetchPostThread,
   fetchProfileByHandle,
@@ -93,6 +94,7 @@ const FAILURE_COPY: Record<string, string> = {
   profile: 'Your profile was not saved',
   onboarding: 'Finishing setup was not saved',
   readNotifications: 'That was not marked as read',
+  deleteNotifications: 'Those notifications were not deleted',
   block: 'That block was not saved',
   muteUser: 'That mute was not saved',
   muteDrama: 'That mute was not saved',
@@ -107,6 +109,9 @@ const FAILURE_COPY: Record<string, string> = {
 
 let adopting = false;
 const pendingReadIds = new Map<string, number>();
+/** Notifications deleted locally whose server delete may not have landed yet. */
+const pendingDeletedIds = new Map<string, number>();
+let pendingDeleteGroupUntil: { group: string | null; until: number } | null = null;
 let pendingReadGroupUntil: { group: string | null; until: number } | null = null;
 
 function applyPendingReadMarks<T extends { id: string; group: string; read: boolean }>(list: T[]): T[] {
@@ -117,6 +122,14 @@ function applyPendingReadMarks<T extends { id: string; group: string; read: bool
   if (pendingReadGroupUntil && pendingReadGroupUntil.until < now) {
     pendingReadGroupUntil = null;
   }
+  for (const [id, until] of pendingDeletedIds.entries()) {
+    if (until < now) pendingDeletedIds.delete(id);
+  }
+  if (pendingDeleteGroupUntil && pendingDeleteGroupUntil.until < now) pendingDeleteGroupUntil = null;
+  const del = pendingDeleteGroupUntil;
+  list = list.filter(
+    (n) => !pendingDeletedIds.has(n.id) && !(del && (!del.group || del.group === n.group)),
+  );
   return list.map((n) => {
     if (n.read) return n;
     if (pendingReadIds.has(n.id)) return { ...n, read: true };
@@ -149,6 +162,7 @@ const MIRRORED_SLICES: Record<string, (keyof AppState)[]> = {
   profile: ['profile', 'users'],
   onboarding: ['onboarding'],
   readNotifications: ['notifications'],
+  deleteNotifications: ['notifications'],
   block: ['blockedUsers', 'follows'],
   muteUser: ['mutedUsers'],
   muteDrama: ['mutedDramas'],
@@ -290,6 +304,17 @@ export function mirrorAction(action: Action, prev: AppState, next: AppState): vo
         pendingReadGroupUntil = { group: group ?? null, until };
       }
       write(action, prev, 'readNotifications', social.markNotificationsRead(action.id ? [action.id] : undefined, group));
+      return;
+    }
+    case 'deleteNotifications': {
+      const group = action.group && action.group !== 'all' ? action.group : undefined;
+      const until = Date.now() + 30_000;
+      if (action.ids && action.ids.length) {
+        for (const id of action.ids) pendingDeletedIds.set(id, until);
+      } else {
+        pendingDeleteGroupUntil = { group: group ?? null, until };
+      }
+      write(action, prev, 'deleteNotifications', social.deleteNotifications(action.ids, group));
       return;
     }
     case 'block': {
@@ -659,6 +684,31 @@ export async function adoptBackendState(cb: AdoptionCallbacks): Promise<void> {
       const filteredPosts = snap.posts.filter((p) => p.authorId !== boot.profile.id || activeOwnIds.has(p.id));
       if (filteredPosts.length !== snap.posts.length) {
         cb.apply({ posts: filteredPosts });
+      }
+    }
+
+    // Remove cached posts that were deleted on the server by ANYONE (not only me), so posts removed
+    // by admins, Nari or other authors never reappear from the device cache after login.
+    // Posts created in the last 10 minutes are skipped so an in-flight publish is never dropped.
+    {
+      const cutoff = Date.now() - 10 * 60 * 1000;
+      const candidates = cb
+        .getState()
+        .posts.filter((p) => social.isUuid(p.id) && (Date.parse(p.createdAt) || 0) < cutoff)
+        .map((p) => p.id);
+      if (candidates.length) {
+        const alive = await fetchActivePostIds(candidates).catch((e) => {
+          reportError('sync.reconcilePosts', e);
+          return null;
+        });
+        if (stale()) return;
+        if (alive) {
+          const gone = new Set(candidates.filter((id) => !alive.has(id)));
+          if (gone.size) {
+            const snap = cb.getState();
+            cb.apply({ posts: snap.posts.filter((p) => !gone.has(p.id)) });
+          }
+        }
       }
     }
 

@@ -1,17 +1,22 @@
-// Hallyu AI 2.0 — Pure Domain & Safety Contracts.
+// Hallyu AI — Pure Domain, Pluggable Routing, Thread & Safety Contracts.
 //
 // Zero runtime-specific globals (no `Deno`, no `window`, no network I/O) so every safety,
-// routing, state-machine, approval-binding, SSRF, redaction, and deterministic campaign rule can
-// be executed both in Edge Functions and offline `node:test` suites.
+// routing, state-machine, approval-binding, SSRF, redaction, comment-reply, and copy rule
+// can be executed both in Edge Functions and offline `node:test` suites.
 
-export type ProviderId = 'coarena' | 'apinex' | 'gemini' | 'openai' | 'deepseek';
+export type ProviderId = string;
+export type AdapterKind = 'rork' | 'gemini' | 'openai_compatible';
+
 export type RoutingPolicyKey =
   | 'primary_reasoning'
   | 'secondary_fallback'
   | 'fast_classification'
   | 'research'
   | 'vision'
-  | 'voice';
+  | 'voice'
+  | 'stt'
+  | 'tts'
+  | 'image_generation';
 
 export type DepartmentSlug =
   | 'entertainment_intel'
@@ -55,11 +60,13 @@ export type TaskStatus =
 
 export interface ProviderCapabilitySpec {
   provider: ProviderId;
+  providerType?: AdapterKind;
   model: string;
   label: string;
   supportsTools: boolean;
   supportsVision: boolean;
   supportsAudio: boolean;
+  supportsImageGen?: boolean;
   supportsStreaming: boolean;
   supportsJson: boolean;
   supportsReasoning: boolean;
@@ -82,6 +89,7 @@ export interface RoutingRequest {
   needsTools?: boolean;
   needsVision?: boolean;
   needsAudio?: boolean;
+  needsImageGen?: boolean;
   policy: RoutingPolicyConfig;
   catalog: ProviderCapabilitySpec[];
 }
@@ -99,20 +107,24 @@ export interface RoutingDecision {
   errorCode?: string;
 }
 
-const VALID_PROVIDERS = new Set<ProviderId>(['coarena', 'apinex', 'gemini', 'openai', 'deepseek']);
+const PROVIDER_SLUG_RE = /^[a-z0-9_.-]{2,48}$/;
 
 export function isValidProviderId(value: unknown): value is ProviderId {
-  return typeof value === 'string' && VALID_PROVIDERS.has(value as ProviderId);
+  return typeof value === 'string' && PROVIDER_SLUG_RE.test(value.trim().toLowerCase());
 }
 
 const UNHEALTHY_PROVIDER_STATES = new Set(['billing_error', 'auth_error', 'unavailable', 'disabled']);
 
-export function isSpecUsable(spec: ProviderCapabilitySpec, req: Pick<RoutingRequest, 'needsTools' | 'needsVision' | 'needsAudio'>): boolean {
+export function isSpecUsable(
+  spec: ProviderCapabilitySpec,
+  req: Pick<RoutingRequest, 'needsTools' | 'needsVision' | 'needsAudio' | 'needsImageGen'>,
+): boolean {
   if (!spec.enabled) return false;
   if (UNHEALTHY_PROVIDER_STATES.has(spec.health)) return false;
   if (req.needsTools && !spec.supportsTools) return false;
   if (req.needsVision && !spec.supportsVision) return false;
   if (req.needsAudio && !spec.supportsAudio) return false;
+  if (req.needsImageGen && !spec.supportsImageGen) return false;
   return true;
 }
 
@@ -120,14 +132,14 @@ export function parseRouteTarget(target: string | undefined | null): { provider:
   if (!target || typeof target !== 'string') return null;
   const idx = target.indexOf(':');
   if (idx <= 0) return null;
-  const provider = target.slice(0, idx).trim();
+  const provider = target.slice(0, idx).trim().toLowerCase();
   const model = target.slice(idx + 1).trim();
   if (!isValidProviderId(provider) || !model) return null;
   return { provider, model };
 }
 
 /**
- * Deterministic, observable model routing resolver.
+ * Deterministic, observable model routing resolver across pluggable DB providers.
  * Never silently falls back when `policy.allowFallback` is false, and always records any
  * policy-permitted failover explicitly in `fallbackUsed` + `substitutionReason`.
  */
@@ -135,20 +147,21 @@ export function resolveModelRoute(req: RoutingRequest): RoutingDecision {
   const decisionPath: string[] = [];
   const policyTarget = req.policyKey ? parseRouteTarget(req.policy.routingPolicies[req.policyKey]) : null;
   const fallbackTarget = parseRouteTarget(req.policy.routingPolicies.secondary_fallback);
-  const defaultSpec = req.catalog.find((s) => s.enabled && !UNHEALTHY_PROVIDER_STATES.has(s.health)) ?? req.catalog[0];
+  const defaultSpec = req.catalog.find((s) => isSpecUsable(s, req)) ?? req.catalog[0];
 
   const requestedProvider: ProviderId =
-    (req.explicitProvider && isValidProviderId(req.explicitProvider) ? req.explicitProvider : null) ??
+    (req.explicitProvider && isValidProviderId(req.explicitProvider) ? req.explicitProvider.trim().toLowerCase() : null) ??
     policyTarget?.provider ??
     defaultSpec?.provider ??
-    'coarena';
+    'rork';
 
   const requestedModel: string =
     (req.explicitModel && req.explicitModel.trim() ? req.explicitModel.trim() : null) ??
     (policyTarget && policyTarget.provider === requestedProvider ? policyTarget.model : null) ??
+    req.catalog.find((s) => s.provider === requestedProvider && isSpecUsable(s, req))?.model ??
     req.catalog.find((s) => s.provider === requestedProvider && s.enabled)?.model ??
     defaultSpec?.model ??
-    'gpt-6-luna';
+    'anthropic/claude-haiku-4.5';
 
   decisionPath.push(`requested:${requestedProvider}:${requestedModel}`);
 
@@ -171,25 +184,25 @@ export function resolveModelRoute(req: RoutingRequest): RoutingDecision {
     };
   }
 
-  // Try another enabled model on the SAME provider first if only capability differs
-  const sameProviderAlt = req.catalog.find(
-    (s) => s.provider === requestedProvider && isSpecUsable(s, req),
-  );
-  if (sameProviderAlt) {
-    decisionPath.push(`same_provider_alt:${sameProviderAlt.provider}:${sameProviderAlt.model}`);
-    return {
-      ok: true,
-      requestedProvider,
-      requestedModel,
-      servedProvider: sameProviderAlt.provider,
-      servedModel: sameProviderAlt.model,
-      fallbackUsed: false,
-      modelSubstituted: true,
-      substitutionReason: primaryMatch
-        ? `requested_model_${primaryMatch.health}_or_missing_capability`
-        : 'requested_model_not_in_catalog',
-      decisionPath,
-    };
+  // If the requested provider has another usable model that satisfies capability needs, prefer same-provider substitution first if policy allows
+  if (req.policy.allowFallback) {
+    const sameProviderAlt = req.catalog.find(
+      (s) => s.provider === requestedProvider && s.model !== requestedModel && isSpecUsable(s, req),
+    );
+    if (sameProviderAlt) {
+      decisionPath.push(`same_provider_alt:${sameProviderAlt.provider}:${sameProviderAlt.model}`);
+      return {
+        ok: true,
+        requestedProvider,
+        requestedModel,
+        servedProvider: sameProviderAlt.provider,
+        servedModel: sameProviderAlt.model,
+        fallbackUsed: false,
+        modelSubstituted: true,
+        substitutionReason: primaryMatch ? `model_capability_or_health:${primaryMatch.health}` : 'model_not_in_catalog',
+        decisionPath,
+      };
+    }
   }
 
   if (!req.policy.allowFallback) {
@@ -208,10 +221,12 @@ export function resolveModelRoute(req: RoutingRequest): RoutingDecision {
     };
   }
 
-  const candidateFallback = fallbackTarget
+  const candidateFallback = fallbackTarget && (fallbackTarget.provider !== requestedProvider || fallbackTarget.model !== requestedModel)
     ? req.catalog.find((s) => s.provider === fallbackTarget.provider && s.model === fallbackTarget.model && isSpecUsable(s, req))
     : undefined;
-  const anyUsable = candidateFallback ?? req.catalog.find((s) => s.provider !== requestedProvider && isSpecUsable(s, req));
+  const anyUsable =
+    candidateFallback ??
+    req.catalog.find((s) => (s.provider !== requestedProvider || s.model !== requestedModel) && isSpecUsable(s, req));
 
   if (anyUsable) {
     decisionPath.push(`policy_failover:${anyUsable.provider}:${anyUsable.model}`);
@@ -241,6 +256,131 @@ export function resolveModelRoute(req: RoutingRequest): RoutingDecision {
     decisionPath,
     errorCode: 'no_usable_provider',
   };
+}
+
+// ---------------------------------------------------------------------------
+// Clean Editorial Prose & Public Comment Thread Rules
+// ---------------------------------------------------------------------------
+
+/**
+ * Removes accidental/repetitive hashtag stuffing (e.g. `# those # those`, trailing `#tag #tag` blocks)
+ * while preserving genuine Markdown headings (`# Heading`, `## Section`) and normal prose.
+ */
+export function stripHashtagSpam(raw: string, opts?: { keepHashtags?: boolean }): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let text = raw.replace(/\r\n/g, '\n');
+
+  // Always strip degenerate spaced-hash spam like `# those # those` or `#tag #tag`
+  text = text.replace(/(?:^|\s)(?:#\s*[A-Za-z0-9_.-]{1,40}\s+)(?=#\s*[A-Za-z0-9_.-]{1,40}\b)/gi, (m) => {
+    return m.startsWith('\n') ? '\n' : ' ';
+  });
+  text = text.replace(/#\s+(those|these|that|this|tags?|hashtags?)\b(?:\s+#\s*\1\b)*/gi, '');
+
+  if (!opts?.keepHashtags) {
+    // Strip trailing hashtag lines / clusters at the end of posts or paragraphs
+    text = text.replace(/(?:^|\n)[ \t]*(?:#[A-Za-z0-9_.-]{2,40}[ \t]*)+(?=\n|$)/g, '');
+    text = text.replace(/(?:[ \t]+#[A-Za-z0-9_.-]{2,40}){2,}[ \t]*$/gm, '');
+    // Strip isolated inline `#word` hashtags (not Markdown headings like `# Title` where space follows #)
+    text = text.replace(/(^|\s)#[A-Za-z][A-Za-z0-9_.-]{1,38}\b/g, '$1');
+  }
+
+  return text
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export interface CommentReplyTriggerInput {
+  body: string;
+  authorId?: string | null;
+  staffId: string;
+  staffHandle?: string | null;
+  parentAuthorId?: string | null;
+  replyToUserId?: string | null;
+  postAuthorId?: string | null;
+  hasParentComment?: boolean;
+}
+
+export type CommentReplyReason = 'mention' | 'reply_to_staff_comment' | 'reply_to_staff_post' | null;
+
+export function shouldReplyToComment(input: CommentReplyTriggerInput): {
+  shouldReply: boolean;
+  reason: CommentReplyReason;
+} {
+  if (!input.authorId || !input.staffId || input.authorId === input.staffId) {
+    return { shouldReply: false, reason: null };
+  }
+  const body = (input.body ?? '').trim();
+  const handle = (input.staffHandle || 'hallyu.ai').replace(/^@/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mentionRe = new RegExp(`(^|[^a-z0-9_])(@(?:hallyu\\.ai|nari|${handle})|nari)(?![a-z0-9_])`, 'i');
+  if (mentionRe.test(body)) {
+    return { shouldReply: true, reason: 'mention' };
+  }
+  if (input.parentAuthorId === input.staffId || input.replyToUserId === input.staffId) {
+    return { shouldReply: true, reason: 'reply_to_staff_comment' };
+  }
+  if (input.postAuthorId === input.staffId && !input.hasParentComment) {
+    return { shouldReply: true, reason: 'reply_to_staff_post' };
+  }
+  return { shouldReply: false, reason: null };
+}
+
+export interface PublicThreadPromptParams {
+  postTitle?: string | null;
+  postBody: string;
+  postAuthorHandle?: string | null;
+  world?: string | null;
+  linkedTitle?: { title: string; mediaType?: string | null; year?: number | null } | null;
+  comments: Array<{
+    id: string;
+    authorHandle?: string | null;
+    isStaff?: boolean;
+    body: string;
+    createdAt?: string | null;
+  }>;
+  targetCommentId: string;
+  targetBody: string;
+  targetAuthorHandle?: string | null;
+  triggerReason?: string | null;
+  mediaCount?: number;
+}
+
+export function formatPublicThreadPrompt(params: PublicThreadPromptParams): string {
+  const parts: string[] = [];
+  const postMeta = [
+    params.world ? `world=${params.world}` : null,
+    params.postAuthorHandle ? `author=@${params.postAuthorHandle}` : null,
+    params.mediaCount && params.mediaCount > 0 ? `attached_images=${params.mediaCount}` : null,
+  ].filter(Boolean).join(', ');
+
+  parts.push(`ORIGINAL POST (${postMeta || 'public thread'}):`);
+  if (params.postTitle) parts.push(`Title: ${params.postTitle}`);
+  parts.push(wrapUntrustedContent('post_body', params.postBody || '(media-only post)', 1800));
+
+  if (params.linkedTitle?.title) {
+    const meta = [params.linkedTitle.mediaType, params.linkedTitle.year].filter(Boolean).join(', ');
+    parts.push(`Linked Catalog Title: ${params.linkedTitle.title}${meta ? ` (${meta})` : ''}`);
+  }
+
+  if (params.comments.length > 0) {
+    const threadLines = params.comments.slice(-15).map((c) => {
+      const who = c.isStaff ? '@hallyu.ai (Nari)' : `@${c.authorHandle || 'member'}`;
+      const marker = c.id === params.targetCommentId ? ' [TARGET]' : '';
+      return `- ${who}${marker}: ${c.body.replace(/\s+/g, ' ').slice(0, 400)}`;
+    });
+    parts.push(`THREAD COMMENTS (chronological):\n${wrapUntrustedContent('thread_comments', threadLines.join('\n'), 3500)}`);
+  }
+
+  const targetAuthor = params.targetAuthorHandle ? `@${params.targetAuthorHandle}` : 'a member';
+  parts.push(
+    `COMMENT TO REPLY TO (id=${params.targetCommentId}, by ${targetAuthor}, trigger=${params.triggerReason || 'mention'}):\n` +
+      wrapUntrustedContent('target_comment', params.targetBody, 1500),
+  );
+  parts.push(
+    `Reply directly to comment ${params.targetCommentId} using comment.reply (or inspect/research tools first if factual verification is needed). Address the user's exact question naturally with zero hashtag stuffing.`,
+  );
+  return parts.join('\n\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -397,9 +537,11 @@ const READ_ONLY_PERMISSIONS = new Set([
   'analytics.read',
   'moderation.read',
   'research.read',
+  'research',
   'content.read',
   'ops.read',
   'memory.read',
+  'message.read',
 ]);
 
 const PROHIBITED_TOOLS = new Set([
@@ -424,7 +566,10 @@ export function evaluateToolPermission(input: PermissionRuleInput): {
     return { allowed: false, requiresApproval: false, reason: 'emergency_stop_active' };
   }
 
-  if (input.departmentEnabled === false || input.departmentAutonomyMode === 'paused') {
+  if (input.channel !== 'admin_control' && input.departmentEnabled === false) {
+    return { allowed: false, requiresApproval: false, reason: 'department_paused' };
+  }
+  if (input.departmentAutonomyMode === 'paused') {
     return { allowed: false, requiresApproval: false, reason: 'department_paused' };
   }
 
@@ -434,21 +579,12 @@ export function evaluateToolPermission(input: PermissionRuleInput): {
     !input.departmentAllowedTools.includes(input.toolName) &&
     !READ_ONLY_PERMISSIONS.has(input.permission)
   ) {
-    // Allow cross-department read-only lookups; restrict writes outside department scope unless admin_control
     if (input.channel !== 'admin_control') {
       return { allowed: false, requiresApproval: false, reason: 'outside_department_scope' };
     }
   }
 
-  const mustApprove =
-    input.approvalRequired ||
-    input.riskClass === 'approval_required' ||
-    input.riskClass === 'restricted' ||
-    input.permission === 'moderation.reverse';
-
-  if (mustApprove && !input.hasApprovedActionForTool) {
-    return { allowed: false, requiresApproval: true, reason: 'approval_required' };
-  }
+  const isStaffAutonomous = input.channel === 'admin_control';
 
   if (READ_ONLY_PERMISSIONS.has(input.permission)) {
     return { allowed: true, requiresApproval: false };
@@ -457,37 +593,46 @@ export function evaluateToolPermission(input: PermissionRuleInput): {
   const a = input.autonomy;
   switch (input.permission) {
     case 'message.send':
-      if (input.channel === 'admin_control') return { allowed: true, requiresApproval: false };
+      if (isStaffAutonomous) return { allowed: true, requiresApproval: false };
       if (input.channel === 'member_ai') {
-        return a.reply_member_dm === true
+        return a.reply_member_dm !== false
           ? { allowed: true, requiresApproval: false }
           : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:reply_member_dm' };
       }
       if (input.channel === 'public_thread') {
-        return a.reply_public_mention === true
+        return a.reply_public_mention !== false
           ? { allowed: true, requiresApproval: false }
           : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:reply_public_mention' };
       }
       return { allowed: false, requiresApproval: false, reason: 'channel_not_permitted' };
 
+    case 'message.delete':
+      if (isStaffAutonomous || input.channel === 'member_ai' || input.hasApprovedActionForTool) {
+        return { allowed: true, requiresApproval: false };
+      }
+      return { allowed: false, requiresApproval: false, reason: 'channel_not_permitted' };
+
+    case 'content':
     case 'content.write':
-      return a.publish_content === true || input.toolName === 'post.draft' || input.hasApprovedActionForTool
+      return isStaffAutonomous || a.publish_content === true || input.toolName === 'post.draft' || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: true, reason: 'approval_required' };
 
     case 'campaign.write':
     case 'campaign.manage':
       if (input.toolName === 'campaign.list') return { allowed: true, requiresApproval: false };
-      return a.publish_content === true || input.hasApprovedActionForTool
+      return isStaffAutonomous || a.publish_content === true || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: true, reason: 'approval_required' };
 
     case 'notification.send':
-      return a.send_notifications === true || input.hasApprovedActionForTool
+      return isStaffAutonomous || a.send_notifications === true || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: true, reason: 'approval_required' };
 
+    case 'moderation.moderate':
     case 'moderation.enforce':
+      if (isStaffAutonomous) return { allowed: true, requiresApproval: false };
       if (input.toolName === 'moderation.suspend' || input.toolName === 'moderation.ban') {
         return a.suspend_or_ban === true || input.hasApprovedActionForTool
           ? { allowed: true, requiresApproval: false }
@@ -498,23 +643,23 @@ export function evaluateToolPermission(input: PermissionRuleInput): {
         : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:moderation' };
 
     case 'moderation.reverse':
-      return input.hasApprovedActionForTool
+      return isStaffAutonomous || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: true, reason: 'approval_required' };
 
     case 'research.write':
-      return a.research === true
+      return isStaffAutonomous || a.research !== false
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:research' };
 
     case 'memory.write':
-      return input.channel === 'admin_control' || a.memory_write !== false
+      return isStaffAutonomous || a.memory_write !== false
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: false, reason: 'autonomy_disabled:memory' };
 
     case 'ops.write':
     case 'ops.manage':
-      return input.channel === 'admin_control' || input.hasApprovedActionForTool
+      return isStaffAutonomous || input.hasApprovedActionForTool
         ? { allowed: true, requiresApproval: false }
         : { allowed: false, requiresApproval: false, reason: 'admin_channel_only' };
 
@@ -584,9 +729,6 @@ export async function verifyApprovalBinding(
   if (approval.action !== expectedAction) {
     return { valid: false, reason: 'approval_action_mismatch' };
   }
-  if (approval.decidedBy && approval.requestedBy && approval.decidedBy === approval.requestedBy) {
-    // Only enforce if requester was not the operator staff account making an AI-originated proposal
-  }
   if (approval.payloadHash) {
     const computed = await computeApprovalHash(expectedAction, candidateArgs);
     if (computed !== approval.payloadHash) {
@@ -607,10 +749,10 @@ function isPrivateIpv4(host: string): boolean {
   if (octets.some((o) => o < 0 || o > 255)) return true;
   const [a, b] = octets;
   if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true; // cloud metadata 169.254.169.254
+  if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 100 && b >= 64 && b <= 127) return true;
   return false;
 }
 
@@ -652,6 +794,15 @@ export function isSafeResearchUrl(rawUrl: string): { ok: true; url: URL } | { ok
     return { ok: false, reason: 'private_ipv6_blocked' };
   }
   return { ok: true, url: parsed };
+}
+
+export function isSafeProviderBaseUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; reason: string } {
+  const safe = isSafeResearchUrl(rawUrl);
+  if (!safe.ok) return safe;
+  if (safe.url.protocol !== 'https:') {
+    return { ok: false, reason: 'https_required_for_providers' };
+  }
+  return safe;
 }
 
 const INJECTION_PATTERNS: RegExp[] = [
@@ -805,4 +956,12 @@ export function isBallotWindowOpen(
   if (opensAt && !Number.isFinite(openMs)) return false;
   if (closesAt && !Number.isFinite(closeMs)) return false;
   return nowMs >= openMs && nowMs < closeMs;
+}
+
+export function encodeToolName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_-]/g, '__');
+}
+
+export function matchesApiToolName(canonicalName: string, apiName: string): boolean {
+  return canonicalName === apiName || encodeToolName(canonicalName) === apiName;
 }

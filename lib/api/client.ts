@@ -332,11 +332,21 @@ export async function probeBackend(timeoutMs = 10000, online = true): Promise<Co
  * PostgREST as `Authorization: Bearer …` (see `authorizedFetch`).
  */
 export async function exchangeRorkToken(refreshToken: string): Promise<string> {
-  if (!RORK_APP_KEY) throw new Error('Rork Auth is not configured in this build (missing EXPO_PUBLIC_RORK_APP_KEY).');
-  const res = await fetch(`${RORK_AUTH_URL}/oauth/refresh`, {
+  const brokerUrl =
+    typeof window !== 'undefined' && SUPABASE_URL
+      ? `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/auth-broker/refresh`
+      : null;
+  if (!RORK_APP_KEY && !brokerUrl) {
+    throw new Error('Rork Auth is not configured in this build (missing EXPO_PUBLIC_RORK_APP_KEY).');
+  }
+  const targetUrl = brokerUrl || `${RORK_AUTH_URL}/oauth/refresh`;
+  const body = RORK_APP_KEY
+    ? { app_key: RORK_APP_KEY, refresh_token: refreshToken }
+    : { refresh_token: refreshToken };
+  const res = await fetch(targetUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ app_key: RORK_APP_KEY, refresh_token: refreshToken }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`Rork Auth rejected the token exchange (HTTP ${res.status}).`);
   const data = (await res.json()) as { access_token?: string };

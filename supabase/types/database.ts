@@ -2117,6 +2117,27 @@ export type Database = {
         };
         Relationships: [];
       };
+      profile_auth_links: {
+        Row: {
+          auth_sub: string;
+          created_at: string;
+          profile_id: string;
+          provider: string;
+        };
+        Insert: {
+          auth_sub: string;
+          created_at?: string;
+          profile_id: string;
+          provider?: string;
+        };
+        Update: {
+          auth_sub?: string;
+          created_at?: string;
+          profile_id?: string;
+          provider?: string;
+        };
+        Relationships: [];
+      };
       recognition_audit_log: {
         Row: {
           action: string;
@@ -3680,6 +3701,7 @@ export type Database = {
         Row: {
           id: boolean;
           autonomy: Json;
+          emergency_stop: boolean;
           moderation: Json;
           notifications: Json;
           providers: Json;
@@ -3690,6 +3712,7 @@ export type Database = {
         Insert: {
           id?: boolean;
           autonomy?: Json;
+          emergency_stop?: boolean;
           moderation?: Json;
           notifications?: Json;
           providers?: Json;
@@ -3700,6 +3723,7 @@ export type Database = {
         Update: {
           id?: boolean;
           autonomy?: Json;
+          emergency_stop?: boolean;
           moderation?: Json;
           notifications?: Json;
           providers?: Json;
@@ -3714,6 +3738,7 @@ export type Database = {
           provider_type: string;
           capabilities: Json;
           priority: number;
+          custom_headers: Json;
           provider: string;
           label: string;
           model_id: string;
@@ -3733,6 +3758,7 @@ export type Database = {
           provider_type?: string;
           capabilities?: Json;
           priority?: number;
+          custom_headers?: Json;
           provider: string;
           label: string;
           model_id: string;
@@ -3752,6 +3778,7 @@ export type Database = {
           provider_type?: string;
           capabilities?: Json;
           priority?: number;
+          custom_headers?: Json;
           provider?: string;
           label?: string;
           model_id?: string;
@@ -4150,6 +4177,7 @@ export type Database = {
           supports_tools: boolean;
           supports_vision: boolean;
           supports_audio: boolean;
+          supports_image_generation: boolean;
           cost_tier: string;
           tier: string;
           updated_at: string;
@@ -4180,6 +4208,7 @@ export type Database = {
           supports_tools?: boolean;
           supports_vision?: boolean;
           supports_audio?: boolean;
+          supports_image_generation?: boolean;
           cost_tier?: string;
           tier?: string;
           updated_at?: string;
@@ -4210,6 +4239,7 @@ export type Database = {
           supports_tools?: boolean;
           supports_vision?: boolean;
           supports_audio?: boolean;
+          supports_image_generation?: boolean;
           cost_tier?: string;
           tier?: string;
           updated_at?: string;
@@ -4989,6 +5019,10 @@ export type Database = {
       notify_at_for: {
         Args: { p_moment: string; p_user_id: string };
         Returns: string;
+      };
+      nari_identity_bundle: {
+        Args: Record<string, never>;
+        Returns: Json;
       };
       notification_summary: {
         Args: Record<never, never>;

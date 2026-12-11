@@ -13,19 +13,8 @@ on:
         type: boolean
         required: true
         default: false
-  push:
-    branches:
-      - main
-      - "arena/**"
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
-      - "scripts/ci/android-installer-module.mjs"
-      - "scripts/ci/configure-android-release.mjs"
-      - "scripts/ci/publish-app-release.mjs"
-      - "scripts/ci/auth-flow-check.mjs"
-      - "scripts/ci/boot-check.sh"
-      - ".github/workflows/build-apk.yml"
+  # Automatic runs on push were removed: Vercel builds and hosts the web app from this
+  # branch. This GitHub Pages workflow stays available for manual runs only.
 
 concurrency:
   group: pages-deploy-${{ github.ref }}

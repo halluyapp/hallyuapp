@@ -22,7 +22,7 @@ export default function SignUp() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [busyMode, setBusyMode] = useState<'email' | 'google' | null>(null);
+  const [busyMode, setBusyMode] = useState<'email' | 'google' | 'retry' | null>(null);
   const [error, setError] = useState<AuthError | null>(null);
 
   const emailOk = /.+@.+\..+/.test(email.trim());
@@ -32,19 +32,6 @@ export default function SignUp() {
 
   const submitEmail = async () => {
     if (busyMode !== null) return;
-    if (auth.status === 'recovery') {
-      setBusyMode('email');
-      setError(null);
-      try {
-        await auth.retryProfileProvisioning();
-        router.replace('/');
-      } catch (e) {
-        setError(e instanceof AuthError ? e : new AuthError('unknown', 'Could not finish account setup.'));
-      } finally {
-        setBusyMode(null);
-      }
-      return;
-    }
 
     if (password !== confirmPassword) {
       setError(new AuthError('credentials', 'Passwords do not match.'));
@@ -68,19 +55,32 @@ export default function SignUp() {
     }
   };
 
+  const retryPendingSetup = async () => {
+    if (busyMode !== null) return;
+    setBusyMode('retry');
+    setError(null);
+    try {
+      await auth.retryProfileProvisioning();
+      router.replace('/');
+    } catch (e) {
+      setError(e instanceof AuthError ? e : new AuthError('unknown', 'Could not finish account setup.'));
+    } finally {
+      setBusyMode(null);
+    }
+  };
+
   const submitGoogle = async () => {
     if (busyMode !== null) return;
     setBusyMode('google');
     setError(null);
     try {
-      if (auth.status === 'recovery') await auth.retryProfileProvisioning();
-      else await auth.signInWithGoogle(name.trim() || undefined);
+      await auth.signInWithGoogle(name.trim() || undefined);
       router.replace('/');
     } catch (e) {
       const rawMsg = e instanceof Error ? e.message : 'Google sign-up failed.';
-      const msg = /try gmail login/i.test(rawMsg)
+      const msg = /email and password|sign in with your email|try gmail login/i.test(rawMsg)
         ? rawMsg
-        : `${rawMsg} Try Gmail login or sign up with your email above.`;
+        : `${rawMsg} Sign up or sign in with your email below.`;
       const err = e instanceof AuthError
         ? e.code === 'cancelled'
           ? e
@@ -104,7 +104,19 @@ export default function SignUp() {
 
         <View style={{ gap: space.x4 }}>
           {auth.provisioningError && !error ? (
-            <InlineNotice tone="warning" icon="cloud-offline-outline" text={auth.provisioningError} />
+            <View style={{ gap: space.x2 }}>
+              <InlineNotice tone="warning" icon="cloud-offline-outline" text={auth.provisioningError} />
+              {auth.status === 'recovery' ? (
+                <Button
+                  label={busyMode === 'retry' ? 'Retrying setup…' : 'Retry pending account setup'}
+                  variant="secondary"
+                  size="sm"
+                  loading={busyMode === 'retry'}
+                  disabled={busyMode !== null}
+                  onPress={() => void retryPendingSetup()}
+                />
+              ) : null}
+            </View>
           ) : null}
           {error ? (
             <InlineNotice
@@ -158,17 +170,11 @@ export default function SignUp() {
           />
 
           <Button
-            label={
-              busyMode === 'email'
-                ? 'Creating your account…'
-                : auth.status === 'recovery'
-                  ? 'Retry account setup'
-                  : 'Create account with email'
-            }
+            label={busyMode === 'email' ? 'Creating your account…' : 'Create account with email'}
             size="lg"
             block
             loading={busyMode === 'email'}
-            disabled={busyMode !== null || (auth.status !== 'recovery' && (!emailOk || password.length < 6 || password !== confirmPassword))}
+            disabled={busyMode !== null || !emailOk || password.length < 6 || password !== confirmPassword}
             onPress={() => void submitEmail()}
           />
 
@@ -181,13 +187,7 @@ export default function SignUp() {
           </View>
 
           <Button
-            label={
-              busyMode === 'google'
-                ? 'Connecting Google…'
-                : auth.status === 'recovery'
-                  ? 'Retry Google account setup'
-                  : 'Continue with Google'
-            }
+            label={busyMode === 'google' ? 'Connecting Google…' : 'Continue with Google'}
             variant="secondary"
             icon="logo-google"
             size="lg"

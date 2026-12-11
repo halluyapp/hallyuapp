@@ -5,9 +5,11 @@
 // so a release-mode JS exception can never silently kill the process. See lib/crash.ts.
 import '../lib/textEncoding';
 import '../lib/crash';
+import '../lib/webFonts';
+import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFonts } from 'expo-font';
-import { Stack, useRootNavigationState, useRouter } from 'expo-router';
+import { Stack, usePathname, useRootNavigationState, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useRef, useState } from 'react';
@@ -19,6 +21,7 @@ import { MilestoneWatcher } from '../components/moments/MilestoneWatcher';
 import { ToastProvider, toast } from '../components/ui/Toast';
 import { colors } from '../constants/theme';
 import { reportError } from '../lib/analytics';
+import { nariBackgroundManager } from '../lib/nariBackground';
 import { installBackendAnalyticsSink } from '../lib/api/analyticsSink';
 import { registerCatalogLookup } from '../lib/api/social';
 import { installPushTokenRotationListener, registerDevicePushToken } from '../lib/api/pushToken';
@@ -62,6 +65,7 @@ const FONT_GATE_MS = 1200;
 
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({
+    ...Ionicons.font,
     'Pretendard-Regular': require('../assets/fonts/Pretendard-Regular.otf'),
     'Pretendard-Medium': require('../assets/fonts/Pretendard-Medium.otf'),
     'Pretendard-SemiBold': require('../assets/fonts/Pretendard-SemiBold.otf'),
@@ -146,6 +150,7 @@ export default function RootLayout() {
               <ErrorBoundary scope="AccountSync" silent>
                 <AccountSync />
                 <SyncFailureToasts />
+                <NariBackgroundToasts />
               </ErrorBoundary>
               <ErrorBoundary scope="ReminderSync" silent>
                 <ReminderSync />
@@ -476,6 +481,31 @@ function SyncFailureToasts() {
     flush();
     return subscribeSyncFailures(flush);
   }, []);
+  return null;
+}
+
+function NariBackgroundToasts() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
+
+  useEffect(() => {
+    return nariBackgroundManager.subscribeCompletion(({ run, outcome }) => {
+      const current = pathnameRef.current ?? '';
+      if (current === '/messages/hallyu.ai' || current === '/nari') return;
+      const dest = run.scope === 'nari' ? '/nari' : '/messages/hallyu.ai';
+      toast.show({
+        message: outcome === 'completed' ? 'Nari finished working' : run.errorMessage || 'Nari could not finish that task',
+        tone: outcome === 'completed' ? 'success' : 'danger',
+        icon: outcome === 'completed' ? 'sparkles' : 'alert-circle',
+        actionLabel: 'Open',
+        onAction: () => router.push(dest as never),
+        duration: 5000,
+      });
+    });
+  }, [router]);
+
   return null;
 }
 

@@ -4,7 +4,6 @@ import { colors, radius, space } from '../../../constants/theme';
 import {
   operatorApi,
   type OperatorAnalytics,
-  type OperatorApproval,
   type OperatorAuditEntry,
   type OperatorConstitutionVersion,
   type OperatorKnowledgeItem,
@@ -12,14 +11,16 @@ import {
   type OperatorModelOption,
   type OperatorPolicy,
   type OperatorProvider,
+  type OperatorProviderModelRow,
+  type OperatorRoutingPolicy,
   type OperatorTool,
+  type OperatorUndoEntry,
   type OperatorUsageRow,
   type OperatorWorker,
 } from '../../../lib/api/operator';
 import { timeAgo } from '../../../lib/format';
 import { Text } from '../../ui/Text';
 import { useToast } from '../../ui/Toast';
-import { ApprovalCard } from '../../ai/AiRichCards';
 import {
   ActionBtn,
   Card,
@@ -229,7 +230,11 @@ export function MemorySection({
                 <StatusTag label={`${m.acl_role} · ${m.memory_class}`} />
               </View>
               <Text variant="caption" tone="secondary">
-                {m.value}
+                {typeof m.value === 'string'
+                  ? m.value
+                  : m.value && typeof m.value === 'object' && 'text' in (m.value as Record<string, unknown>)
+                    ? String((m.value as Record<string, unknown>).text ?? '')
+                    : JSON.stringify(m.value ?? '')}
               </Text>
               <View style={sharedStyles.rowBetween}>
                 <Text variant="caption" tone="tertiary">
@@ -274,19 +279,83 @@ export function MemorySection({
 
 // ── 11. Providers & Model Routing Section ─────────────────────────────────────────────────────────
 
+const ROUTING_ROLES: Array<{ key: string; label: string; filter?: (m: OperatorProviderModelRow) => boolean }> = [
+  { key: 'primary_reasoning', label: 'Chat & Reasoning' },
+  { key: 'vision', label: 'Vision (Images)', filter: (m) => m.supports_vision === true },
+  { key: 'stt', label: 'Voice STT', filter: (m) => m.supports_audio === true },
+  { key: 'tts', label: 'Voice TTS', filter: (m) => m.supports_audio === true },
+  { key: 'image_generation', label: 'Image Generation', filter: (m) => m.supports_image_generation === true },
+  { key: 'fast_classification', label: 'Fast Classifier' },
+  { key: 'secondary_fallback', label: 'Secondary Fallback' },
+];
+
 export function ProvidersSection({
   providers,
   models,
+  providerModels = [],
+  routingPolicy,
   recentUsage,
   onReload,
 }: {
   providers: OperatorProvider[];
   models: OperatorModelOption[];
+  providerModels?: OperatorProviderModelRow[];
+  routingPolicy?: OperatorRoutingPolicy;
   recentUsage: OperatorUsageRow[];
   onReload: () => void;
 }) {
   const toast = useToast();
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  // Add / Configure Provider state
+  const [slug, setSlug] = useState('');
+  const [label, setLabel] = useState('');
+  const [adapterType, setAdapterType] = useState<'rork' | 'gemini' | 'openai_compatible'>('openai_compatible');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [modelId, setModelId] = useState('');
+  const [secretInput, setSecretInput] = useState('');
+  const [capTools, setCapTools] = useState(true);
+  const [capVision, setCapVision] = useState(true);
+  const [capAudio, setCapAudio] = useState(false);
+  const [capImageGen, setCapImageGen] = useState(false);
+  const [savingProvider, setSavingProvider] = useState(false);
+
+  // Per-provider quick write-only secret updater
+  const [editingSecretFor, setEditingSecretFor] = useState<string | null>(null);
+  const [inlineSecret, setInlineSecret] = useState('');
+
+  // Capability routing state
+  const [routesDraft, setRoutesDraft] = useState<Record<string, string>>(() => ({
+    ...(routingPolicy?.routing_policies ?? {}),
+  }));
+  const [allowFallbackDraft, setAllowFallbackDraft] = useState<boolean>(routingPolicy?.allow_fallback !== false);
+  const [savingRoutes, setSavingRoutes] = useState(false);
+
+  React.useEffect(() => {
+    setRoutesDraft({ ...(routingPolicy?.routing_policies ?? {}) });
+    setAllowFallbackDraft(routingPolicy?.allow_fallback !== false);
+  }, [routingPolicy]);
+
+  const allRoutes = useMemo(() => {
+    if (providerModels.length > 0) return providerModels;
+    const derived: OperatorProviderModelRow[] = [];
+    for (const mGroup of models) {
+      for (const mId of mGroup.models ?? []) {
+        const det = mGroup.model_details?.find((d) => d.model_id === mId);
+        derived.push({
+          provider_id: mGroup.provider,
+          model_id: mId,
+          route_key: `${mGroup.provider}:${mId}`,
+          label: det?.label || `${mGroup.label} · ${mId}`,
+          enabled: true,
+          supports_tools: det?.supports_tools,
+          supports_vision: det?.supports_vision,
+          supports_audio: det?.supports_audio,
+        });
+      }
+    }
+    return derived;
+  }, [providerModels, models]);
 
   const probe = async (provider: string, model?: string) => {
     setBusyKey(`probe:${provider}`);
@@ -306,28 +375,132 @@ export function ProvidersSection({
     }
   };
 
+  const loadPresetForEdit = (p: OperatorProvider) => {
+    setSlug(p.provider);
+    setLabel(p.label);
+    const pt = p.provider_type === 'gemini' ? 'gemini' : p.provider_type === 'rork' ? 'rork' : 'openai_compatible';
+    setAdapterType(pt);
+    setBaseUrl(p.base_url || '');
+    setModelId(p.model_id || '');
+    const caps = p.capabilities ?? {};
+    setCapTools(caps.tools !== false);
+    setCapVision(caps.vision === true);
+    setCapAudio(caps.audio === true || caps.stt === true || caps.tts === true);
+    setCapImageGen(caps.image_generation === true);
+  };
+
+  const saveProvider = async () => {
+    const cleanSlug = slug.trim().toLowerCase();
+    const cleanUrl = baseUrl.trim();
+    const cleanModel = modelId.trim();
+    if (!cleanSlug || !cleanUrl || !cleanModel) {
+      toast.show({ message: 'Provider slug, HTTPS base URL, and default model ID are required', tone: 'danger' });
+      return;
+    }
+    setSavingProvider(true);
+    try {
+      await operatorApi.upsertProvider({
+        provider: cleanSlug,
+        label: label.trim() || cleanSlug.toUpperCase(),
+        provider_type: adapterType,
+        base_url: cleanUrl,
+        model_id: cleanModel,
+        capabilities: {
+          chat: true,
+          tools: capTools,
+          vision: capVision,
+          audio: capAudio,
+          stt: capAudio,
+          tts: capAudio,
+          image_generation: capImageGen,
+          streaming: true,
+          json: true,
+        },
+      });
+      if (secretInput.trim()) {
+        await operatorApi.setProviderSecret(cleanSlug, secretInput.trim());
+        setSecretInput('');
+      }
+      toast.show({ message: `Saved provider ${cleanSlug} (${adapterType})`, tone: 'success' });
+      setSlug('');
+      setLabel('');
+      setBaseUrl('');
+      setModelId('');
+      onReload();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Failed to save provider', tone: 'danger' });
+    } finally {
+      setSavingProvider(false);
+    }
+  };
+
+  const saveInlineSecret = async (providerSlug: string) => {
+    setBusyKey(`secret:${providerSlug}`);
+    try {
+      await operatorApi.setProviderSecret(providerSlug, inlineSecret.trim());
+      setInlineSecret('');
+      setEditingSecretFor(null);
+      toast.show({ message: `Updated Vault credential for ${providerSlug.toUpperCase()}`, tone: 'success' });
+      onReload();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Failed to update API key', tone: 'danger' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const saveRouting = async () => {
+    setSavingRoutes(true);
+    try {
+      await operatorApi.updateProviderRouting({
+        routing_policies: routesDraft,
+        allow_fallback: allowFallbackDraft,
+      });
+      toast.show({ message: 'Capability routing policy saved', tone: 'success' });
+      onReload();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Routing update failed', tone: 'danger' });
+    } finally {
+      setSavingRoutes(false);
+    }
+  };
+
   return (
     <View style={{ gap: space.x3 }}>
       <Card>
         <SectionTitle
-          title="Isolated AI Providers & Routing"
-          subtitle="Distinct base URLs & server secrets per provider; explicit observable routing telemetry"
+          title="Pluggable AI Providers & Routing"
+          subtitle="Isolated Vault keys, multi-adapter routing (Rork, direct Gemini, OpenAI-compatible) & live probes"
           right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={onReload} />}
         />
       </Card>
 
       {providers.map((p) => {
         const modelCat = models.find((m) => m.provider === p.provider);
+        const caps = p.capabilities ?? {};
+        const capTags = [
+          caps.tools !== false ? 'TOOLS' : null,
+          caps.vision ? 'VISION' : null,
+          caps.audio || caps.stt || caps.tts ? 'AUDIO' : null,
+          caps.image_generation ? 'IMAGE GEN' : null,
+        ].filter(Boolean) as string[];
+        const isEditingKey = editingSecretFor === p.provider;
+
         return (
           <Card key={p.provider}>
             <View style={sharedStyles.rowBetween}>
-              <View style={{ flex: 1 }}>
+              <View style={{ flex: 1, gap: 2 }}>
                 <Text variant="titleSmall">
                   {p.label} {p.is_default ? '· PRIMARY' : ''}
                 </Text>
-                <Text variant="caption" tone="tertiary">
-                  Active: {p.model_id} · RPM limit {p.rpm_limit ?? 60}
+                <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                  {(p.provider_type || 'rork').toUpperCase()} · {p.model_id} · RPM {p.rpm_limit ?? 60}
                 </Text>
+                {p.base_url ? (
+                  <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                    {p.base_url}
+                  </Text>
+                ) : null}
               </View>
               <Switch
                 value={p.enabled}
@@ -341,13 +514,37 @@ export function ProvidersSection({
               />
             </View>
 
-            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <StatusTag label={p.health} />
+              <StatusTag label={p.has_secret ? 'key_set' : 'missing_key'} />
+              {capTags.map((tag) => (
+                <View key={tag} style={sharedStyles.statusTag}>
+                  <Text variant="caption" tone="secondary" style={{ fontSize: 10, fontWeight: '700' }}>
+                    {tag}
+                  </Text>
+                </View>
+              ))}
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <ActionBtn
                 label="Live Probe"
                 tone="secondary"
                 busy={busyKey === `probe:${p.provider}`}
                 onPress={() => void probe(p.provider, p.model_id)}
+              />
+              <ActionBtn
+                label={isEditingKey ? 'Cancel Key' : 'Set API Key'}
+                tone="secondary"
+                onPress={() => {
+                  setInlineSecret('');
+                  setEditingSecretFor(isEditingKey ? null : p.provider);
+                }}
+              />
+              <ActionBtn
+                label="Edit Adapter"
+                tone="ghost"
+                onPress={() => loadPresetForEdit(p)}
               />
               {modelCat?.models?.map((mId) => (
                 <FilterChip
@@ -365,6 +562,27 @@ export function ProvidersSection({
               ))}
             </View>
 
+            {isEditingKey ? (
+              <View style={[sharedStyles.listItem, { gap: space.x2 }]}>
+                <LabeledInput
+                  label={`Write-Only Vault Key for ${p.provider.toUpperCase()} (never displayed again)`}
+                  value={inlineSecret}
+                  onChangeText={setInlineSecret}
+                  placeholder="Paste API key (or leave empty to clear)"
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <ActionBtn
+                    label="Save Key to Vault"
+                    tone="primary"
+                    busy={busyKey === `secret:${p.provider}`}
+                    onPress={() => void saveInlineSecret(p.provider)}
+                  />
+                </View>
+              </View>
+            ) : null}
+
             {p.last_error_detail ? (
               <Text variant="caption" style={{ color: colors.danger }}>
                 Last error: {p.last_error_detail}
@@ -373,6 +591,123 @@ export function ProvidersSection({
           </Card>
         );
       })}
+
+      <Card>
+        <SectionTitle
+          title="Capability Routing Matrix"
+          subtitle="Assign distinct provider:model routes per capability without code changes"
+          right={
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text variant="caption" tone="secondary">
+                Allow Failover
+              </Text>
+              <Switch
+                value={allowFallbackDraft}
+                onValueChange={setAllowFallbackDraft}
+                trackColor={{ false: colors.surface3, true: colors.accent }}
+              />
+            </View>
+          }
+        />
+
+        <View style={{ gap: space.x2 }}>
+          {ROUTING_ROLES.map((role) => {
+            const currentVal = routesDraft[role.key] || '';
+            const eligible = allRoutes.filter((m) => m.enabled && (!role.filter || role.filter(m)));
+            const list = eligible.length > 0 ? eligible : allRoutes;
+            return (
+              <View key={role.key} style={sharedStyles.listItem}>
+                <View style={sharedStyles.rowBetween}>
+                  <Text variant="label">{role.label}</Text>
+                  <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                    {currentVal || 'auto'}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {list.slice(0, 10).map((m) => (
+                    <FilterChip
+                      key={`${role.key}:${m.route_key}`}
+                      label={m.route_key}
+                      active={currentVal === m.route_key}
+                      onPress={() => setRoutesDraft((prev) => ({ ...prev, [role.key]: m.route_key }))}
+                    />
+                  ))}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+        <ActionBtn label="Save Routing Policy" tone="primary" busy={savingRoutes} onPress={() => void saveRouting()} />
+      </Card>
+
+      <Card>
+        <SectionTitle
+          title="Add or Configure Provider"
+          subtitle="Plug in Rork, direct Gemini API, or any OpenAI-compatible provider (Groq, OpenRouter, Together, Mistral)"
+        />
+        <LabeledInput
+          label="Provider Slug"
+          value={slug}
+          onChangeText={setSlug}
+          placeholder="e.g., gemini, openrouter, groq"
+          autoCapitalize="none"
+        />
+        <LabeledInput
+          label="Display Label"
+          value={label}
+          onChangeText={setLabel}
+          placeholder="e.g., Direct Gemini API"
+        />
+        <View style={{ gap: 4 }}>
+          <Text variant="caption" tone="secondary" style={{ fontWeight: '600' }}>
+            Adapter Kind
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {(['rork', 'gemini', 'openai_compatible'] as const).map((kind) => (
+              <FilterChip
+                key={kind}
+                label={kind}
+                active={adapterType === kind}
+                onPress={() => {
+                  setAdapterType(kind);
+                  if (kind === 'gemini' && !baseUrl.trim()) {
+                    setBaseUrl('https://generativelanguage.googleapis.com/v1beta');
+                  }
+                }}
+              />
+            ))}
+          </View>
+        </View>
+        <LabeledInput
+          label="HTTPS Base URL"
+          value={baseUrl}
+          onChangeText={setBaseUrl}
+          placeholder="https://api.openai.com/v1"
+          autoCapitalize="none"
+        />
+        <LabeledInput
+          label="Default Model ID"
+          value={modelId}
+          onChangeText={setModelId}
+          placeholder="e.g., gemini-4-hydrogen or gpt-4.1-mini"
+          autoCapitalize="none"
+        />
+        <LabeledInput
+          label="API Key (write-only Vault storage)"
+          value={secretInput}
+          onChangeText={setSecretInput}
+          placeholder="Optional if already configured in Vault"
+          secureTextEntry
+          autoCapitalize="none"
+        />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          <FilterChip label="Tools" active={capTools} onPress={() => setCapTools((v) => !v)} />
+          <FilterChip label="Vision" active={capVision} onPress={() => setCapVision((v) => !v)} />
+          <FilterChip label="Audio (STT/TTS)" active={capAudio} onPress={() => setCapAudio((v) => !v)} />
+          <FilterChip label="Image Gen" active={capImageGen} onPress={() => setCapImageGen((v) => !v)} />
+        </View>
+        <ActionBtn label="Save Provider" tone="primary" busy={savingProvider} onPress={() => void saveProvider()} />
+      </Card>
 
       <Card>
         <SectionTitle title="Recent Model Call Ledger" subtitle="Requested vs served telemetry & latency" />
@@ -414,7 +749,7 @@ export function ToolsSection({
       <Card>
         <SectionTitle
           title={`Tool Capabilities Registry (${tools.length})`}
-          subtitle="Toggle tool availability & approval boundaries server-side"
+          subtitle="Toggle tool availability & execution limits server-side"
           right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={onReload} />}
         />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -433,8 +768,8 @@ export function ToolsSection({
                 {tool.description}
               </Text>
               <Text variant="caption" tone="tertiary">
-                {tool.family} · {tool.read_only ? 'Read-only' : 'Mutation'} · risk: {tool.risk_class || 'automatic'} · limit:{' '}
-                {tool.rate_limit_per_min ?? 30}/min
+                {tool.family} · {tool.read_only ? 'Read-only' : 'Autonomous Mutation'} · limit:{' '}
+                {tool.rate_limit_per_min ?? 60}/min
               </Text>
             </View>
             <Switch
@@ -448,45 +783,145 @@ export function ToolsSection({
               trackColor={{ false: colors.surface3, true: colors.accent }}
             />
           </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <FilterChip
-              label={tool.approval_required ? 'Approval Required: ON' : 'Approval Required: OFF'}
-              active={tool.approval_required}
-              onPress={async () => {
-                await operatorApi.updateTool(tool.name, { approval_required: !tool.approval_required }).catch((e) =>
-                  toast.show({ message: e instanceof Error ? e.message : 'Update failed', tone: 'danger' }),
-                );
-                onReload();
-              }}
-            />
-          </View>
         </Card>
       ))}
     </View>
   );
 }
 
-// ── 13. Permissions, Approvals & Constitution Section ─────────────────────────────────────────────
+// ── 13. Activity & Reversible Undo Log Section ────────────────────────────────────────────────────
 
-export function PermissionsSection({
-  approvals,
-  policy,
-  constitutions,
+export function ActivityLogsSection({
+  audit,
+  undoEntries,
+  onSearch,
   onReload,
 }: {
-  approvals: OperatorApproval[];
-  policy: OperatorPolicy | null;
-  constitutions: OperatorConstitutionVersion[];
+  audit: OperatorAuditEntry[];
+  undoEntries: OperatorUndoEntry[];
+  onSearch: (filterAction: string) => void;
   onReload: () => void;
 }) {
   const toast = useToast();
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  const handleRestore = async (entry: OperatorUndoEntry) => {
+    setRestoringId(entry.id);
+    try {
+      await operatorApi.restoreUndo(entry.id);
+      toast.show({ message: `Restored ${entry.entity_type} (${entry.tool_name})`, tone: 'success' });
+      onReload();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Restore failed', tone: 'danger' });
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  return (
+    <View style={{ gap: space.x3 }}>
+      <Card>
+        <SectionTitle
+          title={`Reversible Undo Ledger (${undoEntries.length})`}
+          subtitle="Nari executes deletes and mutations immediately — restore any action in 1 click"
+          right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={onReload} />}
+        />
+        {undoEntries.length === 0 ? (
+          <Text variant="caption" tone="tertiary">
+            No reversible mutations recorded yet. Deletions and account changes will appear here with instant Restore.
+          </Text>
+        ) : (
+          <View style={{ gap: 8 }}>
+            {undoEntries.map((entry) => (
+              <View key={entry.id} style={sharedStyles.listItem}>
+                <View style={sharedStyles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text variant="label">
+                      {entry.tool_name} · {entry.entity_type}
+                    </Text>
+                    <Text variant="caption" tone="secondary">
+                      {entry.summary}
+                    </Text>
+                    <Text variant="caption" tone="tertiary">
+                      {timeAgo(entry.created_at)}
+                      {entry.restored_at ? ` · Restored ${timeAgo(entry.restored_at)}` : ''}
+                    </Text>
+                  </View>
+                  {entry.restored_at ? (
+                    <StatusTag label="restored" />
+                  ) : (
+                    <ActionBtn
+                      label="Restore"
+                      tone="primary"
+                      icon="arrow-undo-outline"
+                      busy={restoringId === entry.id}
+                      onPress={() => void handleRestore(entry)}
+                    />
+                  )}
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+      </Card>
+
+      <Card>
+        <SectionTitle
+          title="Redacted Activity & Audit Logs"
+          subtitle="Append-only record of autonomous actions and background sweeps"
+          right={<ActionBtn label="Filter / Refresh" icon="search-outline" onPress={() => onSearch(query.trim())} />}
+        />
+        <LabeledInput label="Filter Action Prefix" value={query} onChangeText={setQuery} placeholder="e.g., policy, tool, undo" />
+      </Card>
+
+      {audit.map((entry) => (
+        <Card key={entry.id}>
+          <View style={sharedStyles.rowBetween}>
+            <Text variant="label" style={{ flex: 1 }}>
+              {entry.action}
+            </Text>
+            <StatusTag label={entry.outcome} />
+          </View>
+          <Text variant="caption" tone="tertiary">
+            {entry.actor_type} · {entry.resource_type || 'system'} · {timeAgo(entry.created_at)}
+          </Text>
+          {entry.details ? (
+            <Text variant="caption" tone="secondary" numberOfLines={3}>
+              {JSON.stringify(entry.details)}
+            </Text>
+          ) : null}
+        </Card>
+      ))}
+    </View>
+  );
+}
+
+// ── 14. Settings, Constitution, Emergency Stop & Worker Health Section ────────────────────────────
+
+export function SettingsSection({
+  policy,
+  workers,
+  constitutions = [],
+  onReload,
+}: {
+  policy: OperatorPolicy | null;
+  workers: OperatorWorker[];
+  constitutions?: OperatorConstitutionVersion[];
+  onReload: () => void;
+}) {
+  const toast = useToast();
+  const [busyStop, setBusyStop] = useState(false);
+  const [savingThresholds, setSavingThresholds] = useState(false);
   const [constVersion, setConstVersion] = useState('');
   const [constBody, setConstBody] = useState('');
   const [publishing, setPublishing] = useState(false);
 
-  const pending = approvals.filter((a) => a.status === 'pending');
-  const history = approvals.filter((a) => a.status !== 'pending').slice(0, 15);
+  const [autoHide, setAutoHide] = useState(String(policy?.moderation?.auto_hide_confidence ?? 0.9));
+  const [autoRemove, setAutoRemove] = useState(String(policy?.moderation?.auto_remove_confidence ?? 0.97));
+  const [dailyCap, setDailyCap] = useState(String(policy?.notifications?.max_per_member_per_day ?? 3));
+
+  const emergencyStopped = policy?.emergency_stop === true;
   const autonomy = policy?.autonomy ?? {};
 
   const toggleAutonomy = async (key: string, val: boolean) => {
@@ -501,41 +936,43 @@ export function PermissionsSection({
 
   return (
     <View style={{ gap: space.x3 }}>
-      <Card>
-        <SectionTitle
-          title={`Pending Human Approvals (${pending.length})`}
-          subtitle="Hash-bound, expiring single-use authorizations"
-          right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={onReload} />}
-        />
-        {pending.length === 0 ? (
-          <Text variant="caption" tone="tertiary">
-            Zero pending approvals right now.
-          </Text>
-        ) : (
-          pending.map((app) => (
-            <ApprovalCard
-              key={app.id}
-              approval={app}
-              busy={busyId === app.id}
-              onDecide={async (id, decision, note) => {
-                setBusyId(id);
-                try {
-                  await operatorApi.decideApproval(id, decision, note);
-                  toast.show({ message: `Approval ${decision}`, tone: 'success' });
-                  onReload();
-                } catch (e) {
-                  toast.show({ message: e instanceof Error ? e.message : 'Decision failed', tone: 'danger' });
-                } finally {
-                  setBusyId(null);
-                }
-              }}
-            />
-          ))
-        )}
+      <Card danger={emergencyStopped}>
+        <View style={sharedStyles.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text variant="titleSmall" style={{ color: emergencyStopped ? colors.danger : colors.textPrimary }}>
+              Global Emergency Stop Kill-Switch
+            </Text>
+            <Text variant="caption" tone="secondary">
+              {emergencyStopped
+                ? 'ENGAGED — All autonomous mutations and scheduled actions are paused across every department.'
+                : 'DISENGAGED — Nari autonomous staff workflows execute immediately with Undo Log tracking.'}
+            </Text>
+          </View>
+          <ActionBtn
+            label={emergencyStopped ? 'Resume Operations' : 'Engage Kill Switch'}
+            tone={emergencyStopped ? 'primary' : 'danger'}
+            busy={busyStop}
+            onPress={async () => {
+              setBusyStop(true);
+              try {
+                await operatorApi.toggleEmergencyStop(!emergencyStopped);
+                toast.show({
+                  message: !emergencyStopped ? 'Emergency Stop engaged immediately' : 'Emergency Stop disengaged',
+                  tone: !emergencyStopped ? 'danger' : 'success',
+                });
+                onReload();
+              } catch (e) {
+                toast.show({ message: e instanceof Error ? e.message : 'Kill-switch toggle failed', tone: 'danger' });
+              } finally {
+                setBusyStop(false);
+              }
+            }}
+          />
+        </View>
       </Card>
 
       <Card>
-        <SectionTitle title="Global Autonomy Channels" subtitle="Control where Nari can execute autonomous replies & drafts" />
+        <SectionTitle title="Global Autonomy Channels" subtitle="Control where Nari executes autonomous replies, tools & background jobs" />
         {['member_ai', 'public_thread', 'admin_control', 'moderation', 'publishing'].map((ch) => (
           <View key={ch} style={[sharedStyles.listItem, sharedStyles.rowBetween]}>
             <Text variant="label">{ch.replace(/_/g, ' ')}</Text>
@@ -549,8 +986,8 @@ export function PermissionsSection({
       </Card>
 
       <Card>
-        <SectionTitle title="Operator Constitution" subtitle="Versioned system identity & guardrails" />
-        <LabeledInput label="Version Tag" value={constVersion} onChangeText={setConstVersion} placeholder="e.g., 2.1.0" />
+        <SectionTitle title="Operator Constitution" subtitle="Versioned system identity & staff directive" />
+        <LabeledInput label="Version Tag" value={constVersion} onChangeText={setConstVersion} placeholder="e.g., 3.1.0" />
         <LabeledInput label="Constitution Principles" value={constBody} onChangeText={setConstBody} multiline placeholder="Append updated operating guidance..." />
         <ActionBtn
           label="Publish Constitution Version"
@@ -583,128 +1020,6 @@ export function PermissionsSection({
             </Text>
           </View>
         ))}
-      </Card>
-
-      {history.length > 0 ? (
-        <Card>
-          <SectionTitle title="Recent Approval Decisions" />
-          {history.map((a) => (
-            <View key={a.id} style={[sharedStyles.listItem, sharedStyles.rowBetween]}>
-              <View style={{ flex: 1 }}>
-                <Text variant="label">{a.action}</Text>
-                <Text variant="caption" tone="tertiary">
-                  {a.note || timeAgo(a.decided_at || a.created_at)}
-                </Text>
-              </View>
-              <StatusTag label={a.status} />
-            </View>
-          ))}
-        </Card>
-      ) : null}
-    </View>
-  );
-}
-
-// ── 14. Activity Audit Logs Section ───────────────────────────────────────────────────────────────
-
-export function ActivityLogsSection({
-  audit,
-  onSearch,
-}: {
-  audit: OperatorAuditEntry[];
-  onSearch: (filterAction: string) => void;
-}) {
-  const [query, setQuery] = useState('');
-
-  return (
-    <View style={{ gap: space.x3 }}>
-      <Card>
-        <SectionTitle
-          title="Redacted Activity & Audit Logs"
-          subtitle="Append-only record of operator actions, approvals, and system sweeps"
-          right={<ActionBtn label="Filter / Refresh" icon="search-outline" onPress={() => onSearch(query.trim())} />}
-        />
-        <LabeledInput label="Filter Action Prefix" value={query} onChangeText={setQuery} placeholder="e.g., policy, tool, approval" />
-      </Card>
-
-      {audit.map((entry) => (
-        <Card key={entry.id}>
-          <View style={sharedStyles.rowBetween}>
-            <Text variant="label" style={{ flex: 1 }}>
-              {entry.action}
-            </Text>
-            <StatusTag label={entry.outcome} />
-          </View>
-          <Text variant="caption" tone="tertiary">
-            {entry.actor_type} · {entry.resource_type || 'system'} · {timeAgo(entry.created_at)}
-          </Text>
-          {entry.details ? (
-            <Text variant="caption" tone="secondary" numberOfLines={3}>
-              {JSON.stringify(entry.details)}
-            </Text>
-          ) : null}
-        </Card>
-      ))}
-    </View>
-  );
-}
-
-// ── 15. Settings, Emergency Stop & Worker Health Section ──────────────────────────────────────────
-
-export function SettingsSection({
-  policy,
-  workers,
-  onReload,
-}: {
-  policy: OperatorPolicy | null;
-  workers: OperatorWorker[];
-  onReload: () => void;
-}) {
-  const toast = useToast();
-  const [busyStop, setBusyStop] = useState(false);
-  const [savingThresholds, setSavingThresholds] = useState(false);
-
-  const [autoHide, setAutoHide] = useState(String(policy?.moderation?.auto_hide_confidence ?? 0.9));
-  const [autoRemove, setAutoRemove] = useState(String(policy?.moderation?.auto_remove_confidence ?? 0.97));
-  const [dailyCap, setDailyCap] = useState(String(policy?.notifications?.max_per_member_per_day ?? 3));
-
-  const emergencyStopped = policy?.emergency_stop === true;
-
-  return (
-    <View style={{ gap: space.x3 }}>
-      <Card danger={emergencyStopped}>
-        <View style={sharedStyles.rowBetween}>
-          <View style={{ flex: 1 }}>
-            <Text variant="titleSmall" style={{ color: emergencyStopped ? colors.danger : colors.textPrimary }}>
-              Global Emergency Stop Kill-Switch
-            </Text>
-            <Text variant="caption" tone="secondary">
-              {emergencyStopped
-                ? 'ENGAGED — Autonomous runs and unapproved mutations are blocked across every department.'
-                : 'DISENGAGED — Operator autonomous workflows operate under policy & approval gates.'}
-            </Text>
-          </View>
-          <ActionBtn
-            label={emergencyStopped ? 'Resume Operations' : 'Engage Kill Switch'}
-            tone={emergencyStopped ? 'primary' : 'danger'}
-            busy={busyStop}
-            onPress={async () => {
-              setBusyStop(true);
-              try {
-                await operatorApi.toggleEmergencyStop(!emergencyStopped);
-                toast.show({
-                  message: !emergencyStopped ? 'Emergency Stop engaged immediately' : 'Emergency Stop disengaged',
-                  tone: !emergencyStopped ? 'danger' : 'success',
-                });
-                onReload();
-              } catch (e) {
-                toast.show({ message: e instanceof Error ? e.message : 'Kill-switch toggle failed', tone: 'danger' });
-              } finally {
-                setBusyStop(false);
-              }
-            }}
-          />
-        </View>
       </Card>
 
       <Card>

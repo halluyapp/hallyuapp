@@ -9,25 +9,32 @@
 // 5xx and network faults: at most 2 retries. One `idempotency-key` per user
 // action, made once before the loop.
 
-// Fall back to Rork's hosted toolkit so a missing env in any build pipeline
-// (EAS, CI, a stale .env) can never blank the AI endpoint again.
+import { SUPABASE_ANON_KEY, SUPABASE_URL } from '../../constants/keys';
+import { createSseParser, deltaFromPayload, summarizeToolEventsFallback } from '../ai/parsers';
+import { ensureBackendSessionToken } from './client';
+
 const TOOLKIT_URL = process.env.EXPO_PUBLIC_TOOLKIT_URL || 'https://toolkit.rork.com';
 const BASE = `${TOOLKIT_URL}/v2/vercel`;
 const API_KEY = process.env.EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY ?? '';
+
+export interface GatewayImageAttachment {
+  mimeType: string;
+  base64Data: string;
+}
 
 export interface GatewayMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
-/** Curated raw-provider line-up for Nari Chat (ids verified in the live catalog). */
-export const NARI_MODELS: Array<{ id: string; label: string; blurb: string }> = [
+/** Curated six-model line-up for Nari Chat (verified against live Rork catalog). */
+export const NARI_MODELS: Array<{ id: string; label: string; blurb: string; vision?: boolean; audio?: boolean }> = [
   { id: 'anthropic/claude-haiku-4.5', label: 'Claude Haiku 4.5', blurb: 'Fast & sharp · default' },
   { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', blurb: 'Deepest quality · 1M context' },
-  { id: 'openai/gpt-5', label: 'GPT-5', blurb: 'OpenAI flagship' },
+  { id: 'openai/gpt-5', label: 'GPT-5', blurb: 'OpenAI flagship · vision', vision: true },
   { id: 'openai/gpt-5-mini', label: 'GPT-5 mini', blurb: 'OpenAI · quick' },
-  { id: 'google/gemini-3.8-flash', label: 'Gemini 3.8 Flash', blurb: 'Google · quick' },
-  { id: 'google/gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro', blurb: 'Google · deep' },
+  { id: 'google/gemini-3.8-flash', label: 'Gemini 3.8 Flash', blurb: 'Google · vision & audio', vision: true, audio: true },
+  { id: 'google/gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro', blurb: 'Google · deep vision', vision: true },
 ];
 
 export const NARI_DEFAULT_MODEL = NARI_MODELS[0].id;
@@ -52,10 +59,11 @@ export class GatewayError extends Error {
 const NO_RETRY = (status: number) =>
   status === 401 || status === 402 || status === 413;
 
-interface ChatParams {
+export interface ChatParams {
   model: string;
   system: string;
   history: GatewayMessage[];
+  images?: GatewayImageAttachment[];
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
@@ -63,18 +71,66 @@ interface ChatParams {
   idempotencyKey?: string;
 }
 
-export async function gatewayChat(params: ChatParams): Promise<GatewayChatResult> {
-  if (!BASE || !API_KEY) {
-    throw new GatewayError(0, 'AI gateway is not configured on this build.');
+async function resolveGatewayTarget(stream: boolean, params: ChatParams, idempotencyKey: string): Promise<{
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+  isEdgeProxy: boolean;
+}> {
+  if (API_KEY && !params.images?.length) {
+    return {
+      url: `${BASE}/v1/chat/completions`,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(stream ? { Accept: 'text/event-stream' } : {}),
+        Authorization: `Bearer ${API_KEY}`,
+        'idempotency-key': idempotencyKey,
+      },
+      body: JSON.stringify({
+        model: params.model,
+        max_tokens: params.maxTokens ?? (stream ? 2048 : 1024),
+        temperature: params.temperature ?? 0.7,
+        ...(stream ? { stream: true } : {}),
+        messages: [{ role: 'system', content: params.system }, ...params.history],
+      }),
+      isEdgeProxy: false,
+    };
   }
 
-  const body = {
-    model: params.model,
-    max_tokens: params.maxTokens ?? 1024,
-    temperature: params.temperature ?? 0.7,
-    messages: [{ role: 'system', content: params.system }, ...params.history],
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    throw new GatewayError(0, 'AI gateway is not configured on this build.');
+  }
+  const token = await ensureBackendSessionToken();
+  if (!token) {
+    throw new GatewayError(401, 'Sign in to chat with Nari.');
+  }
+
+  return {
+    url: `${SUPABASE_URL}/functions/v1/operator-voice`,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(stream ? { Accept: 'text/event-stream' } : {}),
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${token}`,
+      'idempotency-key': idempotencyKey,
+    },
+    body: JSON.stringify({
+      action: 'chat',
+      model: params.model,
+      system: params.system,
+      messages: params.history,
+      images: params.images ?? [],
+      temperature: params.temperature ?? 0.7,
+      maxTokens: params.maxTokens ?? (stream ? 2048 : 1024),
+      stream,
+    }),
+    isEdgeProxy: true,
   };
+}
+
+export async function gatewayChat(params: ChatParams): Promise<GatewayChatResult> {
   const key = params.idempotencyKey ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const target = await resolveGatewayTarget(false, params, key);
 
   let lastError: GatewayError | null = null;
 
@@ -86,14 +142,10 @@ export async function gatewayChat(params: ChatParams): Promise<GatewayChatResult
     }
     let res: Response;
     try {
-      res = await fetch(`${BASE}/v1/chat/completions`, {
+      res = await fetch(target.url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${API_KEY}`,
-          'idempotency-key': key,
-        },
-        body: JSON.stringify(body),
+        headers: target.headers,
+        body: target.body,
         signal: params.signal,
       });
     } catch (err) {
@@ -104,28 +156,18 @@ export async function gatewayChat(params: ChatParams): Promise<GatewayChatResult
 
     if (res.ok) {
       const json = (await res.json()) as {
+        content?: string;
+        model?: string;
         choices?: Array<{ message?: { content?: string } }>;
       };
-      const content = json.choices?.[0]?.message?.content ?? '';
-      return { content, model: params.model };
+      const content = typeof json.content === 'string' ? json.content : (json.choices?.[0]?.message?.content ?? '');
+      return { content, model: json.model || params.model };
     }
 
     const detail = await res.text().catch(() => '');
-    let message = `AI request failed (${res.status})`;
-    let code: string | null = null;
-    try {
-      const parsed = JSON.parse(detail) as { error?: { message?: string; code?: string } | string };
-      if (typeof parsed.error === 'string') message = parsed.error;
-      else if (parsed.error?.message) {
-        message = parsed.error.message;
-        code = parsed.error.code ?? null;
-      }
-    } catch {
-      if (detail) message = detail.slice(0, 200);
-    }
-
-    if (NO_RETRY(res.status)) throw new GatewayError(res.status, message, code);
-    lastError = new GatewayError(res.status, message, code);
+    const errObj = errorFromBody(res.status, detail);
+    if (NO_RETRY(res.status)) throw errObj;
+    lastError = errObj;
     if (res.status < 500 && res.status !== 429) break;
   }
 
@@ -133,67 +175,12 @@ export async function gatewayChat(params: ChatParams): Promise<GatewayChatResult
 }
 
 // ─── Streaming ────────────────────────────────────────────────────────────────
-//
-// Same endpoint and auth as `gatewayChat`, with `stream: true` (OpenAI-compatible SSE). Tokens are
-// handed to `onDelta` as they arrive. Web reads the fetch body stream; native (React Native's fetch
-// has no body stream) uses XMLHttpRequest progress events, which deliver the growing response text.
-// If the gateway answers with plain JSON instead of an event stream, the whole answer is emitted
-// once, so callers never need a separate non-streaming path. Retries follow the same rules as
-// `gatewayChat`, but only before the first token arrives — a half-streamed answer is never replayed.
 
 interface StreamParams extends ChatParams {
   onDelta: (text: string) => void;
 }
 
-/** Pull `choices[0].delta.content` (or a full `message.content`) out of one SSE data payload. */
-function deltaFromPayload(payload: string): string {
-  try {
-    const json = JSON.parse(payload) as {
-      choices?: { delta?: { content?: string | null }; message?: { content?: string | null } }[];
-    };
-    const choice = json.choices?.[0];
-    return choice?.delta?.content ?? choice?.message?.content ?? '';
-  } catch {
-    return '';
-  }
-}
-
-/** Incremental SSE line parser: feed it raw text chunks, it returns the decoded deltas. */
-function createSseParser(onDelta: (t: string) => void) {
-  let buffer = '';
-  let done = false;
-  return {
-    push(chunk: string) {
-      if (done) return;
-      buffer += chunk;
-      let nl = buffer.indexOf('\n');
-      while (nl !== -1) {
-        const line = buffer.slice(0, nl).replace(/\r$/, '');
-        buffer = buffer.slice(nl + 1);
-        if (line.startsWith('data:')) {
-          const data = line.slice(5).trim();
-          if (data === '[DONE]') {
-            done = true;
-            return;
-          }
-          const text = deltaFromPayload(data);
-          if (text) onDelta(text);
-        }
-        nl = buffer.indexOf('\n');
-      }
-    },
-    flush() {
-      if (!done && buffer.startsWith('data:')) {
-        const data = buffer.slice(5).trim();
-        if (data && data !== '[DONE]') {
-          const text = deltaFromPayload(data);
-          if (text) onDelta(text);
-        }
-      }
-      buffer = '';
-    },
-  };
-}
+export { createSseParser, deltaFromPayload };
 
 function errorFromBody(status: number, detail: string): GatewayError {
   let message = `AI request failed (${status})`;
@@ -211,70 +198,198 @@ function errorFromBody(status: number, detail: string): GatewayError {
   return new GatewayError(status, message, code);
 }
 
-type AttemptResult = { ok: true } | { ok: false; error: GatewayError; started: boolean };
+type AttemptResult =
+  | { ok: true; servedModel?: string }
+  | { ok: false; error: GatewayError; started: boolean };
 
-function attemptWeb(url: string, headers: Record<string, string>, body: string, signal: AbortSignal | undefined, emit: (t: string) => void): Promise<AttemptResult> {
+interface StreamTimeouts {
+  stallMs?: number;
+  maxTotalMs?: number;
+}
+
+const DEFAULT_STALL_MS = 45_000;
+const DEFAULT_MAX_TOTAL_MS = 180_000;
+
+export { summarizeToolEventsFallback };
+
+function makeTimeoutError(reason: 'stall' | 'total'): GatewayError {
+  return new GatewayError(
+    408,
+    reason === 'stall'
+      ? 'Nari stopped receiving updates from the server. Tap Retry to ask again.'
+      : 'Nari took too long to finish this request. Tap Retry to ask again.',
+    'STREAM_TIMEOUT',
+  );
+}
+
+function attemptWeb(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  signal: AbortSignal | undefined,
+  emit: (t: string) => void,
+  onEvent?: (json: Record<string, unknown>) => void,
+  timeouts?: StreamTimeouts,
+): Promise<AttemptResult> {
   return (async (): Promise<AttemptResult> => {
+    const stallMs = timeouts?.stallMs ?? DEFAULT_STALL_MS;
+    const maxTotalMs = timeouts?.maxTotalMs ?? DEFAULT_MAX_TOTAL_MS;
     let started = false;
     const onDelta = (t: string) => {
       started = true;
       emit(t);
     };
-    let res: Response;
-    try {
-      res = await fetch(url, { method: 'POST', headers, body, signal });
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      return { ok: false, error: new GatewayError(0, err instanceof Error ? err.message : 'Network error'), started };
-    }
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      return { ok: false, error: errorFromBody(res.status, detail), started };
-    }
-    const type = res.headers.get('content-type') ?? '';
-    if (!type.includes('event-stream') || !res.body || typeof res.body.getReader !== 'function') {
-      const text = await res.text();
-      if (type.includes('event-stream')) {
-        const p = createSseParser(onDelta);
-        p.push(text);
-        p.flush();
-      } else {
-        const content = deltaFromPayload(text);
-        if (content) onDelta(content);
+    const handleEvent = (json: Record<string, unknown>) => {
+      if (json.tool_event) started = true;
+      onEvent?.(json);
+    };
+
+    const internalCtrl = new AbortController();
+    let abortReason: 'external' | 'stall' | 'total' | null = signal?.aborted ? 'external' : null;
+    if (abortReason === 'external') internalCtrl.abort();
+
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let totalTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const triggerAbort = (reason: 'stall' | 'total') => {
+      if (abortReason) return;
+      abortReason = reason;
+      internalCtrl.abort();
+      if (activeReader) {
+        void activeReader.cancel().catch(() => {});
       }
-      return { ok: true };
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    const parser = createSseParser(onDelta);
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        parser.push(decoder.decode(value, { stream: true }));
+    };
+
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => triggerAbort('stall'), stallMs);
+    };
+
+    const onExternalAbort = () => {
+      abortReason = 'external';
+      internalCtrl.abort();
+      if (activeReader) {
+        void activeReader.cancel().catch(() => {});
       }
-      parser.flush();
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      return { ok: false, error: new GatewayError(0, err instanceof Error ? err.message : 'Stream interrupted'), started };
+    };
+    signal?.addEventListener('abort', onExternalAbort);
+    totalTimer = setTimeout(() => triggerAbort('total'), maxTotalMs);
+    resetStallTimer();
+
+    const cleanupTimers = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      if (totalTimer) clearTimeout(totalTimer);
+      signal?.removeEventListener('abort', onExternalAbort);
+    };
+
+    try {
+      let res: Response;
+      try {
+        res = await fetch(url, { method: 'POST', headers, body, signal: internalCtrl.signal });
+      } catch (err) {
+        if (abortReason === 'external' || signal?.aborted) throw err;
+        if (abortReason === 'stall' || abortReason === 'total') {
+          return { ok: false, error: makeTimeoutError(abortReason), started };
+        }
+        return { ok: false, error: new GatewayError(0, err instanceof Error ? err.message : 'Network error'), started };
+      }
+
+      resetStallTimer();
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        return { ok: false, error: errorFromBody(res.status, detail), started };
+      }
+
+      const servedModel = res.headers.get('x-nari-served-model') ?? undefined;
+      const type = res.headers.get('content-type') ?? '';
+      if (!type.includes('event-stream') || !res.body || typeof res.body.getReader !== 'function') {
+        const text = await res.text();
+        resetStallTimer();
+        if (type.includes('event-stream')) {
+          const p = createSseParser(onDelta, handleEvent);
+          p.push(text);
+          p.flush();
+        } else {
+          const content = deltaFromPayload(text);
+          if (content) onDelta(content);
+        }
+        return { ok: true, servedModel };
+      }
+
+      const reader = res.body.getReader();
+      activeReader = reader;
+      const decoder = new TextDecoder();
+      const parser = createSseParser(onDelta, handleEvent);
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (abortReason === 'external' || signal?.aborted) {
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
+          if (abortReason === 'stall' || abortReason === 'total') {
+            return { ok: false, error: makeTimeoutError(abortReason), started };
+          }
+          if (done) break;
+          resetStallTimer();
+          parser.push(decoder.decode(value, { stream: true }));
+        }
+        parser.flush();
+      } catch (err) {
+        if (abortReason === 'external' || signal?.aborted) throw err;
+        if (abortReason === 'stall' || abortReason === 'total') {
+          return { ok: false, error: makeTimeoutError(abortReason), started };
+        }
+        return { ok: false, error: new GatewayError(0, err instanceof Error ? err.message : 'Stream interrupted'), started };
+      }
+      return { ok: true, servedModel };
+    } finally {
+      cleanupTimers();
     }
-    return { ok: true };
   })();
 }
 
-function attemptNative(url: string, headers: Record<string, string>, body: string, signal: AbortSignal | undefined, emit: (t: string) => void): Promise<AttemptResult> {
+function attemptNative(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  signal: AbortSignal | undefined,
+  emit: (t: string) => void,
+  onEvent?: (json: Record<string, unknown>) => void,
+  timeouts?: StreamTimeouts,
+): Promise<AttemptResult> {
   return new Promise<AttemptResult>((resolve, reject) => {
+    const stallMs = timeouts?.stallMs ?? DEFAULT_STALL_MS;
+    const maxTotalMs = timeouts?.maxTotalMs ?? DEFAULT_MAX_TOTAL_MS;
     let started = false;
+    let abortReason: 'external' | 'stall' | 'total' | null = null;
     const onDelta = (t: string) => {
       started = true;
       emit(t);
     };
+    const handleEvent = (json: Record<string, unknown>) => {
+      if (json.tool_event) started = true;
+      onEvent?.(json);
+    };
     const xhr = new XMLHttpRequest();
-    const parser = createSseParser(onDelta);
+    const parser = createSseParser(onDelta, handleEvent);
     let seen = 0;
     let isStream: boolean | null = null;
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let totalTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        abortReason = 'stall';
+        xhr.abort();
+      }, stallMs);
+    };
 
     const drain = () => {
+      resetStallTimer();
       if (xhr.status < 200 || xhr.status >= 300) return;
       if (isStream === null) {
         const type = xhr.getResponseHeader('content-type') ?? '';
@@ -288,16 +403,29 @@ function attemptNative(url: string, headers: Record<string, string>, body: strin
       }
     };
 
-    const onAbort = () => xhr.abort();
+    const onAbort = () => {
+      abortReason = 'external';
+      xhr.abort();
+    };
     signal?.addEventListener('abort', onAbort);
-    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    const cleanup = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      if (totalTimer) clearTimeout(totalTimer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    totalTimer = setTimeout(() => {
+      abortReason = 'total';
+      xhr.abort();
+    }, maxTotalMs);
+    resetStallTimer();
 
     xhr.open('POST', url);
     Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
     xhr.responseType = 'text';
-    // Setting onprogress turns on React Native's incremental response events.
     xhr.onprogress = drain;
     xhr.onreadystatechange = () => {
+      if (xhr.readyState >= 2) resetStallTimer();
       if (xhr.readyState === 3) drain();
     };
     xhr.onload = () => {
@@ -309,7 +437,8 @@ function attemptNative(url: string, headers: Record<string, string>, body: strin
           const content = deltaFromPayload(xhr.responseText ?? '');
           if (content) onDelta(content);
         }
-        resolve({ ok: true });
+        const servedModel = xhr.getResponseHeader('x-nari-served-model') ?? undefined;
+        resolve({ ok: true, servedModel });
       } else {
         resolve({ ok: false, error: errorFromBody(xhr.status, xhr.responseText ?? ''), started });
       }
@@ -320,6 +449,10 @@ function attemptNative(url: string, headers: Record<string, string>, body: strin
     };
     xhr.onabort = () => {
       cleanup();
+      if (abortReason === 'stall' || abortReason === 'total') {
+        resolve({ ok: false, error: makeTimeoutError(abortReason), started });
+        return;
+      }
       const err = new Error('Aborted');
       err.name = 'AbortError';
       reject(err);
@@ -329,28 +462,12 @@ function attemptNative(url: string, headers: Record<string, string>, body: strin
 }
 
 /**
- * Stream a chat completion. Resolves with the full text once the stream ends; rejects with an
- * `AbortError` when `signal` aborts (the caller keeps whatever `onDelta` already delivered).
+ * Stream a chat completion via the authenticated Edge Function proxy (or direct gateway when configured).
+ * Resolves with the full text and actual served model once the stream ends.
  */
 export async function gatewayChatStream(params: StreamParams): Promise<GatewayChatResult> {
-  if (!BASE || !API_KEY) {
-    throw new GatewayError(0, 'AI gateway is not configured on this build.');
-  }
-  const url = `${BASE}/v1/chat/completions`;
-  const body = JSON.stringify({
-    model: params.model,
-    max_tokens: params.maxTokens ?? 2048,
-    temperature: params.temperature ?? 0.7,
-    stream: true,
-    messages: [{ role: 'system', content: params.system }, ...params.history],
-  });
   const key = params.idempotencyKey ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'text/event-stream',
-    Authorization: `Bearer ${API_KEY}`,
-    'idempotency-key': key,
-  };
+  const target = await resolveGatewayTarget(true, params, key);
 
   let full = '';
   const emit = (t: string) => {
@@ -372,14 +489,107 @@ export async function gatewayChatStream(params: StreamParams): Promise<GatewayCh
       }
     }
     const result = useWeb
-      ? await attemptWeb(url, headers, body, params.signal, emit)
-      : await attemptNative(url, headers, body, params.signal, emit);
-    if (result.ok) return { content: full, model: params.model };
+      ? await attemptWeb(target.url, target.headers, target.body, params.signal, emit)
+      : await attemptNative(target.url, target.headers, target.body, params.signal, emit);
+    if (result.ok) return { content: full, model: result.servedModel || params.model };
     lastError = result.error;
-    // Never replay once tokens reached the screen, and never retry the hard failures.
     if (result.started || NO_RETRY(result.error.status)) throw result.error;
     if (result.error.status !== 0 && result.error.status < 500 && result.error.status !== 429) break;
   }
   throw lastError ?? new GatewayError(0, 'AI request failed');
+}
+
+export interface AgentToolEvent {
+  tool: string;
+  status: 'running' | 'done' | 'error';
+  summary?: string;
+  undo_id?: string | null;
+}
+
+export interface AgentStreamParams {
+  model: string;
+  messages: GatewayMessage[];
+  images?: GatewayImageAttachment[];
+  temperature?: number;
+  maxTokens?: number;
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+  onDelta: (text: string) => void;
+  onToolEvent?: (event: AgentToolEvent) => void;
+}
+
+/**
+ * Stream a full-power unified Nari agent turn through `operator-voice` (`action: 'agent_stream'`),
+ * receiving real-time tool execution events (research, posting, polls, cleanup, undo) plus answer text.
+ */
+export async function agentChatStream(
+  params: AgentStreamParams,
+): Promise<GatewayChatResult & { toolEvents: AgentToolEvent[] }> {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    throw new GatewayError(0, 'Backend connection is not configured.');
+  }
+  const token = await ensureBackendSessionToken();
+  if (!token) {
+    throw new GatewayError(401, 'Sign in to use the Nari AI Agent.');
+  }
+
+  const key = params.idempotencyKey ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const url = `${SUPABASE_URL}/functions/v1/operator-voice`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+    apikey: SUPABASE_ANON_KEY,
+    Authorization: `Bearer ${token}`,
+    'idempotency-key': key,
+  };
+  const body = JSON.stringify({
+    action: 'agent_stream',
+    model: params.model,
+    messages: params.messages,
+    images: params.images ?? [],
+    temperature: params.temperature,
+    maxTokens: params.maxTokens ?? 1800,
+    stream: true,
+  });
+
+  let full = '';
+  const toolEvents: AgentToolEvent[] = [];
+  let streamError: GatewayError | null = null;
+
+  const emit = (t: string) => {
+    full += t;
+    params.onDelta(t);
+  };
+  const onEvent = (json: Record<string, unknown>) => {
+    const rawTool = json.tool_event as AgentToolEvent | undefined;
+    if (rawTool && typeof rawTool.tool === 'string') {
+      const idx = toolEvents.findIndex((t) => t.tool === rawTool.tool && t.status === 'running');
+      if (idx >= 0 && rawTool.status !== 'running') {
+        toolEvents[idx] = rawTool;
+      } else {
+        toolEvents.push(rawTool);
+      }
+      params.onToolEvent?.(rawTool);
+    }
+    const errObj = json.error as { message?: string } | string | undefined;
+    if (errObj) {
+      const msg = typeof errObj === 'string' ? errObj : errObj.message || 'Agent execution failed';
+      streamError = new GatewayError(500, msg);
+    }
+  };
+
+  const useWeb = typeof window !== 'undefined' && typeof document !== 'undefined' && typeof TextDecoder !== 'undefined';
+  const timeouts: StreamTimeouts = { stallMs: 45_000, maxTotalMs: 180_000 };
+  const result = useWeb
+    ? await attemptWeb(url, headers, body, params.signal, emit, onEvent, timeouts)
+    : await attemptNative(url, headers, body, params.signal, emit, onEvent, timeouts);
+
+  if (!result.ok) throw result.error;
+  if (streamError && !full.trim()) throw streamError;
+  if (!full.trim() && toolEvents.some((t) => t.status === 'error') && !toolEvents.some((t) => t.status === 'done')) {
+    const firstErr = toolEvents.find((t) => t.status === 'error');
+    throw new GatewayError(500, firstErr?.summary || 'Nari could not complete that action.');
+  }
+  return { content: full, model: result.servedModel || params.model, toolEvents };
 }
 

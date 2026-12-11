@@ -6,21 +6,37 @@
 // when executing gated writes, write read-back verification, and secret-redacted auditing.
 
 import type { AdminClient } from '../supabase.ts';
-import type { ToolSchema } from './providers.ts';
 import {
+  generateImageWithProvider,
+  type ToolSchema,
+} from './providers.ts';
+import {
+  encodeToolName,
   evaluateToolPermission,
   isSafeResearchUrl,
+  isValidProviderId,
+  matchesApiToolName,
   redactSecrets,
+  resolveModelRoute,
+  stripHashtagSpam,
   validateCampaignWindows,
   validateExecutionPlan,
   verifyApprovalBinding,
   wrapUntrustedContent,
   type ApprovalRecord,
   type Channel,
+  type ProviderCapabilitySpec,
   type RiskClass,
+  type RoutingPolicyConfig,
 } from './contracts.ts';
 import { asArray, firstRow, restDelete, restInsert, restPatch, restSelect } from './rest.ts';
-import { corroborateClaim, fetchAndExtractPage } from './research.ts';
+import {
+  corroborateClaim,
+  fetchAndExtractPage,
+  fetchEntertainmentImages,
+  fetchEntertainmentNews,
+  fetchTrendingEntertainment,
+} from './research.ts';
 import type { DepartmentConfig } from './specialists.ts';
 
 export interface Policy {
@@ -57,6 +73,7 @@ export interface ToolContext {
   policy: Policy;
   department?: DepartmentConfig | null;
   approvedActionId?: string | null;
+  memberId?: string | null;
 }
 
 export interface ToolOutcome {
@@ -92,6 +109,177 @@ function boundConversationId(ctx: ToolContext, input: Record<string, unknown>): 
   const supplied = str(input, 'conversation_id').trim();
   if (supplied && ctx.conversationId && supplied !== ctx.conversationId) return null;
   return ctx.conversationId ?? (supplied || null);
+}
+
+async function recordUndo(
+  ctx: ToolContext,
+  toolName: string,
+  entityType: string,
+  entityId: string,
+  summary: string,
+  snapshot: Record<string, unknown>,
+): Promise<string | null> {
+  try {
+    const id = await rpc<string>(ctx, 'operator_record_undo', {
+      p_actor: ctx.staffId,
+      p_task: ctx.taskId,
+      p_tool: toolName,
+      p_entity_type: entityType,
+      p_entity_id: entityId,
+      p_summary: summary.slice(0, 240),
+      p_snapshot: snapshot,
+    });
+    return typeof id === 'string' ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
+
+function decodeBase64Bytes(b64: string): Uint8Array {
+  const clean = b64.replace(/^data:[^;]+;base64,/, '').trim();
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function uploadStaffImageSource(
+  ctx: ToolContext,
+  source: { url?: string; base64Data?: string; mimeType?: string },
+): Promise<{ storagePath: string; publicUrl: string; mimeType: string; bytes: number }> {
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim().replace(/\/+$/, '');
+  const serviceKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim();
+  if (!supabaseUrl || !serviceKey) {
+    throw new Error('Supabase storage credentials are not configured');
+  }
+
+  let bytes: Uint8Array;
+  let mimeType = (source.mimeType || 'image/jpeg').toLowerCase().split(';')[0].trim();
+
+  if (source.base64Data) {
+    bytes = decodeBase64Bytes(source.base64Data);
+  } else if (source.url) {
+    const safe = isSafeResearchUrl(source.url);
+    if (!safe.ok) throw new Error(`Blocked unsafe media URL: ${safe.reason}`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const res = await fetch(safe.url.toString(), {
+        headers: { 'User-Agent': 'HallyuOperator/3.0 (media-upload; contact: staff@hallyu.app)', Accept: 'image/*' },
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`Media download failed: HTTP ${res.status}`);
+      const hdrMime = (res.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+      if (hdrMime && ALLOWED_IMAGE_MIME_EXT[hdrMime]) mimeType = hdrMime;
+      const contentLen = Number(res.headers.get('content-length') ?? '0');
+      if (contentLen > MAX_IMAGE_BYTES) throw new Error('Image exceeds 8MB limit');
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } finally {
+      clearTimeout(timer);
+    }
+  } else {
+    throw new Error('Image source missing url or base64Data');
+  }
+
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) {
+    throw new Error(`Invalid image payload size (${bytes.byteLength} bytes)`);
+  }
+  const ext = ALLOWED_IMAGE_MIME_EXT[mimeType] ?? 'jpg';
+  const finalMime = ALLOWED_IMAGE_MIME_EXT[mimeType] ? mimeType : 'image/jpeg';
+  const storagePath = `u/${ctx.staffId}/nari_${crypto.randomUUID()}.${ext}`;
+
+  const uploadRes = await fetch(`${supabaseUrl}/storage/v1/object/media/${storagePath}`, {
+    method: 'PUT',
+    headers: {
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
+      'Content-Type': finalMime,
+      'x-upsert': 'false',
+    },
+    body: bytes,
+  });
+  if (!uploadRes.ok) {
+    const errText = await uploadRes.text().catch(() => '');
+    throw new Error(`Storage upload failed HTTP ${uploadRes.status}: ${errText.slice(0, 200)}`);
+  }
+
+  return {
+    storagePath,
+    publicUrl: `${supabaseUrl}/storage/v1/object/public/media/${storagePath}`,
+    mimeType: finalMime,
+    bytes: bytes.byteLength,
+  };
+}
+
+async function loadImageGenerationRoute(explicitProvider?: string | null): Promise<{
+  provider: string;
+  model: string;
+} | null> {
+  const [policyRes, providersRes, modelsRes] = await Promise.all([
+    restSelect('operator_policy', 'select=providers&limit=1'),
+    restSelect('operator_provider', 'select=provider,provider_type,model_id,enabled,health'),
+    restSelect('operator_model', 'select=provider_id,model_id,label,enabled,supports_tools,supports_vision,supports_audio,supports_streaming,supports_json,supports_reasoning,supports_image_generation,context_window,max_output_tokens,cost_tier,health_status'),
+  ]);
+  const pRow = firstRow(policyRes.data) ?? {};
+  const providersCfg = (pRow.providers as Record<string, unknown>) ?? {};
+  const routing = (providersCfg.routing_policies as Record<string, string>) ?? {};
+  const allowFallback = providersCfg.allow_fallback !== false;
+
+  const pHealth = new Map<string, { enabled: boolean; health: string; type: string }>();
+  for (const row of asArray<Record<string, unknown>>(providersRes.data)) {
+    pHealth.set(String(row.provider ?? ''), {
+      enabled: row.enabled !== false,
+      health: String(row.health ?? 'available'),
+      type: String(row.provider_type ?? 'openai_compatible'),
+    });
+  }
+
+  const catalog: ProviderCapabilitySpec[] = [];
+  for (const m of asArray<Record<string, unknown>>(modelsRes.data)) {
+    const pid = String(m.provider_id ?? '');
+    const pState = pHealth.get(pid);
+    catalog.push({
+      provider: pid,
+      providerType: (pState?.type as ProviderCapabilitySpec['providerType']) ?? 'openai_compatible',
+      model: String(m.model_id ?? ''),
+      label: String(m.label ?? ''),
+      supportsTools: m.supports_tools !== false,
+      supportsVision: m.supports_vision === true,
+      supportsAudio: m.supports_audio === true,
+      supportsImageGen: m.supports_image_generation === true || String(m.model_id ?? '').includes('image') || String(m.model_id ?? '').includes('dall') || String(m.model_id ?? '').includes('flux') || pid === 'rork',
+      supportsStreaming: m.supports_streaming !== false,
+      supportsJson: m.supports_json !== false,
+      supportsReasoning: m.supports_reasoning === true,
+      contextWindow: Number(m.context_window ?? 128000),
+      maxOutputTokens: Number(m.max_output_tokens ?? 4096),
+      costTier: (m.cost_tier as ProviderCapabilitySpec['costTier']) ?? 'standard',
+      enabled: m.enabled !== false && (pState?.enabled ?? true),
+      health: pState?.health === 'auth_error' || pState?.health === 'billing_error' ? pState.health : String(m.health_status ?? 'available'),
+    });
+  }
+
+  const policy: RoutingPolicyConfig = {
+    routingPolicies: routing,
+    allowFallback,
+  };
+
+  const decision = resolveModelRoute({
+    explicitProvider: explicitProvider && isValidProviderId(explicitProvider) ? explicitProvider : null,
+    policyKey: 'image_generation',
+    needsImageGen: true,
+    policy,
+    catalog: catalog.filter((c) => c.providerType !== 'gemini'),
+  });
+  return decision.ok ? { provider: decision.servedProvider, model: decision.servedModel } : null;
 }
 
 async function enforceNotificationPolicy(ctx: ToolContext, title: string): Promise<ToolOutcome | null> {
@@ -303,10 +491,16 @@ const handlers: Record<string, Handler> = {
 
   'post.inspect': async (_ctx, input) => {
     const postId = str(input, 'post_id');
-    const res = await restSelect(
-      'posts',
-      `select=id,author_id,title,body,world,type,spoiler,state,visibility,created_at&id=eq.${postId}&limit=1`,
-    );
+    const [res, mediaRes] = await Promise.all([
+      restSelect(
+        'posts',
+        `select=id,author_id,title,body,world,type,spoiler,state,visibility,created_at&id=eq.${postId}&limit=1`,
+      ),
+      restSelect(
+        'post_media',
+        `select=id,kind,storage_path,poster_path,position,width,height&post_id=eq.${postId}&order=position.asc`,
+      ),
+    ]);
     if (!res.ok) return fail('lookup_failed', res.error ?? 'post lookup failed');
     const row = firstRow(res.data);
     if (!row) return fail('not_found', 'post not found');
@@ -314,23 +508,36 @@ const handlers: Record<string, Handler> = {
       ok: true,
       data: {
         ...row,
+        media: asArray(mediaRes.data),
         body_untrusted: wrapUntrustedContent(`post:${postId}`, String(row.body ?? ''), 2000),
       },
     };
   },
 
   'post.draft': async (ctx, input) => {
-    const body = str(input, 'body').trim();
+    const keepTags = input.keep_hashtags === true;
+    const body = stripHashtagSpam(str(input, 'body'), { keepHashtags: keepTags });
+    const title = stripHashtagSpam(str(input, 'title', ''), { keepHashtags: keepTags });
     if (!body) return fail('empty_body', 'draft body is required');
+    const mediaRefs: Array<Record<string, unknown>> = [];
+    if (typeof input.image_url === 'string' && input.image_url.trim()) {
+      mediaRefs.push({ url: input.image_url.trim(), kind: 'image' });
+    }
+    if (Array.isArray(input.media_urls)) {
+      for (const u of input.media_urls) {
+        if (typeof u === 'string' && u.trim()) mediaRefs.push({ url: u.trim(), kind: 'image' });
+      }
+    }
     const res = await restInsert('operator_post_draft', {
       author_id: ctx.staffId,
       created_by_task_id: ctx.taskId,
       conversation_id: ctx.conversationId,
       world: str(input, 'world', '') || null,
       post_type: str(input, 'type', 'post'),
-      title: str(input, 'title', '') || null,
+      title: title || null,
       body: body.slice(0, 4000),
-      hashtags: Array.isArray(input.hashtags) ? input.hashtags : [],
+      hashtags: keepTags && Array.isArray(input.hashtags) ? input.hashtags.slice(0, 3) : [],
+      media_refs: mediaRefs,
       status: 'draft',
     });
     if (!res.ok) return fail('draft_failed', res.error ?? 'draft creation failed');
@@ -339,19 +546,90 @@ const handlers: Record<string, Handler> = {
   },
 
   'post.create': async (ctx, input) => {
-    const body = str(input, 'body').trim();
+    const keepTags = input.keep_hashtags === true;
+    const body = stripHashtagSpam(str(input, 'body'), { keepHashtags: keepTags });
+    const title = stripHashtagSpam(str(input, 'title', ''), { keepHashtags: keepTags });
     if (!body) return fail('empty_body', 'post body is empty');
-    const data = await rpc(ctx, 'operator_create_post', {
-      p_title: str(input, 'title', '') || null,
+    const cleanHashtags = keepTags && Array.isArray(input.hashtags)
+      ? input.hashtags.filter((h): h is string => typeof h === 'string' && h.trim().length > 1 && !/^those$/i.test(h.trim())).slice(0, 3)
+      : [];
+
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_create_post', {
+      p_title: title || null,
       p_body: body.slice(0, 4000),
       p_type: str(input, 'type', 'post'),
       p_world: str(input, 'world', '') || null,
       p_kind: null,
       p_spoiler: str(input, 'spoiler', 'none') || 'none',
       p_visibility: 'public',
-      p_hashtags: Array.isArray(input.hashtags) ? input.hashtags : [],
+      p_hashtags: cleanHashtags,
     });
-    return { ok: true, data };
+
+    const postId = String(data?.post_id ?? '');
+    const attachedMedia: Array<unknown> = [];
+    const storagePaths = Array.isArray(input.storage_paths)
+      ? input.storage_paths.filter((s): s is string => typeof s === 'string' && s.startsWith(`u/${ctx.staffId}/`))
+      : [];
+    const imageUrls = [
+      ...(typeof input.image_url === 'string' && input.image_url.trim() ? [input.image_url.trim()] : []),
+      ...(Array.isArray(input.image_urls) ? input.image_urls.filter((u): u is string => typeof u === 'string' && Boolean(u.trim())) : []),
+    ].slice(0, 4);
+
+    if (postId) {
+      let position = 0;
+      for (const path of storagePaths.slice(0, 4)) {
+        try {
+          const attached = await rpc(ctx, 'operator_attach_post_media', {
+            p_post_id: postId,
+            p_storage_path: path,
+            p_kind: 'image',
+            p_position: position++,
+          });
+          attachedMedia.push(attached);
+        } catch {
+          // non-fatal per media attachment
+        }
+      }
+
+      if (imageUrls.length === 0 && storagePaths.length === 0 && typeof input.generate_image_prompt === 'string' && input.generate_image_prompt.trim()) {
+        const gen = await handlers['image.generate'](ctx, {
+          prompt: input.generate_image_prompt.trim(),
+          aspect_ratio: str(input, 'aspect_ratio', '16:9'),
+        });
+        const genPath = (gen.data as Record<string, unknown> | undefined)?.storage_path;
+        if (gen.ok && typeof genPath === 'string') {
+          try {
+            const attached = await rpc(ctx, 'operator_attach_post_media', {
+              p_post_id: postId,
+              p_storage_path: genPath,
+              p_kind: 'image',
+              p_position: position++,
+            });
+            attachedMedia.push(attached);
+          } catch {
+            // keep post published even if attachment failed
+          }
+        }
+      }
+
+      for (const rawUrl of imageUrls) {
+        if (position >= 4) break;
+        try {
+          const uploaded = await uploadStaffImageSource(ctx, { url: rawUrl });
+          const attached = await rpc(ctx, 'operator_attach_post_media', {
+            p_post_id: postId,
+            p_storage_path: uploaded.storagePath,
+            p_kind: 'image',
+            p_position: position++,
+          });
+          attachedMedia.push(attached);
+        } catch {
+          // keep post published if one external image URL fails validation/download
+        }
+      }
+    }
+
+    return { ok: true, data: { ...data, media: attachedMedia } };
   },
 
   'post.edit': async (ctx, input) => {
@@ -385,14 +663,24 @@ const handlers: Record<string, Handler> = {
   'post.delete': async (ctx, input) => {
     const postId = str(input, 'post_id');
     const reason = str(input, 'reason', 'Removed by Hallyu AI Operator');
-    const data = await rpc(ctx, 'operator_moderate_content', {
+    const existing = await restSelect('posts', `select=id,state,title,body&id=eq.${postId}&limit=1`);
+    const prev = firstRow(existing.data);
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_moderate_content', {
       p_target_type: 'post',
       p_target_id: postId,
       p_action: 'remove',
       p_reason: reason,
       p_case_id: null,
     });
-    return { ok: true, data };
+    const undoId = await recordUndo(
+      ctx,
+      'post.delete',
+      'post',
+      postId,
+      `Deleted post: ${String(prev?.title || prev?.body || postId).slice(0, 80)}`,
+      { previous_state: prev?.state ?? 'active', reason },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
   },
 
   'comment.list': async (_ctx, input) => {
@@ -412,7 +700,7 @@ const handlers: Record<string, Handler> = {
 
   'comment.reply': async (ctx, input) => {
     const commentId = str(input, 'comment_id');
-    const body = str(input, 'body').trim();
+    const body = stripHashtagSpam(str(input, 'body'));
     if (!body) return fail('empty_body', 'reply body is empty');
     const parent = await restSelect('comments', `select=id,post_id,author_id&id=eq.${commentId}&limit=1`);
     const parentRow = firstRow(parent.data);
@@ -428,16 +716,61 @@ const handlers: Record<string, Handler> = {
     return { ok: true, data: { comment: firstRow(inserted.data), verified: true } };
   },
 
-  'poll.create': async (_ctx, input) => {
-    const postId = str(input, 'post_id');
+  'comment.delete': async (ctx, input) => {
+    const commentId = str(input, 'comment_id');
+    const reason = str(input, 'reason', 'Removed by Nari');
+    const existing = await restSelect('comments', `select=id,state,body&id=eq.${commentId}&limit=1`);
+    const prev = firstRow(existing.data);
+    if (!prev) return fail('not_found', 'comment not found');
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_moderate_content', {
+      p_target_type: 'comment',
+      p_target_id: commentId,
+      p_action: 'remove',
+      p_reason: reason,
+      p_case_id: null,
+    });
+    const undoId = await recordUndo(
+      ctx,
+      'comment.delete',
+      'comment',
+      commentId,
+      `Deleted comment: ${String(prev.body || commentId).slice(0, 80)}`,
+      { previous_state: prev.state ?? 'active', reason },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
+  },
+
+  'poll.create': async (ctx, input) => {
+    let postId = str(input, 'post_id').trim();
+    const question = str(input, 'question', 'Vote').trim() || 'Vote';
     const options = Array.isArray(input.options) ? (input.options as string[]) : [];
+    if (options.length < 2 || options.length > 4) {
+      return fail('invalid_poll', 'poll requires 2 to 4 options');
+    }
+    if (!postId) {
+      const postBody = stripHashtagSpam(str(input, 'body')) || question;
+      const postTitle = stripHashtagSpam(str(input, 'title')) || question.slice(0, 110);
+      const world = str(input, 'world').trim() || 'kdrama';
+      const created = await rpc<Record<string, unknown>>(ctx, 'operator_create_post', {
+        p_title: postTitle,
+        p_body: postBody.slice(0, 4000),
+        p_type: 'discussion',
+        p_world: world,
+        p_kind: null,
+        p_spoiler: 'none',
+        p_visibility: 'public',
+        p_hashtags: [],
+      });
+      postId = String(created?.post_id ?? '');
+      if (!postId) return fail('poll_post_failed', 'could not create host post for poll');
+    }
     const inserted = await restInsert('post_polls', {
       post_id: postId,
-      question: str(input, 'question', 'Vote'),
+      question,
       options,
     });
     if (!inserted.ok) return fail('poll_failed', inserted.error ?? 'poll failed');
-    return { ok: true, data: { poll: firstRow(inserted.data), verified: true } };
+    return { ok: true, data: { post_id: postId, poll: firstRow(inserted.data), verified: true } };
   },
 
   'notification.send': async (ctx, input) => {
@@ -549,36 +882,60 @@ const handlers: Record<string, Handler> = {
       decided_by: ctx.staffId,
     });
     const caseId = String((firstRow(caseRow.data) ?? {}).id ?? '');
-    const data = await rpc(ctx, 'operator_moderate_content', {
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_moderate_content', {
       p_target_type: targetType,
       p_target_id: targetId,
       p_action: 'remove',
       p_reason: `${ruleCode}: ${reason}`.slice(0, 500),
       p_case_id: caseId || null,
     });
-    return { ok: true, data };
+    const undoId = await recordUndo(
+      ctx,
+      'moderation.remove_content',
+      targetType === 'comment' ? 'comment' : 'post',
+      targetId,
+      `Removed ${targetType} (${ruleCode}): ${reason.slice(0, 80)}`,
+      { previous_state: data?.previous_state ?? 'active', reason },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
   },
 
   'moderation.suspend': async (ctx, input) => {
     const profileId = str(input, 'profile_id');
     const reason = str(input, 'reason', 'Policy violation');
     const days = num(input, 'days', 7);
-    const data = await rpc(ctx, 'operator_suspend_member', {
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_suspend_member', {
       p_profile_id: profileId,
       p_reason: reason.slice(0, 500),
       p_days: days,
     });
-    return { ok: true, data };
+    const undoId = await recordUndo(
+      ctx,
+      'moderation.suspend',
+      'member_status',
+      profileId,
+      `Suspended member ${profileId.slice(0, 8)} for ${days}d`,
+      { previous_status: 'active', reason, days },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
   },
 
   'moderation.ban': async (ctx, input) => {
     const profileId = str(input, 'profile_id');
     const reason = str(input, 'reason', 'Severe policy violation');
-    const data = await rpc(ctx, 'operator_ban_member', {
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_ban_member', {
       p_profile_id: profileId,
       p_reason: reason.slice(0, 500),
     });
-    return { ok: true, data };
+    const undoId = await recordUndo(
+      ctx,
+      'moderation.ban',
+      'member_status',
+      profileId,
+      `Banned member ${profileId.slice(0, 8)}`,
+      { previous_status: 'active', reason },
+    );
+    return { ok: true, data: { ...data, undo_id: undoId } };
   },
 
   'moderation.restore': async (ctx, input) => {
@@ -663,39 +1020,66 @@ const handlers: Record<string, Handler> = {
     return { ok: true, data: { results: result.data ?? [] } };
   },
 
+  'research.trending': async (_ctx, input) => {
+    const world = str(input, 'world', 'kdrama');
+    const timeWindow = str(input, 'time_window', 'week') === 'day' ? 'day' : 'week';
+    const limit = Math.min(Math.max(num(input, 'limit', 8), 1), 15);
+    const res = await fetchTrendingEntertainment({ world, timeWindow, limit });
+    if (!res.ok) return fail('trending_failed', res.error ?? 'trending lookup failed');
+    return { ok: true, data: { source: res.source, world, items: res.items } };
+  },
+
+  'research.news': async (_ctx, input) => {
+    const query = str(input, 'query', '');
+    const world = str(input, 'world', 'kdrama');
+    const limit = Math.min(Math.max(num(input, 'limit', 8), 1), 12);
+    const res = await fetchEntertainmentNews({ query, world, limit });
+    if (!res.ok) return fail('news_failed', res.error ?? 'news lookup failed');
+    return { ok: true, data: { source: res.source, query: res.query, items: res.items } };
+  },
+
   'research.web': async (_ctx, input) => {
     const query = str(input, 'query').trim();
     if (query.length < 2) return fail('invalid_query', 'query is too short');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    try {
-      const url =
-        'https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*' +
-        `&srlimit=6&srsearch=${encodeURIComponent(query)}`;
-      const response = await fetch(url, {
-        headers: { 'User-Agent': 'HallyuOperator/2.0 (research; contact: staff@hallyu.app)' },
-        signal: controller.signal,
-      });
-      if (!response.ok) return fail('web_search_failed', `upstream HTTP ${response.status}`);
-      const payload = (await response.json()) as { query?: { search?: { title?: string; snippet?: string }[] } };
-      const results = (payload.query?.search ?? [])
-        .filter((row) => typeof row.title === 'string')
-        .map((row) => ({
-          title: row.title as string,
-          snippet: wrapUntrustedContent(
-            'wikipedia',
-            String(row.snippet ?? '').replace(/<[^>]+>/g, '').trim(),
-            500,
-          ),
-          url: `https://en.wikipedia.org/wiki/${encodeURIComponent((row.title as string).replace(/ /g, '_'))}`,
-          retrieved_at: new Date().toISOString(),
-        }));
-      return { ok: true, data: { source: 'wikipedia', query, results } };
-    } catch (error) {
-      return fail('web_search_failed', (error as Error).message.slice(0, 200));
-    } finally {
-      clearTimeout(timer);
-    }
+    const [newsRes, wikiRes] = await Promise.all([
+      fetchEntertainmentNews({ query, limit: 5 }),
+      (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        try {
+          const url =
+            'https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*' +
+            `&srlimit=4&srsearch=${encodeURIComponent(query)}`;
+          const response = await fetch(url, {
+            headers: { 'User-Agent': 'HallyuOperator/3.0 (research; contact: staff@hallyu.app)' },
+            signal: controller.signal,
+          });
+          if (!response.ok) return [];
+          const payload = (await response.json()) as { query?: { search?: { title?: string; snippet?: string }[] } };
+          return (payload.query?.search ?? [])
+            .filter((row) => typeof row.title === 'string')
+            .map((row) => ({
+              title: row.title as string,
+              snippet: wrapUntrustedContent('wikipedia', String(row.snippet ?? '').replace(/<[^>]+>/g, '').trim(), 500),
+              url: `https://en.wikipedia.org/wiki/${encodeURIComponent((row.title as string).replace(/ /g, '_'))}`,
+              retrieved_at: new Date().toISOString(),
+            }));
+        } catch {
+          return [];
+        } finally {
+          clearTimeout(timer);
+        }
+      })(),
+    ]);
+    return {
+      ok: true,
+      data: {
+        query,
+        news: newsRes.ok ? newsRes.items : [],
+        wikipedia: wikiRes,
+        results: wikiRes,
+      },
+    };
   },
 
   'research.read_page': async (_ctx, input) => {
@@ -714,6 +1098,56 @@ const handlers: Record<string, Handler> = {
         retrieved_at: page.retrievedAt,
       },
     };
+  },
+
+  'research.images': async (_ctx, input) => {
+    const query = str(input, 'query').trim();
+    if (query.length < 2) return fail('invalid_query', 'image search query is too short');
+    const world = str(input, 'world', '');
+    const limit = Math.min(Math.max(num(input, 'limit', 6), 1), 12);
+    const res = await fetchEntertainmentImages({ query, world, limit });
+    if (!res.ok) return fail('no_images_found', `no verified images found for "${query}"`);
+    return { ok: true, data: { query: res.query, items: res.items } };
+  },
+
+  'image.generate': async (ctx, input) => {
+    const prompt = str(input, 'prompt').trim();
+    if (prompt.length < 4) return fail('invalid_prompt', 'image generation prompt must be at least 4 characters');
+    const style = str(input, 'style', '').trim();
+    const fullPrompt = style ? `${prompt}. Style: ${style}` : prompt;
+    const explicitProvider = str(input, 'provider', '').trim() || null;
+    const route = await loadImageGenerationRoute(explicitProvider);
+    if (!route) {
+      return fail(
+        'no_image_provider',
+        'No image generation provider is configured. Use research.images for real drama stills/posters or add an OpenAI-compatible image provider in Control Center.',
+      );
+    }
+    try {
+      const generated = await generateImageWithProvider({
+        provider: route.provider,
+        model: route.model,
+        prompt: fullPrompt,
+        aspectRatio: str(input, 'aspect_ratio', '16:9'),
+      });
+      const uploaded = await uploadStaffImageSource(ctx, {
+        base64Data: generated.base64Data,
+        mimeType: generated.mimeType,
+      });
+      return {
+        ok: true,
+        data: {
+          storage_path: uploaded.storagePath,
+          public_url: uploaded.publicUrl,
+          mime_type: uploaded.mimeType,
+          provider: generated.provider,
+          model: generated.model,
+          verified: true,
+        },
+      };
+    } catch (error) {
+      return fail('image_generation_failed', (error as Error).message);
+    }
   },
 
   'research.save': async (_ctx, input) => {
@@ -749,20 +1183,45 @@ const handlers: Record<string, Handler> = {
 
   'memory.save': async (ctx, input) => {
     const key = str(input, 'key').trim();
-    const value = str(input, 'value').trim();
-    if (!key || !value) return fail('invalid_memory', 'key and value are required');
-    const scope = ctx.channel === 'member_ai' ? 'member' : str(input, 'scope', 'operator');
-    const aclRole = ctx.channel === 'member_ai' ? 'member' : str(input, 'acl_role', 'admin');
+    const rawVal = input.value;
+    const textVal =
+      typeof rawVal === 'string'
+        ? rawVal.trim()
+        : rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
+          ? typeof (rawVal as Record<string, unknown>).text === 'string'
+            ? String((rawVal as Record<string, unknown>).text).trim()
+            : JSON.stringify(rawVal)
+          : '';
+    if (!key || !textVal) return fail('invalid_memory', 'key and value are required');
+    const storedValue =
+      rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
+        ? rawVal
+        : { text: textVal.slice(0, 1000) };
+    const requestedScope = str(input, 'scope', ctx.channel === 'member_ai' ? 'member' : 'operational');
+    const validScopes = new Set(['member', 'admin', 'operational', 'platform', 'research']);
+    const scope = ctx.channel === 'member_ai'
+      ? 'member'
+      : validScopes.has(requestedScope)
+        ? requestedScope
+        : 'operational';
+    const requestedAcl = str(input, 'acl_role', 'admin');
+    const aclRole = ctx.channel === 'member_ai'
+      ? 'member'
+      : ['member', 'moderator', 'admin'].includes(requestedAcl)
+        ? requestedAcl
+        : 'admin';
+    const visibility = aclRole === 'member' ? 'owner_only' : aclRole === 'moderator' ? 'moderator_safe' : 'admin_only';
+    const scopeId = str(input, 'scope_id', '') || (scope === 'member' ? (ctx.memberId ?? ctx.staffId) : null);
     const res = await restInsert('operator_memory', {
       scope,
-      scope_id: str(input, 'scope_id', '') || null,
+      scope_id: scopeId,
       key: key.slice(0, 120),
-      value: value.slice(0, 1000),
+      value: storedValue,
       category: str(input, 'category', 'fact'),
       memory_class: str(input, 'memory_class', ctx.channel === 'member_ai' ? 'community_context' : 'operational'),
       provenance_kind: str(input, 'provenance_kind', 'model_inference'),
       acl_role: aclRole,
-      visibility: aclRole === 'member' ? 'member' : 'admin_only',
+      visibility,
       confirmed_by_owner: ctx.channel === 'admin_control',
       created_by: ctx.staffId,
     });
@@ -771,37 +1230,63 @@ const handlers: Record<string, Handler> = {
   },
 
   'memory.search': async (ctx, input) => {
-    const q = str(input, 'query').replace(/[%,()]/g, ' ').trim();
+    const q = str(input, 'query').trim().toLowerCase();
     const acl = ctx.channel === 'admin_control' ? '' : '&acl_role=eq.member';
-    const filter = q
-      ? `or=(key.ilike.*${encodeURIComponent(q)}*,value.ilike.*${encodeURIComponent(q)}*)`
-      : 'order=updated_at.desc';
     const res = await restSelect(
       'operator_memory',
-      `select=id,key,value,memory_class,provenance_kind,acl_role,confirmed_by_owner,updated_at&archived_at=is.null&${filter}${acl}&limit=15`,
+      `select=id,scope,scope_id,key,value,memory_class,provenance_kind,acl_role,visibility,confirmed_by_owner,updated_at&archived_at=is.null&order=updated_at.desc${acl}&limit=60`,
     );
     if (!res.ok) return fail('memory_search_failed', res.error ?? 'memory search failed');
-    return { ok: true, data: { memories: res.data ?? [] } };
+    const rows = asArray<Record<string, unknown>>(res.data);
+    const filtered = (q
+      ? rows.filter((row) => {
+          const valObj = row.value as Record<string, unknown> | string | null;
+          const valStr = typeof valObj === 'string' ? valObj : valObj && typeof valObj === 'object' ? JSON.stringify(valObj) : '';
+          return String(row.key ?? '').toLowerCase().includes(q) || valStr.toLowerCase().includes(q);
+        })
+      : rows
+    ).slice(0, 15);
+    return { ok: true, data: { memories: filtered } };
   },
 
-  'memory.update': async (_ctx, input) => {
-    const id = str(input, 'id');
-    const value = str(input, 'value').trim();
-    if (!id || !value) return fail('invalid_memory', 'id and value are required');
-    const res = await restPatch('operator_memory', `id=eq.${id}`, {
-      value: value.slice(0, 1000),
+  'memory.update': async (ctx, input) => {
+    const id = str(input, 'id').trim();
+    const key = str(input, 'key').trim();
+    const rawVal = input.value;
+    const textVal =
+      typeof rawVal === 'string'
+        ? rawVal.trim()
+        : rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
+          ? typeof (rawVal as Record<string, unknown>).text === 'string'
+            ? String((rawVal as Record<string, unknown>).text).trim()
+            : JSON.stringify(rawVal)
+          : '';
+    if ((!id && !key) || !textVal) return fail('invalid_memory', 'id or key and value are required');
+    const storedValue =
+      rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)
+        ? rawVal
+        : { text: textVal.slice(0, 1000) };
+    const filter = id
+      ? `id=eq.${id}`
+      : `key=eq.${encodeURIComponent(key)}${ctx.channel === 'member_ai' ? `&scope=eq.member&scope_id=eq.${ctx.memberId ?? ctx.staffId}` : str(input, 'scope') ? `&scope=eq.${encodeURIComponent(str(input, 'scope'))}` : ''}`;
+    const res = await restPatch('operator_memory', filter, {
+      value: storedValue,
       updated_at: new Date().toISOString(),
     });
     if (!res.ok) return fail('memory_update_failed', res.error ?? 'memory update failed');
     return { ok: true, data: { memory: firstRow(res.data), verified: true } };
   },
 
-  'memory.delete': async (_ctx, input) => {
-    const id = str(input, 'id');
-    if (!id) return fail('invalid_memory', 'id is required');
-    const res = await restDelete('operator_memory', `id=eq.${id}`);
+  'memory.delete': async (ctx, input) => {
+    const id = str(input, 'id').trim();
+    const key = str(input, 'key').trim();
+    if (!id && !key) return fail('invalid_memory', 'id or key is required');
+    const filter = id
+      ? `id=eq.${id}`
+      : `key=eq.${encodeURIComponent(key)}${ctx.channel === 'member_ai' ? `&scope=eq.member&scope_id=eq.${ctx.memberId ?? ctx.staffId}` : str(input, 'scope') ? `&scope=eq.${encodeURIComponent(str(input, 'scope'))}` : ''}`;
+    const res = await restDelete('operator_memory', filter);
     if (!res.ok) return fail('memory_delete_failed', res.error ?? 'memory delete failed');
-    return { ok: true, data: { deleted: true, id } };
+    return { ok: true, data: { deleted: true, id: id || key } };
   },
 
   'campaign.list': async (_ctx, input) => {
@@ -984,6 +1469,149 @@ const handlers: Record<string, Handler> = {
       },
     };
   },
+
+  'member.list': async (_ctx, input) => {
+    const q = str(input, 'query').replace(/[%,()]/g, ' ').trim();
+    const limit = Math.min(Math.max(num(input, 'limit', 20), 1), 50);
+    const filters = [
+      `select=${MEMBER_FIELDS}`,
+      'account_status=eq.active',
+      q ? `or=(handle.ilike.*${encodeURIComponent(q)}*,display_name.ilike.*${encodeURIComponent(q)}*)` : '',
+      'order=created_at.desc',
+      `limit=${limit}`,
+    ].filter(Boolean).join('&');
+    const res = await restSelect('profiles', filters);
+    if (!res.ok) return fail('member_list_failed', res.error ?? 'member list failed');
+    return { ok: true, data: { members: res.data ?? [] } };
+  },
+
+  'dm.list': async (ctx, input) => {
+    const handle = str(input, 'handle').replace(/^@/, '').trim();
+    const limit = Math.min(Math.max(num(input, 'limit', 25), 1), 60);
+    let filterPeer = ctx.staffId;
+    if (handle) {
+      const pRes = await restSelect('profiles', `select=id&handle=eq.${encodeURIComponent(handle)}&limit=1`);
+      const pId = firstRow(pRes.data)?.id;
+      if (typeof pId === 'string') filterPeer = pId;
+    }
+    const res = await restSelect(
+      'direct_messages',
+      `select=id,sender_id,recipient_id,body,created_at&deleted_at=is.null&or=(sender_id.eq.${filterPeer},recipient_id.eq.${filterPeer})&order=created_at.desc&limit=${limit}`,
+    );
+    if (!res.ok) return fail('dm_list_failed', res.error ?? 'dm list failed');
+    return { ok: true, data: { messages: res.data ?? [] } };
+  },
+
+  'dm.clear': async (ctx, input) => {
+    const handle = str(input, 'handle').replace(/^@/, '').trim();
+    const peerHandle = str(input, 'peer_handle').replace(/^@/, '').trim();
+    let profileA = str(input, 'profile_id').trim() || (ctx.memberId ?? '');
+    if (!profileA && handle) {
+      const r = await restSelect('profiles', `select=id&handle=eq.${encodeURIComponent(handle)}&limit=1`);
+      profileA = String(firstRow(r.data)?.id ?? '');
+    }
+    if (!profileA) return fail('missing_profile', 'specify profile_id or handle to clear DM history');
+    let profileB = ctx.staffId;
+    if (peerHandle) {
+      const r = await restSelect('profiles', `select=id&handle=eq.${encodeURIComponent(peerHandle)}&limit=1`);
+      if (firstRow(r.data)?.id) profileB = String(firstRow(r.data)?.id);
+    }
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_clear_dm_history', {
+      p_profile_a: profileA,
+      p_profile_b: profileB,
+      p_actor: ctx.staffId,
+    });
+    return { ok: true, data };
+  },
+
+  'nari_thread.delete': async (ctx, input) => {
+    const threadId = str(input, 'thread_id').trim();
+    if (!threadId) return fail('missing_thread_id', 'thread_id is required');
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_delete_nari_thread', {
+      p_thread_id: threadId,
+      p_actor: ctx.staffId,
+    });
+    return { ok: true, data };
+  },
+
+  'chat.delete_history': async (ctx, input) => {
+    const scope = str(input, 'scope', 'all_threads');
+    const threadId = str(input, 'thread_id').trim();
+    const handle = str(input, 'handle').replace(/^@/, '').trim();
+    let targetProfileId = ctx.memberId ?? '';
+    if (!targetProfileId && handle) {
+      const r = await restSelect('profiles', `select=id&handle=eq.${encodeURIComponent(handle)}&limit=1`);
+      targetProfileId = String(firstRow(r.data)?.id ?? '');
+    }
+
+    if (scope === 'thread' && threadId) {
+      const data = await rpc<Record<string, unknown>>(ctx, 'operator_delete_nari_thread', {
+        p_thread_id: threadId,
+        p_actor: ctx.staffId,
+      });
+      return { ok: true, data };
+    }
+
+    const result: Record<string, unknown> = { scope, verified: true };
+    if (scope === 'all_threads' || scope === 'both') {
+      const q = targetProfileId
+        ? `select=id&owner_id=eq.${targetProfileId}&deleted_at=is.null&limit=200`
+        : 'select=id&deleted_at=is.null&limit=100';
+      const rowsRes = await restSelect('nari_chat_threads', q);
+      const ids = asArray<Record<string, unknown>>(rowsRes.data).map((r) => String(r.id));
+      if (ids.length > 0) {
+        await restPatch('nari_chat_threads', `id=in.(${ids.join(',')})`, { deleted_at: new Date().toISOString() });
+        const undoId = await recordUndo(
+          ctx,
+          'chat.delete_history',
+          'nari_thread',
+          ids[0],
+          `Cleared ${ids.length} Nari chat thread(s)`,
+          { thread_ids: ids, owner_id: targetProfileId || null },
+        );
+        result.threads_cleared = ids.length;
+        result.threads_undo_id = undoId;
+      } else {
+        result.threads_cleared = 0;
+      }
+    }
+
+    if (scope === 'dm' || scope === 'both') {
+      if (targetProfileId) {
+        const dmRes = await rpc<Record<string, unknown>>(ctx, 'operator_clear_dm_history', {
+          p_profile_a: targetProfileId,
+          p_profile_b: ctx.staffId,
+          p_actor: ctx.staffId,
+        });
+        result.dm = dmRes;
+      }
+    }
+    return { ok: true, data: result };
+  },
+
+  'undo.list': async (_ctx, input) => {
+    const limit = Math.min(Math.max(num(input, 'limit', 25), 1), 100);
+    const onlyUnrestored = input.only_unrestored === true;
+    const q = [
+      'select=id,tool_name,entity_type,entity_id,summary,restored_at,created_at',
+      onlyUnrestored ? 'restored_at=is.null' : '',
+      'order=created_at.desc',
+      `limit=${limit}`,
+    ].filter(Boolean).join('&');
+    const res = await restSelect('operator_undo_log', q);
+    if (!res.ok) return fail('undo_list_failed', res.error ?? 'undo list failed');
+    return { ok: true, data: { entries: res.data ?? [] } };
+  },
+
+  'undo.restore': async (ctx, input) => {
+    const undoId = str(input, 'undo_id').trim();
+    if (!undoId) return fail('missing_undo_id', 'undo_id is required');
+    const data = await rpc<Record<string, unknown>>(ctx, 'operator_restore_undo', {
+      p_undo_id: undoId,
+      p_actor: ctx.staffId,
+    });
+    return { ok: true, data };
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -1103,13 +1731,24 @@ export async function rateLimitExceeded(ctx: ToolContext, tool: ToolRow): Promis
   return result.data.length >= perTaskCap;
 }
 
+export { encodeToolName };
+
+export function resolveToolByApiName(map: Map<string, ToolRow>, apiName: string): ToolRow | undefined {
+  const exact = map.get(apiName);
+  if (exact) return exact;
+  for (const row of map.values()) {
+    if (matchesApiToolName(row.name, apiName)) return row;
+  }
+  return undefined;
+}
+
 export function toToolSchemas(rows: ToolRow[], allowedNames?: Set<string>): ToolSchema[] {
   return rows
     .filter((row) => row.enabled && Boolean(handlers[row.name]) && (!allowedNames || allowedNames.has(row.name)))
     .map((row) => ({
       type: 'function' as const,
       function: {
-        name: row.name,
+        name: encodeToolName(row.name),
         description: row.description,
         parameters: row.input_schema,
       },
@@ -1148,6 +1787,10 @@ export async function executeTool(
     input = parsed as Record<string, unknown>;
   } catch (error) {
     return finish(fail('invalid_json', `arguments are not valid JSON: ${(error as Error).message.slice(0, 160)}`));
+  }
+
+  if ((tool.name === 'memory.save' || tool.name === 'memory.update') && typeof input.value === 'string') {
+    input = { ...input, value: { text: input.value } };
   }
 
   const schemaError = validateAgainstSchema(tool.input_schema, input);

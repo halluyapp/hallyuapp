@@ -6,7 +6,6 @@ import {
   operatorApi,
   OperatorApiError,
   type OperatorAnalytics,
-  type OperatorApproval,
   type OperatorAuditEntry,
   type OperatorCampaign,
   type OperatorCampaignAction,
@@ -16,15 +15,16 @@ import {
   type OperatorKnowledgeItem,
   type OperatorMemoryItem,
   type OperatorModelOption,
-  type OperatorModerationCase,
-  type OperatorModerationQueueItem,
   type OperatorOverview,
   type OperatorPolicy,
   type OperatorProvider,
+  type OperatorProviderModelRow,
   type OperatorResearchItem,
+  type OperatorRoutingPolicy,
   type OperatorSchedule,
   type OperatorTool,
   type OperatorTask,
+  type OperatorUndoEntry,
   type OperatorUsageRow,
   type OperatorWorker,
 } from '../../lib/api/operator';
@@ -44,14 +44,12 @@ import {
 import {
   AutomationsSection,
   CampaignsSection,
-  CommunitySection,
   ContentStudioSection,
 } from './operator/SectionsGrowth';
 import {
   ActivityLogsSection,
   IntelligenceSection,
   MemorySection,
-  PermissionsSection,
   ProvidersSection,
   SettingsSection,
   ToolsSection,
@@ -63,15 +61,19 @@ interface CentreData {
   departments?: { departments: OperatorDepartment[]; stats: Record<string, { total: number; failed: number; active: number }> };
   campaigns?: { campaigns: OperatorCampaign[]; actions: OperatorCampaignAction[] };
   content?: { drafts: OperatorContentDraft[]; published: Array<Record<string, unknown>> };
-  moderation?: { queue: OperatorModerationQueueItem[]; cases: OperatorModerationCase[] };
   automations?: { schedules: OperatorSchedule[]; research: OperatorResearchItem[] };
   intelligence?: { analytics: OperatorAnalytics | null; usage: OperatorUsageRow[]; tasks: Array<Record<string, unknown>> };
   memory?: { memories: OperatorMemoryItem[]; knowledge: OperatorKnowledgeItem[] };
-  providers?: { providers: OperatorProvider[]; recent_usage: OperatorUsageRow[]; models: OperatorModelOption[] };
+  providers?: {
+    providers: OperatorProvider[];
+    providerModels?: OperatorProviderModelRow[];
+    recent_usage: OperatorUsageRow[];
+    routing_policy?: OperatorRoutingPolicy;
+    models: OperatorModelOption[];
+  };
   tools?: OperatorTool[];
-  permissions?: { approvals: OperatorApproval[]; policy: OperatorPolicy | null; constitutions: OperatorConstitutionVersion[] };
-  audit?: OperatorAuditEntry[];
-  settings?: { policy: OperatorPolicy | null; workers: OperatorWorker[] };
+  audit?: { entries: OperatorAuditEntry[]; undoEntries: OperatorUndoEntry[] };
+  settings?: { policy: OperatorPolicy | null; workers: OperatorWorker[]; constitutions: OperatorConstitutionVersion[] };
 }
 
 function errorMessage(error: unknown): string {
@@ -122,11 +124,6 @@ export function OperatorControlCentre() {
           setData((prev) => ({ ...prev, content: res }));
           break;
         }
-        case 'community': {
-          const res = await operatorApi.moderation();
-          setData((prev) => ({ ...prev, moderation: res }));
-          break;
-        }
         case 'automations': {
           const [scheds, res] = await Promise.all([operatorApi.schedules(), operatorApi.research()]);
           setData((prev) => ({ ...prev, automations: { schedules: scheds.schedules, research: res.research } }));
@@ -147,7 +144,16 @@ export function OperatorControlCentre() {
             operatorApi.providers(),
             operatorApi.models().catch(() => ({ models: [] as OperatorModelOption[] })),
           ]);
-          setData((prev) => ({ ...prev, providers: { ...provRes, models: modelsRes.models ?? [] } }));
+          setData((prev) => ({
+            ...prev,
+            providers: {
+              providers: provRes.providers ?? [],
+              providerModels: provRes.models ?? [],
+              recent_usage: provRes.recent_usage ?? [],
+              routing_policy: provRes.routing_policy,
+              models: modelsRes.models ?? [],
+            },
+          }));
           break;
         }
         case 'tools': {
@@ -155,28 +161,26 @@ export function OperatorControlCentre() {
           setData((prev) => ({ ...prev, tools: res.tools }));
           break;
         }
-        case 'permissions': {
-          const [appRes, polRes, constRes] = await Promise.all([
-            operatorApi.approvals(),
+        case 'audit': {
+          const [auditRes, undoRes] = await Promise.all([
+            operatorApi.audit({ filterAction: opts?.auditAction, limit: 100 }),
+            operatorApi.undoList(false, 60).catch(() => ({ entries: [] as OperatorUndoEntry[] })),
+          ]);
+          setData((prev) => ({
+            ...prev,
+            audit: { entries: auditRes.audit, undoEntries: undoRes.entries ?? [] },
+          }));
+          break;
+        }
+        case 'settings': {
+          const [polRes, healthRes, constRes] = await Promise.all([
             operatorApi.policy(),
+            operatorApi.health(),
             operatorApi.constitutions().catch(() => ({ versions: [] as OperatorConstitutionVersion[] })),
           ]);
           setData((prev) => ({
             ...prev,
-            permissions: { approvals: appRes.approvals, policy: polRes.policy, constitutions: constRes.versions },
-          }));
-          break;
-        }
-        case 'audit': {
-          const res = await operatorApi.audit({ filterAction: opts?.auditAction, limit: 100 });
-          setData((prev) => ({ ...prev, audit: res.audit }));
-          break;
-        }
-        case 'settings': {
-          const [polRes, healthRes] = await Promise.all([operatorApi.policy(), operatorApi.health()]);
-          setData((prev) => ({
-            ...prev,
-            settings: { policy: polRes.policy, workers: healthRes.workers },
+            settings: { policy: polRes.policy, workers: healthRes.workers, constitutions: constRes.versions },
           }));
           break;
         }
@@ -329,12 +333,6 @@ export function OperatorControlCentre() {
               published={data.content?.published ?? []}
               onReload={() => reloadCurrent()}
             />
-          ) : section === 'community' ? (
-            <CommunitySection
-              queue={data.moderation?.queue ?? []}
-              cases={data.moderation?.cases ?? []}
-              onReload={() => reloadCurrent()}
-            />
           ) : section === 'automations' ? (
             <AutomationsSection
               schedules={data.automations?.schedules ?? []}
@@ -358,24 +356,25 @@ export function OperatorControlCentre() {
             <ProvidersSection
               providers={data.providers?.providers ?? []}
               models={data.providers?.models ?? []}
+              providerModels={data.providers?.providerModels ?? []}
+              routingPolicy={data.providers?.routing_policy}
               recentUsage={data.providers?.recent_usage ?? []}
               onReload={() => reloadCurrent()}
             />
           ) : section === 'tools' ? (
             <ToolsSection tools={data.tools ?? []} onReload={() => reloadCurrent()} />
-          ) : section === 'permissions' ? (
-            <PermissionsSection
-              approvals={data.permissions?.approvals ?? []}
-              policy={data.permissions?.policy ?? null}
-              constitutions={data.permissions?.constitutions ?? []}
+          ) : section === 'audit' ? (
+            <ActivityLogsSection
+              audit={data.audit?.entries ?? []}
+              undoEntries={data.audit?.undoEntries ?? []}
+              onSearch={(q) => reloadCurrent(q)}
               onReload={() => reloadCurrent()}
             />
-          ) : section === 'audit' ? (
-            <ActivityLogsSection audit={data.audit ?? []} onSearch={(q) => reloadCurrent(q)} />
           ) : (
             <SettingsSection
               policy={data.settings?.policy ?? null}
               workers={data.settings?.workers ?? []}
+              constitutions={data.settings?.constitutions ?? []}
               onReload={() => reloadCurrent()}
             />
           )}

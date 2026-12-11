@@ -2,13 +2,15 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
-import { Pressable, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, Share, StyleSheet, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
+import type { AgentToolEvent } from '../../lib/api/aiGateway';
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
 import type { DirectMessage } from '../../lib/model';
 import { CitationsAndLinksCard, VoiceReplyButton } from '../ai/AiRichCards';
 import { NariOrb } from '../nari/NariOrb';
+import { Markdown } from '../ui/Markdown';
 import { Poster } from '../ui/Poster';
 import { Text } from '../ui/Text';
 import { useToast } from '../ui/Toast';
@@ -65,12 +67,21 @@ function Embeds({ message }: { message: DirectMessage }) {
   );
 }
 
-/** Your turn: a soft pill on the right, like a modern AI chat. */
-export function UserTurn({ message, pending }: { message: DirectMessage; pending?: boolean }) {
+/** Your turn: a soft pill on the right, with optional drama/image attachment. */
+export function UserTurn({
+  message,
+  pending,
+  imageUri,
+}: {
+  message: DirectMessage;
+  pending?: boolean;
+  imageUri?: string | null;
+}) {
   const toast = useToast();
   return (
     <View style={styles.userWrap}>
       <Embeds message={message} />
+      {imageUri ? <Image source={{ uri: imageUri }} style={styles.userImage} resizeMode="cover" /> : null}
       <Pressable
         onLongPress={async () => {
           await Clipboard.setStringAsync(message.body);
@@ -88,43 +99,126 @@ export function UserTurn({ message, pending }: { message: DirectMessage; pending
   );
 }
 
-/** Nari's turn: no bubble, full-width Markdown, sources and a quiet action row. */
+/** Nari's turn: full-width Markdown, live SSE tool & text streaming, sources and quiet actions. */
 export function NariTurn({
   message,
   streaming,
+  liveStreaming = false,
+  modelLabel,
+  toolEvents,
+  onUndo,
   onStreamDone,
+  onRetry,
   showHeader,
 }: {
   message: DirectMessage;
   streaming: boolean;
+  liveStreaming?: boolean;
+  modelLabel?: string | null;
+  toolEvents?: AgentToolEvent[];
+  onUndo?: (undoId: string) => void;
   onStreamDone: (id: string) => void;
+  onRetry?: () => void;
   showHeader: boolean;
 }) {
   const toast = useToast();
-  const [done, setDone] = useState(!streaming);
+  const [done, setDone] = useState(!streaming && !liveStreaming);
   const [copied, setCopied] = useState(false);
+  const [undoneIds, setUndoneIds] = useState<Set<string>>(() => new Set());
+
+  const settled = !liveStreaming && (done || !streaming);
 
   return (
     <View style={styles.nariWrap}>
       {showHeader ? (
         <View style={styles.nariHead}>
-          <NariOrb size={22} alive={!done} />
+          <NariOrb size={22} alive={!settled} />
           <Text variant="label">Nari</Text>
+          {modelLabel ? (
+            <Text variant="caption" tone="tertiary">
+              · {modelLabel}
+            </Text>
+          ) : null}
           <Text variant="caption" tone="tertiary">
             {timeAgo(message.createdAt)}
           </Text>
         </View>
       ) : null}
+      {toolEvents && toolEvents.length > 0 ? (
+        <View style={styles.toolList}>
+          {toolEvents.map((ev, idx) => {
+            const isRunning = ev.status === 'running';
+            const isErr = ev.status === 'error';
+            const undoId = ev.undo_id || null;
+            const undone = undoId ? undoneIds.has(undoId) : false;
+            return (
+              <View key={`${ev.tool}-${idx}`} style={styles.toolRow}>
+                {isRunning ? (
+                  <ActivityIndicator size="small" color={colors.accent} />
+                ) : (
+                  <Ionicons
+                    name={isErr ? 'alert-circle-outline' : 'checkmark-circle'}
+                    size={14}
+                    color={isErr ? colors.danger : colors.success}
+                  />
+                )}
+                <Text variant="caption" tone="secondary" style={{ flex: 1 }} numberOfLines={2}>
+                  <Text variant="caption" style={{ fontWeight: '700', color: colors.textPrimary }}>
+                    {ev.tool}
+                  </Text>
+                  {ev.summary ? ` · ${ev.summary}` : isRunning ? ' · running…' : ''}
+                </Text>
+                {undoId && onUndo && !undone ? (
+                  <Pressable
+                    onPress={() => {
+                      setUndoneIds((prev) => new Set([...prev, undoId]));
+                      onUndo(undoId);
+                    }}
+                    hitSlop={6}
+                    style={styles.undoBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Undo ${ev.tool}`}
+                  >
+                    <Ionicons name="arrow-undo-outline" size={12} color={colors.accentText} />
+                    <Text variant="caption" style={{ color: colors.accentText, fontWeight: '700', fontSize: 11 }}>
+                      Undo
+                    </Text>
+                  </Pressable>
+                ) : undone ? (
+                  <Text variant="caption" tone="tertiary" style={{ fontSize: 11 }}>
+                    Undone
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
       <Embeds message={message} />
-      <StreamingText
-        text={message.body}
-        animate={streaming}
-        onDone={() => {
-          setDone(true);
-          onStreamDone(message.id);
-        }}
-      />
-      {done ? (
+      {liveStreaming ? (
+        <View style={{ gap: space.x2 }}>
+          {message.body ? (
+            <Markdown source={message.body} />
+          ) : (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.x2 }}>
+              <ActivityIndicator size="small" color={colors.accent} />
+              <Text variant="caption" tone="secondary">
+                {toolEvents?.some((t) => t.status === 'running') ? 'Executing action…' : 'Nari is thinking…'}
+              </Text>
+            </View>
+          )}
+        </View>
+      ) : (
+        <StreamingText
+          text={message.body}
+          animate={streaming}
+          onDone={() => {
+            setDone(true);
+            onStreamDone(message.id);
+          }}
+        />
+      )}
+      {!liveStreaming && settled && message.body ? (
         <>
           <CitationsAndLinksCard text={message.body} />
           <View style={styles.actions}>
@@ -143,6 +237,17 @@ export function NariTurn({
               <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={16} color={colors.textSecondary} />
             </Pressable>
             <VoiceReplyButton text={message.body} />
+            {onRetry ? (
+              <Pressable
+                onPress={onRetry}
+                hitSlop={6}
+                style={styles.action}
+                accessibilityRole="button"
+                accessibilityLabel="Retry reply"
+              >
+                <Ionicons name="refresh-outline" size={16} color={colors.textSecondary} />
+              </Pressable>
+            ) : null}
             <Pressable
               onPress={() => {
                 Share.share({ message: message.body }).catch(() => toast.show({ message: 'Could not share', tone: 'danger' }));
@@ -163,6 +268,12 @@ export function NariTurn({
 
 const styles = StyleSheet.create({
   userWrap: { alignItems: 'flex-end', gap: space.x2, paddingLeft: space.x10 },
+  userImage: {
+    width: 180,
+    height: 180,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface2,
+  },
   userPill: {
     backgroundColor: colors.surface2,
     borderRadius: 22,
@@ -172,6 +283,27 @@ const styles = StyleSheet.create({
   },
   nariWrap: { gap: space.x2 },
   nariHead: { flexDirection: 'row', alignItems: 'center', gap: space.x2, marginBottom: 2 },
+  toolList: { gap: 4, marginBottom: 2 },
+  toolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: space.x2 + 2,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+  },
+  undoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.xs,
+    backgroundColor: colors.accentSoft,
+  },
   actions: { flexDirection: 'row', alignItems: 'center', gap: space.x1, marginLeft: -6 },
   action: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   embed: {

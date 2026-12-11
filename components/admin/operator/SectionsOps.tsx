@@ -79,9 +79,9 @@ export function OverviewSection({
           <StatTile label="Queued / Retrying" value={queuedCount} color={colors.info} />
           <StatTile label="Running Now" value={runningCount} color={colors.info} />
           <StatTile
-            label="Pending Approvals"
-            value={overview?.pending_approvals ?? 0}
-            color={(overview?.pending_approvals ?? 0) > 0 ? colors.warm : colors.success}
+            label="Completed Tasks"
+            value={counts.completed ?? 0}
+            color={colors.success}
           />
           <StatTile
             label="Failed / Dead"
@@ -94,7 +94,7 @@ export function OverviewSection({
       <Card>
         <SectionTitle
           title="Modular Departments"
-          subtitle="Independent specialist scopes & autonomy gates"
+          subtitle="5 autonomous specialist units"
           right={<ActionBtn label="Manage" onPress={() => onNavigate('departments')} />}
         />
         <View style={{ gap: 6 }}>
@@ -184,17 +184,17 @@ export function WorkspaceSection({ onNavigate }: { onNavigate: (s: SectionKey) =
       <Card>
         <SectionTitle
           title="Hallyu AI Operator Workspace"
-          subtitle="Dedicated 3-pane executive workspace for live plans, approvals & execution traces"
+          subtitle="Dedicated 3-pane executive workspace for live plans, execution traces & undo logs"
           right={<ActionBtn label="Launch Full Workspace" tone="primary" icon="open-outline" onPress={() => router.push('/operator')} />}
         />
         <Text variant="bodySmall" tone="secondary">
-          Open the full-screen Workspace for multi-session history, live step inspection, inline hash-bound approvals, and voice dictation — or send a quick executive command below.
+          Open the full-screen Workspace for multi-session history, live step inspection, autonomous tool execution, and voice dictation — or send a quick executive command below.
         </Text>
         <LabeledInput
           label="Quick Executive Command"
           value={command}
           onChangeText={setCommand}
-          placeholder="e.g., Audit open reports and draft a community digest..."
+          placeholder="e.g., Research trending K-dramas and publish a fan poll post"
           multiline
         />
         <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'flex-end' }}>
@@ -272,7 +272,7 @@ export function TasksSection({
           right={<ActionBtn label="Refresh" icon="refresh-outline" onPress={() => onReload()} />}
         />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-          {['all', 'queued', 'running', 'awaiting_approval', 'completed', 'failed', 'dead_letter', 'cancelled'].map((st) => (
+          {['all', 'queued', 'running', 'completed', 'failed', 'dead_letter', 'cancelled'].map((st) => (
             <FilterChip
               key={st}
               label={st === 'all' ? `All (${tasks.length})` : st.replace(/_/g, ' ')}

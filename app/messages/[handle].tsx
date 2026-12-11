@@ -1,7 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
+import { ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AiHistorySheet } from '../../components/ai/AiHistorySheet';
 import { AiModelSelectorSheet } from '../../components/ai/AiModelSelectorSheet';
@@ -28,6 +30,7 @@ import { toUiErrorKind } from '../../lib/api/errors';
 import {
   fetchDirectMessages,
   markConversationReadOnServer,
+  sendDirectImage,
   sendDirectMessage,
   subscribeDirectMessages,
 } from '../../lib/api/features';
@@ -76,6 +79,8 @@ function DirectMessageThreadScreen() {
   const [loadError, setLoadError] = useState<{ kind: ReturnType<typeof toUiErrorKind>; message: string } | null>(null);
   const [draft, setDraft] = useState('');
   const [attachedDrama, setAttachedDrama] = useState<Drama | null>(null);
+  const [attachedImage, setAttachedImage] = useState<{ uri: string; width?: number; height?: number } | null>(null);
+  const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [voicePhase, setVoicePhase] = useState<'idle' | 'recording' | 'sending'>('idle');
@@ -234,7 +239,65 @@ function DirectMessageThreadScreen() {
     return () => clearTimeout(timer);
   }, [isOperator, messages, me.id]);
 
+  const pickPhoto = async () => {
+    try {
+      if (Platform.OS !== 'web') {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          toast.show({ message: 'Allow photo access to send pictures.', tone: 'danger' });
+          return;
+        }
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsEditing: false,
+        quality: 0.9,
+      });
+      if (res.canceled || !res.assets?.length) return;
+      const a = res.assets[0];
+      setAttachedImage({ uri: a.uri, width: a.width, height: a.height });
+      haptic.select();
+    } catch (err) {
+      toast.show({ message: err instanceof Error ? err.message : 'Could not open your photos', tone: 'danger' });
+    }
+  };
+
+  const sendPhoto = async () => {
+    if (!attachedImage || sending) return;
+    const photo = attachedImage;
+    const caption = draft.trim();
+    setSending(true);
+    haptic.light();
+    const optimistic: DirectMessage = {
+      id: `local-${Date.now()}`,
+      senderId: me.id,
+      recipientId: peer?.id ?? 'peer',
+      body: caption || '📷 Photo',
+      messageType: 'image',
+      imageUrl: photo.uri,
+      imageWidth: photo.width ?? null,
+      imageHeight: photo.height ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimistic]);
+    setAttachedImage(null);
+    setDraft('');
+    try {
+      const saved = await sendDirectImage(cleanHandle, me.id, photo.uri, caption);
+      setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? saved : m)));
+      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+    } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+      setAttachedImage((cur) => cur ?? photo);
+      setDraft((cur) => cur || caption);
+      toast.show({ message: err instanceof Error ? err.message : 'Photo failed to send', tone: 'danger' });
+    } finally {
+      setSending(false);
+    }
+  };
+
   const sendTextOrAttachment = async (overrideText?: string) => {
+    if (attachedImage && overrideText === undefined) return sendPhoto();
     const text = (overrideText ?? draft).trim() || (attachedDrama ? `Check out ${attachedDrama.title}!` : '');
     if (!text || sending) return;
     setSending(true);
@@ -577,6 +640,29 @@ function DirectMessageThreadScreen() {
                   </Pressable>
                 ) : null}
 
+                {m.messageType === 'image' ? (
+                  <Pressable
+                    onPress={() => m.imageUrl && setViewerUrl(m.imageUrl)}
+                    accessibilityRole="imagebutton"
+                    accessibilityLabel="Open photo"
+                    style={[styles.photo, { aspectRatio: m.imageWidth && m.imageHeight ? Math.min(Math.max(m.imageWidth / m.imageHeight, 0.6), 1.8) : 1 }]}
+                  >
+                    {m.imageUrl ? (
+                      <ExpoImage source={{ uri: m.imageUrl }} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
+                    ) : (
+                      <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
+                        <Ionicons name="image-outline" size={28} color={colors.textTertiary} />
+                      </View>
+                    )}
+                    {m.id.startsWith('local-') ? (
+                      <View style={[StyleSheet.absoluteFill, styles.photoSending]}>
+                        <ActivityIndicator color="#fff" />
+                      </View>
+                    ) : null}
+                  </Pressable>
+                ) : null}
+
+                {m.messageType === 'image' && (!m.body || m.body === '📷 Photo') ? null : (
                 <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
                   {!mine && isOperator ? (
                     <>
@@ -589,6 +675,7 @@ function DirectMessageThreadScreen() {
                     </Text>
                   )}
                 </View>
+                )}
                 <View style={styles.msgFooterRow}>
                   <Text variant="caption" tone="tertiary" style={{ fontSize: 10, marginHorizontal: 4 }}>
                     {timeAgo(m.createdAt)}
@@ -607,6 +694,16 @@ function DirectMessageThreadScreen() {
               Sharing {attachedDrama.title}
             </Text>
             <IconButton icon="close" size={16} label="Remove attached drama" onPress={() => setAttachedDrama(null)} />
+          </View>
+        ) : null}
+
+        {attachedImage ? (
+          <View style={styles.attachPreview}>
+            <ExpoImage source={{ uri: attachedImage.uri }} style={styles.attachThumb} contentFit="cover" />
+            <Text variant="label" numberOfLines={1} style={{ flex: 1 }}>
+              Photo ready · add a caption or send
+            </Text>
+            <IconButton icon="close" size={16} label="Remove photo" onPress={() => setAttachedImage(null)} />
           </View>
         ) : null}
 
@@ -656,6 +753,15 @@ function DirectMessageThreadScreen() {
             filled
             onPress={() => setPickerOpen(true)}
           />
+          {!isOperator ? (
+            <IconButton
+              icon="image-outline"
+              label="Send a photo"
+              filled
+              disabled={sending}
+              onPress={() => requireMember('send photos', () => void pickPhoto())}
+            />
+          ) : null}
           {isOperator ? (
             <IconButton
               icon={voicePhase === 'recording' ? 'stop' : 'mic-outline'}
@@ -669,7 +775,7 @@ function DirectMessageThreadScreen() {
           <TextInput
             value={draft}
             onChangeText={setDraft}
-            placeholder={`Message @${cleanHandle}…`}
+            placeholder={attachedImage ? 'Add a caption…' : `Message @${cleanHandle}…`}
             placeholderTextColor={colors.textTertiary}
             style={styles.input}
             multiline
@@ -686,10 +792,10 @@ function DirectMessageThreadScreen() {
           />
           <Pressable
             onPress={() => requireMember('send messages', () => void handleSend())}
-            disabled={sending || (!draft.trim() && !attachedDrama)}
+            disabled={sending || (!draft.trim() && !attachedDrama && !attachedImage)}
             style={[
               styles.sendBtn,
-              !draft.trim() && !attachedDrama ? { opacity: 0.4 } : null,
+              !draft.trim() && !attachedDrama && !attachedImage ? { opacity: 0.4 } : null,
             ]}
             accessibilityRole="button"
             accessibilityLabel="Send message"
@@ -698,6 +804,15 @@ function DirectMessageThreadScreen() {
           </Pressable>
         </View>
       </KeyboardAvoidingView>
+
+      <Modal visible={Boolean(viewerUrl)} transparent animationType="fade" onRequestClose={() => setViewerUrl(null)}>
+        <Pressable style={styles.viewer} onPress={() => setViewerUrl(null)} accessibilityLabel="Close photo">
+          {viewerUrl ? <ExpoImage source={{ uri: viewerUrl }} style={{ width: '100%', height: '100%' }} contentFit="contain" /> : null}
+          <View style={[styles.viewerClose, { top: insets.top + space.x3 }]}>
+            <Ionicons name="close" size={22} color="#fff" />
+          </View>
+        </Pressable>
+      </Modal>
 
       {isOperator ? (
         <>
@@ -778,6 +893,26 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  photo: {
+    width: 240,
+    maxWidth: '100%',
+    borderRadius: radius.lg,
+    overflow: 'hidden',
+    backgroundColor: colors.surface2,
+  },
+  photoSending: { backgroundColor: 'rgba(0,0,0,0.35)', alignItems: 'center', justifyContent: 'center' },
+  attachThumb: { width: 36, height: 36, borderRadius: radius.xs },
+  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)', alignItems: 'center', justifyContent: 'center' },
+  viewerClose: {
+    position: 'absolute',
+    right: space.margin,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   attachPreview: {
     flexDirection: 'row',

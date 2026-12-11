@@ -17,9 +17,7 @@ import {
   fetchStaffOverview,
   fetchSupportTickets,
   grantVideoAccessByHandle,
-  moderatePostState,
   resolveSupportTicket,
-  reviewModerationReport,
   reviewVideoAccessRequest,
   sendCeoBroadcast,
   toggleCommunityLock,
@@ -74,7 +72,6 @@ export type AdminSection =
   | 'broadcast'
   | 'support'
   | 'creators'
-  | 'reports'
   | 'communities'
   | 'tracker'
   | 'audit'
@@ -92,7 +89,6 @@ export function resolveAdminSection(raw?: string, fallback: AdminSection = 'over
   if (clean === 'broadcast' || clean === 'megaphone') return 'broadcast';
   if (clean === 'support' || clean === 'tickets' || clean === 'bugs') return 'support';
   if (clean === 'creators' || clean === 'video') return 'creators';
-  if (clean === 'reports' || clean === 'moderation') return 'reports';
   if (clean === 'communities' || clean === 'rooms') return 'communities';
   if (clean === 'tracker' || clean === 'diary') return 'tracker';
   if (clean === 'audit' || clean === 'logs') return 'audit';
@@ -332,7 +328,6 @@ export function AdminDashboard({
 
   const pendingVideoCount = (staffData?.videoRequests ?? []).filter((r) => r.status === 'pending').length;
   const openTicketsCount = tickets.filter((t) => t.status !== 'resolved').length;
-  const openReportsCount = staffData?.reports.length ?? 0;
   const pendingVerifCount = metrics?.kpis.pendingVerifications ?? verifQueue.filter((q) => q.request.status === 'pending').length;
 
   const navGroups = useMemo<
@@ -382,13 +377,6 @@ export function AdminDashboard({
             badge: openTicketsCount,
           },
           {
-            key: 'reports' as AdminSection,
-            label: 'Content Reports',
-            short: openReportsCount ? `Reports (${openReportsCount})` : 'Reports',
-            icon: 'flag-outline' as const,
-            badge: openReportsCount,
-          },
-          {
             key: 'creators' as AdminSection,
             label: 'Video Creators',
             short: pendingVideoCount ? `Creators (${pendingVideoCount})` : 'Creators',
@@ -422,7 +410,7 @@ export function AdminDashboard({
         ],
       },
     ],
-    [pendingVerifCount, openTicketsCount, openReportsCount, pendingVideoCount],
+    [pendingVerifCount, openTicketsCount, pendingVideoCount],
   );
 
   // ── Action Handlers ───────────────────────────────────────────────────────────────────────────
@@ -736,35 +724,6 @@ export function AdminDashboard({
     }
   };
 
-  const handleReportDecision = async (
-    reportId: string,
-    targetType: string,
-    targetId: string,
-    hideContent: boolean,
-  ) => {
-    setBusyId(reportId);
-    try {
-      if (hideContent && targetType === 'post') {
-        await moderatePostState(targetId, 'hidden', 'Hidden following community report review');
-      }
-      await reviewModerationReport(
-        reportId,
-        hideContent ? 'resolved' : 'dismissed',
-        hideContent ? 'Content hidden by staff' : 'Reviewed — no violation found',
-      );
-      haptic.success();
-      toast.show({
-        message: hideContent ? 'Content hidden & report resolved' : 'Report dismissed',
-        tone: 'success',
-      });
-      await loadAll();
-    } catch (err) {
-      toast.show({ message: err instanceof Error ? err.message : 'Report action failed', tone: 'danger' });
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const handleToggleLock = async (communityId: string, nextLock: boolean) => {
     setBusyId(communityId);
     try {
@@ -781,7 +740,7 @@ export function AdminDashboard({
 
   const clockStatus = metrics ? formatLaunchClockStatus(metrics.config.launchStartsAt) : null;
 
-  // Ordered mobile Segmented items keeping Megaphone, Bugs, Creators, Reports, Rooms front-and-center on /settings/moderation while giving full access to all 11 modules!
+  // Ordered mobile Segmented items keeping Megaphone, Bugs, Creators, Rooms front-and-center while giving full access to all modules.
   const segmentedItems =
     initialSection === 'broadcast'
       ? [
@@ -795,11 +754,6 @@ export function AdminDashboard({
             key: 'creators' as AdminSection,
             label: pendingVideoCount ? `Creators (${pendingVideoCount})` : 'Creators',
             dot: pendingVideoCount > 0,
-          },
-          {
-            key: 'reports' as AdminSection,
-            label: openReportsCount ? `Reports (${openReportsCount})` : 'Reports',
-            dot: openReportsCount > 0,
           },
           { key: 'communities' as AdminSection, label: 'Rooms' },
           { key: 'tracker' as AdminSection, label: 'Tracker' },
@@ -829,11 +783,6 @@ export function AdminDashboard({
             key: 'support' as AdminSection,
             label: openTicketsCount ? `Bugs (${openTicketsCount})` : 'Bugs',
             dot: openTicketsCount > 0,
-          },
-          {
-            key: 'reports' as AdminSection,
-            label: openReportsCount ? `Reports (${openReportsCount})` : 'Reports',
-            dot: openReportsCount > 0,
           },
           {
             key: 'creators' as AdminSection,
@@ -1048,11 +997,11 @@ export function AdminDashboard({
                       sub={`${metrics?.kpis.activePosts ?? 0} posts · ${metrics?.kpis.activeComments ?? 0} replies`}
                     />
                     <KpiTile
-                      label="Open Reports"
-                      value={`${openReportsCount}`}
-                      sub="Content safety queue"
-                      accent={openReportsCount > 0 ? colors.danger : undefined}
-                      onPress={() => setSection('reports')}
+                      label="AI Operator"
+                      value="Active"
+                      sub="Autonomous staff workspace"
+                      accent={colors.accent}
+                      onPress={() => setSection('operator')}
                     />
                     <KpiTile
                       label="Bug Tickets"
@@ -1859,62 +1808,7 @@ export function AdminDashboard({
                 </>
               ) : null}
 
-              {/* ── 9. CONTENT REPORTS ────────────────────────────────────────────────── */}
-              {section === 'reports' ? (
-                (staffData?.reports ?? []).length === 0 ? (
-                  <EmptyState
-                    icon="shield-checkmark-outline"
-                    title="Zero open content reports"
-                    body="Flagged posts, comments, and member profiles appear here for staff action."
-                  />
-                ) : (
-                  (staffData?.reports ?? []).map((rep) => (
-                    <View key={rep.id} style={styles.card}>
-                      <View style={styles.rowBetween}>
-                        <Text variant="overline" style={{ color: colors.danger }}>
-                          {rep.targetType.toUpperCase()} · {rep.reason.toUpperCase()}
-                        </Text>
-                        <Text variant="caption" tone="tertiary">
-                          {timeAgo(rep.createdAt)}
-                        </Text>
-                      </View>
-                      {rep.postBody ? (
-                        <Text variant="bodySmall" tone="secondary">
-                          “{rep.postBody}”
-                        </Text>
-                      ) : null}
-                      {rep.detail ? (
-                        <Text variant="caption" tone="tertiary">
-                          Note: {rep.detail}
-                        </Text>
-                      ) : null}
-                      <View style={{ flexDirection: 'row', gap: space.x2 }}>
-                        <Button
-                          label="Hide Content & Resolve"
-                          size="sm"
-                          loading={busyId === rep.id}
-                          onPress={() =>
-                            void handleReportDecision(rep.id, rep.targetType, rep.targetId, true)
-                          }
-                          style={{ flex: 1 }}
-                        />
-                        <Button
-                          label="Dismiss"
-                          variant="secondary"
-                          size="sm"
-                          loading={busyId === rep.id}
-                          onPress={() =>
-                            void handleReportDecision(rep.id, rep.targetType, rep.targetId, false)
-                          }
-                          style={{ flex: 1 }}
-                        />
-                      </View>
-                    </View>
-                  ))
-                )
-              ) : null}
-
-              {/* ── 10. COMMUNITY ROOMS ───────────────────────────────────────────────── */}
+              {/* ── 9. COMMUNITY ROOMS ────────────────────────────────────────────────── */}
               {section === 'communities' ? (
                 (staffData?.communities ?? []).map((c) => (
                   <View key={c.id} style={styles.card}>

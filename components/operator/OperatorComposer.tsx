@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Animated, Easing, Image, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
 import { useReduceMotion } from '../../lib/hooks';
 import type { Drama } from '../../lib/model';
@@ -14,24 +14,36 @@ const MAX_H = LINE * 6;
 
 export type VoicePhase = 'idle' | 'recording' | 'sending';
 
+export interface ComposerImageAttachment {
+  uri: string;
+  mimeType: string;
+  base64Data: string;
+  fileName?: string;
+}
+
 function fmt(ms: number): string {
   const s = Math.floor(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 /**
- * Nari's composer card. Idle: text field with attach (+), voice note (mic) and voice chat buttons;
- * the right button becomes Send as soon as there is text. Recording: the whole card turns into a
- * live voice-note recorder with timer, waveform, discard and send.
+ * Nari's composer card. Idle: text field with attach (+), photo (image),
+ * voice note (mic) and voice chat buttons; the right button becomes Stop while streaming or Send when
+ * text/attachment is present. Recording: live voice-note recorder with timer, waveform, discard and send.
  */
 export function OperatorComposer({
   value,
   onChange,
   onSend,
   sending,
+  streaming = false,
+  onStop,
   attachment,
   onAttach,
   onRemoveAttachment,
+  imageAttachment = null,
+  onAttachImage,
+  onRemoveImage,
   voicePhase,
   levels,
   recordMs,
@@ -40,15 +52,20 @@ export function OperatorComposer({
   onSendVoice,
   onOpenCall,
   bottomInset,
-  placeholder = 'Message Nari',
+  placeholder = 'Ask Nari to research, post, create polls, or chat…',
 }: {
   value: string;
   onChange: (v: string) => void;
   onSend: () => void;
   sending: boolean;
+  streaming?: boolean;
+  onStop?: () => void;
   attachment: Drama | null;
   onAttach: () => void;
   onRemoveAttachment: () => void;
+  imageAttachment?: ComposerImageAttachment | null;
+  onAttachImage?: () => void;
+  onRemoveImage?: () => void;
   voicePhase: VoicePhase;
   levels: number[];
   recordMs: number;
@@ -62,7 +79,7 @@ export function OperatorComposer({
   const [height, setHeight] = useState(MIN_H);
   const reduce = useReduceMotion();
   const dot = useRef(new Animated.Value(1)).current;
-  const hasText = value.trim().length > 0 || Boolean(attachment);
+  const hasContent = value.trim().length > 0 || Boolean(attachment) || Boolean(imageAttachment);
 
   useEffect(() => {
     if (!value) setHeight(MIN_H);
@@ -121,6 +138,22 @@ export function OperatorComposer({
           </View>
         ) : (
           <>
+            {imageAttachment ? (
+              <View style={styles.attach}>
+                <Image source={{ uri: imageAttachment.uri }} style={styles.imageThumb} resizeMode="cover" />
+                <View style={{ flex: 1 }}>
+                  <Text variant="label" numberOfLines={1}>
+                    {imageAttachment.fileName || 'Attached photo'}
+                  </Text>
+                  <Text variant="caption" tone="tertiary">
+                    Vision enabled · Nari will analyze this image
+                  </Text>
+                </View>
+                <Pressable onPress={onRemoveImage} hitSlop={8} accessibilityRole="button" accessibilityLabel="Remove attached image">
+                  <Ionicons name="close-circle" size={18} color={colors.textTertiary} />
+                </Pressable>
+              </View>
+            ) : null}
             {attachment ? (
               <View style={styles.attach}>
                 <Poster drama={attachment} width={28} rounded={4} />
@@ -146,7 +179,7 @@ export function OperatorComposer({
                     onKeyPress: (e: any) => {
                       if (e.nativeEvent.key === 'Enter' && !e.nativeEvent.shiftKey) {
                         e.preventDefault?.();
-                        if (hasText && !sending) onSend();
+                        if (hasContent && !sending) onSend();
                       }
                     },
                   }
@@ -162,8 +195,28 @@ export function OperatorComposer({
               >
                 <Ionicons name="add" size={22} color={colors.textPrimary} />
               </Pressable>
+              {onAttachImage ? (
+                <Pressable
+                  onPress={onAttachImage}
+                  hitSlop={6}
+                  style={({ pressed }) => [styles.toolBtn, pressed && { backgroundColor: colors.surface3 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Attach an image"
+                >
+                  <Ionicons name="image-outline" size={20} color={imageAttachment ? colors.accent : colors.textPrimary} />
+                </Pressable>
+              ) : null}
               <View style={{ flex: 1 }} />
-              {hasText ? (
+              {streaming && onStop ? (
+                <Pressable
+                  onPress={onStop}
+                  style={[styles.sendBtn, { backgroundColor: colors.surface3 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Stop generating"
+                >
+                  <Ionicons name="stop" size={18} color={colors.textPrimary} />
+                </Pressable>
+              ) : hasContent ? (
                 <Pressable
                   onPress={onSend}
                   disabled={sending}
@@ -239,5 +292,11 @@ const styles = StyleSheet.create({
     padding: space.x2,
     borderRadius: radius.md,
     backgroundColor: colors.surface2,
+  },
+  imageThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.xs,
+    backgroundColor: colors.surface3,
   },
 });

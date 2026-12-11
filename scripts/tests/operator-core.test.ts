@@ -16,31 +16,44 @@ import {
   validateCampaignWindows,
   checkCampaignEligibility,
   isBallotWindowOpen,
+  encodeToolName,
+  matchesApiToolName,
   type ProviderCapabilitySpec,
   type RoutingPolicyConfig,
 } from '../../supabase/functions/_shared/operator/contracts';
+import {
+  createSseParser,
+  deltaFromPayload,
+  describeTaskStage,
+  extractCitationsAndLinks,
+  filterMessagesByQuery,
+  formatApprovalExpiry,
+  formatVerificationSummary,
+  summarizeApprovalPayload,
+} from '../../lib/ai/parsers';
 
+// Single-provider world: every entry rides the Rork gateway; routing distinguishes by model.
 const CATALOG: ProviderCapabilitySpec[] = [
   {
-    provider: 'coarena',
-    model: 'gpt-6-luna',
-    label: 'Coarena GPT-6 Luna',
+    provider: 'rork',
+    model: 'anthropic/claude-haiku-4.5',
+    label: 'Rork · Claude Haiku 4.5 (chat default)',
     supportsTools: true,
     supportsVision: false,
     supportsAudio: false,
     supportsStreaming: true,
     supportsJson: true,
     supportsReasoning: true,
-    contextWindow: 128000,
-    maxOutputTokens: 4096,
-    costTier: 'standard',
+    contextWindow: 200000,
+    maxOutputTokens: 8192,
+    costTier: 'low',
     enabled: true,
     health: 'healthy',
   },
   {
-    provider: 'gemini',
-    model: 'gemini-4-hydrogen',
-    label: 'Google Gemini 4 Hydrogen',
+    provider: 'rork',
+    model: 'google/gemini-3.8-flash',
+    label: 'Rork · Gemini 3.8 Flash (vision & audio)',
     supportsTools: true,
     supportsVision: true,
     supportsAudio: true,
@@ -49,22 +62,22 @@ const CATALOG: ProviderCapabilitySpec[] = [
     supportsReasoning: true,
     contextWindow: 1000000,
     maxOutputTokens: 8192,
-    costTier: 'medium',
+    costTier: 'low',
     enabled: true,
     health: 'available',
   },
   {
-    provider: 'apinex',
-    model: 'gpt-6-luna',
-    label: 'APINEX GPT-6 Luna',
+    provider: 'rork',
+    model: 'openai/gpt-5-mini',
+    label: 'Rork · GPT-5 mini (unhealthy probe case)',
     supportsTools: true,
     supportsVision: false,
     supportsAudio: false,
     supportsStreaming: true,
     supportsJson: true,
     supportsReasoning: false,
-    contextWindow: 128000,
-    maxOutputTokens: 4096,
+    contextWindow: 400000,
+    maxOutputTokens: 8192,
     costTier: 'low',
     enabled: true,
     health: 'billing_error',
@@ -73,17 +86,17 @@ const CATALOG: ProviderCapabilitySpec[] = [
 
 const STRICT_POLICY: RoutingPolicyConfig = {
   routingPolicies: {
-    primary_reasoning: 'coarena:gpt-6-luna',
-    secondary_fallback: 'gemini:gemini-4-hydrogen',
-    vision: 'gemini:gemini-4-hydrogen',
+    primary_reasoning: 'rork:anthropic/claude-haiku-4.5',
+    secondary_fallback: 'rork:google/gemini-3.8-flash',
+    vision: 'rork:google/gemini-3.8-flash',
   },
   allowFallback: false,
 };
 
 test('Model routing respects no-fallback policy and blocks billing_error providers honestly', () => {
   const denied = resolveModelRoute({
-    explicitProvider: 'apinex',
-    explicitModel: 'gpt-6-luna',
+    explicitProvider: 'rork',
+    explicitModel: 'openai/gpt-5-mini',
     policy: STRICT_POLICY,
     catalog: CATALOG,
   });
@@ -92,27 +105,27 @@ test('Model routing respects no-fallback policy and blocks billing_error provide
   assert.equal(denied.errorCode, 'billing_error');
 
   const failoverAllowed = resolveModelRoute({
-    explicitProvider: 'apinex',
-    explicitModel: 'gpt-6-luna',
+    explicitProvider: 'rork',
+    explicitModel: 'openai/gpt-5-mini',
     policy: { ...STRICT_POLICY, allowFallback: true },
     catalog: CATALOG,
   });
   assert.equal(failoverAllowed.ok, true);
   assert.equal(failoverAllowed.fallbackUsed, true);
-  assert.equal(failoverAllowed.servedProvider, 'gemini');
-  assert.match(failoverAllowed.substitutionReason ?? '', /failover_from_apinex/);
+  assert.equal(failoverAllowed.servedModel, 'google/gemini-3.8-flash');
+  assert.match(failoverAllowed.substitutionReason ?? '', /failover_from_rork/);
 });
 
 test('Model routing checks capability requirements without silent mismatch', () => {
   const visionRoute = resolveModelRoute({
-    explicitProvider: 'coarena',
-    explicitModel: 'gpt-6-luna',
+    explicitProvider: 'rork',
+    explicitModel: 'anthropic/claude-haiku-4.5',
     needsVision: true,
     policy: { ...STRICT_POLICY, allowFallback: true },
     catalog: CATALOG,
   });
   assert.equal(visionRoute.ok, true);
-  assert.equal(visionRoute.servedProvider, 'gemini');
+  assert.equal(visionRoute.servedModel, 'google/gemini-3.8-flash');
   assert.equal(visionRoute.fallbackUsed, true);
 });
 
@@ -296,14 +309,6 @@ test('Deterministic campaign validation checks IANA timezone boundaries, phase o
   );
 });
 
-import {
-  describeTaskStage,
-  extractCitationsAndLinks,
-  filterMessagesByQuery,
-  formatApprovalExpiry,
-  summarizeApprovalPayload,
-} from '../../lib/ai/parsers';
-
 test('AI UI parsers extract internal deep links and external URLs accurately', () => {
   const md = 'See [Soompi Report](https://www.soompi.com/article/1) and check /post/1234abcd or [Workspace](/operator).';
   const links = extractCitationsAndLinks(md);
@@ -333,3 +338,42 @@ test('AI task stage, approval expiry, payload summary, and message search helper
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].originalIndex, 1);
 });
+
+test('Tool API name encoding maps dotted canonical names cleanly and resolves back', () => {
+  assert.equal(encodeToolName('analytics.platform'), 'analytics__platform');
+  assert.equal(encodeToolName('memory.save'), 'memory__save');
+  assert.match(encodeToolName('moderation.remove_content'), /^[a-zA-Z0-9_-]{1,128}$/);
+  assert.equal(matchesApiToolName('analytics.platform', 'analytics__platform'), true);
+  assert.equal(matchesApiToolName('analytics.platform', 'analytics.platform'), true);
+  assert.equal(matchesApiToolName('memory.save', 'memory.search'), false);
+});
+
+test('SSE parser extracts chunked OpenAI/proxy deltas, handles CRLF and malformed JSON, and stops at [DONE]', () => {
+  assert.equal(deltaFromPayload('{"choices":[{"delta":{"content":"Annyeong"}}]}'), 'Annyeong');
+  assert.equal(deltaFromPayload('{"content":"Direct proxy text"}'), 'Direct proxy text');
+  assert.equal(deltaFromPayload('{bad json'), '');
+
+  const received: string[] = [];
+  const parser = createSseParser((t) => received.push(t));
+  parser.push('data: {"choices":[{"delta":{"content":"Hel"}}]}\r\ndata: {"choi');
+  parser.push('ces":[{"delta":{"content":"lo "}}]}\ndata: {"content":"Nari"}\n\n');
+  parser.push('data: [DONE]\ndata: {"content":"ignored"}\n');
+  parser.flush();
+  assert.equal(received.join(''), 'Hello Nari');
+});
+
+test('formatVerificationSummary renders JSONB telemetry objects cleanly without crashing React', () => {
+  assert.equal(formatVerificationSummary(null), null);
+  assert.equal(formatVerificationSummary({}), null);
+  assert.equal(formatVerificationSummary('All checks verified'), 'All checks verified');
+  const formatted = formatVerificationSummary({
+    tools_executed: 3,
+    tools_succeeded: 2,
+    tools_failed: 1,
+    fallback_used: true,
+    substitution_reason: 'capacity',
+  });
+  assert.ok(formatted && formatted.includes('3 tools run') && formatted.includes('2 succeeded') && formatted.includes('1 failed'));
+  assert.ok(formatted && formatted.includes('fallback route') && formatted.includes('model note: capacity'));
+});
+

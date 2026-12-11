@@ -20,7 +20,7 @@ export default function SignIn() {
   const auth = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [busyMode, setBusyMode] = useState<'email' | 'google' | null>(null);
+  const [busyMode, setBusyMode] = useState<'email' | 'google' | 'retry' | null>(null);
   const [error, setError] = useState<AuthError | null>(null);
 
   const emailOk = /.+@.+\..+/.test(email.trim());
@@ -31,14 +31,25 @@ export default function SignIn() {
     setBusyMode('email');
     setError(null);
     try {
-      if (auth.status === 'recovery') {
-        await auth.retryProfileProvisioning();
-      } else {
-        await auth.signIn(email, password);
-      }
+      await auth.signIn(email, password);
       router.replace('/');
     } catch (e) {
       const err = e instanceof AuthError ? e : new AuthError('unknown', e instanceof Error ? e.message : 'Sign-in failed — try again.');
+      setError(err);
+    } finally {
+      setBusyMode(null);
+    }
+  };
+
+  const retryPendingSetup = async () => {
+    if (busyMode !== null) return;
+    setBusyMode('retry');
+    setError(null);
+    try {
+      await auth.retryProfileProvisioning();
+      router.replace('/');
+    } catch (e) {
+      const err = e instanceof AuthError ? e : new AuthError('unknown', e instanceof Error ? e.message : 'Could not finish account setup.');
       setError(err);
     } finally {
       setBusyMode(null);
@@ -50,14 +61,13 @@ export default function SignIn() {
     setBusyMode('google');
     setError(null);
     try {
-      if (auth.status === 'recovery') await auth.retryProfileProvisioning();
-      else await auth.signInWithGoogle();
+      await auth.signInWithGoogle();
       router.replace('/');
     } catch (e) {
       const rawMsg = e instanceof Error ? e.message : 'Google sign-in failed.';
-      const msg = /try gmail login/i.test(rawMsg)
+      const msg = /email and password|sign in with your email|try gmail login/i.test(rawMsg)
         ? rawMsg
-        : `${rawMsg} Try Gmail login or sign in with your email below.`;
+        : `${rawMsg} Sign in with your email and password below.`;
       const err = e instanceof AuthError
         ? e.code === 'cancelled'
           ? e
@@ -84,7 +94,19 @@ export default function SignIn() {
 
         <View style={{ gap: space.x4 }}>
           {auth.provisioningError && !error ? (
-            <InlineNotice tone="warning" icon="cloud-offline-outline" text={auth.provisioningError} />
+            <View style={{ gap: space.x2 }}>
+              <InlineNotice tone="warning" icon="cloud-offline-outline" text={auth.provisioningError} />
+              {auth.status === 'recovery' ? (
+                <Button
+                  label={busyMode === 'retry' ? 'Retrying setup…' : 'Retry pending account setup'}
+                  variant="secondary"
+                  size="sm"
+                  loading={busyMode === 'retry'}
+                  disabled={busyMode !== null}
+                  onPress={() => void retryPendingSetup()}
+                />
+              ) : null}
+            </View>
           ) : null}
           {error ? (
             <InlineNotice
@@ -135,17 +157,11 @@ export default function SignIn() {
           </View>
 
           <Button
-            label={
-              busyMode === 'email'
-                ? 'Signing in…'
-                : auth.status === 'recovery'
-                  ? 'Retry account setup'
-                  : 'Sign in with email'
-            }
+            label={busyMode === 'email' ? 'Signing in…' : 'Sign in with email'}
             size="lg"
             block
             loading={busyMode === 'email'}
-            disabled={busyMode !== null || (auth.status !== 'recovery' && (!emailOk || password.length < 6))}
+            disabled={busyMode !== null || !emailOk || password.length < 6}
             onPress={() => void signInWithEmail()}
           />
 
@@ -158,13 +174,7 @@ export default function SignIn() {
           </View>
 
           <Button
-            label={
-              busyMode === 'google'
-                ? 'Connecting Google…'
-                : auth.status === 'recovery'
-                  ? 'Retry Google account setup'
-                  : 'Continue with Google'
-            }
+            label={busyMode === 'google' ? 'Connecting Google…' : 'Continue with Google'}
             variant="secondary"
             icon="logo-google"
             size="lg"

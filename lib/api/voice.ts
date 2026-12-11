@@ -1,11 +1,12 @@
 // Voice notes for the Nari DM.
 //
 // The recording never touches a provider credential. It is posted to the `operator-voice` Edge
-// Function, which holds `GEMINI_VOICE_API_KEY` as a function secret and talks to Gemini for
-// speech-to-text and speech-out. The client only ever sees the transcript, Nari's reply (which
-// arrives through the ordinary DM thread) and any synthesised audio the function returns.
+// Function, which holds the Rork AI gateway key as a function secret and routes speech-to-text
+// and speech-out through the gateway (`transcription-model` / `speech-model` routes). The client
+// only ever sees the transcript, Nari's reply (which arrives through the ordinary DM thread) and
+// any synthesised audio the function returns.
 //
-// Gemini is the voice engine only: the transcript is handed to the same Nari DM, so thinking,
+// The gateway is the voice engine only: the transcript is handed to the same Nari DM, so thinking,
 // tools, memory and permissions stay in Hallyu's own operator backend.
 
 import { Audio } from 'expo-av';
@@ -24,9 +25,28 @@ export interface VoiceStatus {
   error?: string | null;
 }
 
+export interface VoiceTurnToolUse {
+  tool: string;
+  ok: boolean;
+  summary?: string;
+  undo_id?: string | null;
+}
+
+export interface VoiceTurnHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface VoiceTurnResponse {
   ok: boolean;
   transcript?: string;
+  reply?: string;
+  tools_used?: VoiceTurnToolUse[];
+  tts_synthesized?: boolean;
+  degraded_to_text?: boolean;
+  audio_base64?: string | null;
+  audio_mime_type?: string | null;
+  fallback_reason?: string | null;
   stage?: string;
   error?: string;
   [key: string]: unknown;
@@ -44,6 +64,30 @@ export class VoiceError extends Error {
     super(message);
     this.name = 'VoiceError';
     this.status = status;
+  }
+}
+
+export async function checkMicPermission(): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
+  if (Platform.OS === 'web') {
+    try {
+      const nav = (globalThis as any).navigator;
+      if (nav?.permissions?.query) {
+        const res = await nav.permissions.query({ name: 'microphone' });
+        if (res?.state === 'granted' || res?.state === 'denied' || res?.state === 'prompt') {
+          return res.state;
+        }
+      }
+    } catch {
+      // permissions query not supported
+    }
+    return 'unknown';
+  }
+  try {
+    const res = await Audio.getPermissionsAsync();
+    if (res.granted) return 'granted';
+    return res.canAskAgain === false ? 'denied' : 'prompt';
+  } catch {
+    return 'unknown';
   }
 }
 
@@ -86,9 +130,9 @@ async function callVoice<T>(payload: Record<string, unknown>): Promise<T> {
 }
 
 export const voiceApi = {
-  /** Whether the server holds the Gemini voice secret. Never returns the key itself. */
+  /** Whether the server holds the gateway voice key. Never returns the key itself. */
   status: () => callVoice<VoiceStatus>({ action: 'status' }),
-  /** Status plus a real round-trip to Gemini, so "configured" is proven, not assumed. */
+  /** Status plus a real round-trip to the gateway catalog, so "configured" is proven, not assumed. */
   healthProbe: () => callVoice<VoiceStatus>({ action: 'status', probe: true }),
   transcribe: (audioBase64: string, mimeType: string) =>
     callVoice<{ ok: boolean; transcript?: string; voice_model?: string; error?: string }>({
@@ -107,13 +151,14 @@ export const voiceApi = {
       voice_model?: string;
       fallback_reason?: string | null;
     }>({ action: 'synthesize', text, voice_name: voiceName }),
-  /** Transcribe (or accept a transcript) and hand the turn to the same Nari DM. */
-  turn: (input: { audioBase64?: string; mimeType?: string; transcript?: string }) =>
+  /** Transcribe (or accept a transcript) and run unified Nari agent synchronously with TTS. */
+  turn: (input: { audioBase64?: string; mimeType?: string; transcript?: string; history?: VoiceTurnHistoryItem[] }) =>
     callVoice<VoiceTurnResponse>({
       action: 'voice_turn',
       audio_base64: input.audioBase64,
       mime_type: input.mimeType,
       transcript: input.transcript,
+      history: input.history,
     }),
 };
 
@@ -128,30 +173,12 @@ interface WebRecorderState {
   chunks: any[];
   startedAt: number;
   mimeType: string;
+  meterTimer?: ReturnType<typeof setInterval>;
   audioCtx?: any;
-  levelTimer?: ReturnType<typeof setInterval>;
 }
-
-/** Live input level while recording, 0 (silence) … 1 (loud). Drives waveforms and silence detection. */
-export type VoiceLevelListener = (level: number) => void;
 
 export interface StartVoiceNoteOptions {
-  onLevel?: VoiceLevelListener;
-}
-
-/** Maps expo-av metering (dBFS, about -160…0) to 0…1 with a floor around -55 dB. */
-function levelFromDb(db: number | undefined): number {
-  if (typeof db !== 'number' || !Number.isFinite(db)) return 0;
-  return Math.max(0, Math.min(1, (db + 55) / 50));
-}
-
-function stopWebLevel(state: WebRecorderState): void {
-  if (state.levelTimer) clearInterval(state.levelTimer);
-  try {
-    state.audioCtx?.close?.();
-  } catch {
-    // ignore
-  }
+  onLevel?: (level: number) => void;
 }
 
 let nativeRecording: Audio.Recording | null = null;
@@ -162,69 +189,133 @@ export function isRecordingVoiceNote(): boolean {
   return Boolean(nativeRecording) || Boolean(webRecorder);
 }
 
-export async function startVoiceNote(options: StartVoiceNoteOptions = {}): Promise<void> {
+function cleanupWebMetering(state: WebRecorderState | null) {
+  if (!state) return;
+  if (state.meterTimer) {
+    clearInterval(state.meterTimer);
+    state.meterTimer = undefined;
+  }
+  if (state.audioCtx) {
+    try {
+      void state.audioCtx.close?.();
+    } catch {
+      // ignore
+    }
+    state.audioCtx = undefined;
+  }
+}
+
+function friendlyWebMicError(err: unknown): VoiceError {
+  const name = (err as { name?: string })?.name || '';
+  const msg = (err as { message?: string })?.message || '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || /denied|not allowed/i.test(msg)) {
+    return new VoiceError(
+      'Microphone access was blocked by the browser. Click the camera/mic icon in your address bar to allow microphone access, then try again.',
+      403,
+    );
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || /requested device not found/i.test(msg)) {
+    return new VoiceError('No microphone device was found. Connect a mic or type your message instead.', 404);
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return new VoiceError('Your microphone is busy in another app or tab. Close it and try again.', 409);
+  }
+  if (name === 'SecurityError') {
+    return new VoiceError('Microphone recording requires a secure (HTTPS) connection.', 403);
+  }
+  return new VoiceError(msg || 'Could not start microphone recording.', 500);
+}
+
+export async function startVoiceNote(options?: StartVoiceNoteOptions): Promise<void> {
   if (isRecordingVoiceNote()) return;
-  const { onLevel } = options;
 
   if (Platform.OS === 'web') {
     const nav = (globalThis as any).navigator;
     const MediaRecorderCtor = (globalThis as any).MediaRecorder;
     if (!nav?.mediaDevices?.getUserMedia || !MediaRecorderCtor) {
-      throw new VoiceError('This browser cannot record audio.', 501);
+      throw new VoiceError('This browser cannot record audio. Try Chrome, Safari, or Edge over HTTPS.', 501);
     }
-    const stream = await nav.mediaDevices.getUserMedia({ audio: true });
-    const recorder = new MediaRecorderCtor(stream);
+    let stream: any;
+    try {
+      stream = await nav.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      throw friendlyWebMicError(err);
+    }
+    let recorder: any;
+    try {
+      recorder = new MediaRecorderCtor(stream);
+    } catch (err) {
+      stream?.getTracks?.().forEach((track: any) => track.stop());
+      throw friendlyWebMicError(err);
+    }
     const chunks: any[] = [];
     recorder.ondataavailable = (event: any) => {
       if (event?.data?.size) chunks.push(event.data);
     };
     recorder.start();
-    const state: WebRecorderState = {
+
+    let meterTimer: ReturnType<typeof setInterval> | undefined;
+    let audioCtx: any;
+    if (options?.onLevel) {
+      try {
+        const AudioCtxCtor = (globalThis as any).AudioContext || (globalThis as any).webkitAudioContext;
+        if (AudioCtxCtor) {
+          audioCtx = new AudioCtxCtor();
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 256;
+          source.connect(analyser);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          meterTimer = setInterval(() => {
+            try {
+              analyser.getByteTimeDomainData(data);
+              let sum = 0;
+              for (let i = 0; i < data.length; i += 1) {
+                const v = (data[i] - 128) / 128;
+                sum += v * v;
+              }
+              const rms = Math.sqrt(sum / data.length);
+              const normalized = Math.min(1, Math.max(0, rms * 3.2));
+              options.onLevel?.(normalized);
+            } catch {
+              // ignore metering error
+            }
+          }, 80);
+        }
+      } catch {
+        // Web Audio metering unavailable; recording still proceeds
+      }
+    }
+
+    webRecorder = {
       recorder,
       stream,
       chunks,
       startedAt: Date.now(),
       mimeType: String(recorder.mimeType || 'audio/webm'),
+      meterTimer,
+      audioCtx,
     };
-    const AudioContextCtor = (globalThis as any).AudioContext || (globalThis as any).webkitAudioContext;
-    if (onLevel && AudioContextCtor) {
-      try {
-        const audioCtx = new AudioContextCtor();
-        const source = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 512;
-        source.connect(analyser);
-        const data = new Uint8Array(analyser.fftSize);
-        state.audioCtx = audioCtx;
-        state.levelTimer = setInterval(() => {
-          analyser.getByteTimeDomainData(data);
-          let sum = 0;
-          for (let i = 0; i < data.length; i += 1) {
-            const v = (data[i] - 128) / 128;
-            sum += v * v;
-          }
-          const rms = Math.sqrt(sum / data.length);
-          onLevel(Math.max(0, Math.min(1, rms * 4)));
-        }, 80);
-      } catch {
-        // Level metering is decorative; recording still works without it.
-      }
-    }
-    webRecorder = state;
     return;
   }
 
   const permission = await Audio.requestPermissionsAsync();
   if (!permission.granted) {
-    throw new VoiceError('Microphone permission is required to send a voice note.', 403);
+    throw new VoiceError('Microphone permission is required. Enable it in device Settings and try again.', 403);
   }
   await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
   const recording = new Audio.Recording();
-  await recording.prepareToRecordAsync({ ...Audio.RecordingOptionsPresets.HIGH_QUALITY, isMeteringEnabled: Boolean(onLevel) });
-  if (onLevel) {
-    recording.setProgressUpdateInterval(80);
+  await recording.prepareToRecordAsync({
+    ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
+    isMeteringEnabled: true,
+  });
+  if (options?.onLevel) {
+    recording.setProgressUpdateInterval(90);
     recording.setOnRecordingStatusUpdate((status) => {
-      if (status.isRecording) onLevel(levelFromDb(status.metering));
+      if (status.isRecording && typeof status.metering === 'number') {
+        const normalized = Math.max(0, Math.min(1, (status.metering + 60) / 60));
+        options.onLevel?.(normalized);
+      }
     });
   }
   await recording.startAsync();
@@ -255,9 +346,10 @@ function base64FromBytes(bytes: Uint8Array): string {
 
 export async function stopVoiceNote(): Promise<VoiceClip> {
   if (webRecorder) {
-    const { recorder, stream, chunks, startedAt, mimeType } = webRecorder;
-    stopWebLevel(webRecorder);
+    const state = webRecorder;
+    const { recorder, stream, chunks, startedAt, mimeType } = state;
     webRecorder = null;
+    cleanupWebMetering(state);
     const stopped = new Promise<void>((resolve) => {
       recorder.onstop = () => resolve();
     });
@@ -296,9 +388,10 @@ export async function stopVoiceNote(): Promise<VoiceClip> {
 
 export async function cancelVoiceNote(): Promise<void> {
   if (webRecorder) {
-    const { recorder, stream } = webRecorder;
-    stopWebLevel(webRecorder);
+    const state = webRecorder;
+    const { recorder, stream } = state;
     webRecorder = null;
+    cleanupWebMetering(state);
     try {
       recorder.stop();
     } catch {

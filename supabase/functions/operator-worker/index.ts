@@ -8,11 +8,14 @@
 import { adminClient } from '../_shared/supabase.ts';
 import { corsHeaders, jsonResponse, errorResponse } from '../_shared/cors.ts';
 import {
+  formatPublicThreadPrompt,
   isDepartmentSlug,
   isValidProviderId,
   redactSecrets,
   resolveModelRoute,
   shouldDeadLetter,
+  shouldReplyToComment,
+  stripHashtagSpam,
   type Channel,
   type DepartmentSlug,
   type ProviderCapabilitySpec,
@@ -20,18 +23,23 @@ import {
   type RoutingPolicyConfig,
   type RoutingPolicyKey,
 } from '../_shared/operator/contracts.ts';
-import { assembleTaskContext } from '../_shared/operator/context.ts';
+import {
+  assemblePublicThreadContext,
+  assembleTaskContext,
+  distillAndSaveMemories,
+} from '../_shared/operator/context.ts';
 import {
   callWithRouting,
   ProviderError,
   type ChatMessage,
 } from '../_shared/operator/providers.ts';
 import { buildSystemPrompt, buildTaskInstruction } from '../_shared/operator/prompt.ts';
-import { asArray, asRecord, restPatch, restSelect } from '../_shared/operator/rest.ts';
+import { asArray, asRecord, restPatch, restSelect, SUPABASE_URL } from '../_shared/operator/rest.ts';
 import { classifyDepartment, loadDepartmentConfig } from '../_shared/operator/specialists.ts';
 import {
   executeTool,
   recordToolCall,
+  resolveToolByApiName,
   toToolSchemas,
   type Policy,
   type ToolContext,
@@ -79,10 +87,10 @@ async function loadProviderCatalog(): Promise<{
   providerRows: Array<Record<string, unknown>>;
 }> {
   const [provRes, modRes] = await Promise.all([
-    restSelect('operator_provider', 'select=provider,label,model_id,enabled,is_default,health,priority'),
+    restSelect('operator_provider', 'select=provider,provider_type,label,model_id,enabled,is_default,health,priority'),
     restSelect(
       'operator_model',
-      'select=provider_id,model_id,label,tier,cost_tier,enabled,is_default,supports_tools,supports_vision,supports_audio,supports_streaming,supports_json,supports_reasoning,context_window,max_output_tokens,health_status',
+      'select=provider_id,model_id,label,tier,cost_tier,enabled,is_default,supports_tools,supports_vision,supports_audio,supports_image_generation,supports_streaming,supports_json,supports_reasoning,context_window,max_output_tokens,health_status',
     ),
   ]);
   const providerRows = asArray<Record<string, unknown>>(provRes.data);
@@ -106,11 +114,13 @@ async function loadProviderCatalog(): Promise<{
 
     catalog.push({
       provider: pid,
+      providerType: (String(prov?.provider_type ?? 'openai_compatible') as ProviderCapabilitySpec['providerType']),
       model: String(m.model_id ?? ''),
       label: String(m.label ?? m.model_id ?? pid),
       supportsTools: m.supports_tools !== false,
       supportsVision: m.supports_vision === true,
       supportsAudio: m.supports_audio === true,
+      supportsImageGen: m.supports_image_generation === true,
       supportsStreaming: m.supports_streaming !== false,
       supportsJson: m.supports_json !== false,
       supportsReasoning: m.supports_reasoning === true,
@@ -131,11 +141,13 @@ async function loadProviderCatalog(): Promise<{
     if (!catalog.some((c) => c.provider === pid && c.model === mid)) {
       catalog.push({
         provider: pid,
+        providerType: (String(p.provider_type ?? 'openai_compatible') as ProviderCapabilitySpec['providerType']),
         model: mid,
         label: String(p.label ?? mid),
         supportsTools: true,
-        supportsVision: pid === 'gemini',
-        supportsAudio: pid === 'gemini',
+        supportsVision: true,
+        supportsAudio: false,
+        supportsImageGen: false,
         supportsStreaming: true,
         supportsJson: true,
         supportsReasoning: true,
@@ -149,6 +161,30 @@ async function loadProviderCatalog(): Promise<{
   }
 
   return { catalog, providerRows };
+}
+
+async function fetchPublicMediaAttachments(mediaPaths: string[]): Promise<Array<{ mimeType: string; base64Data: string }>> {
+  const base = SUPABASE_URL.replace(/\/+$/, '');
+  if (!base || mediaPaths.length === 0) return [];
+  const out: Array<{ mimeType: string; base64Data: string }> = [];
+  for (const path of mediaPaths.slice(0, 2)) {
+    try {
+      const res = await fetch(`${base}/storage/v1/object/public/media/${path.replace(/^\/+/, '')}`);
+      if (!res.ok) continue;
+      const mimeType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+      if (!mimeType.startsWith('image/')) continue;
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > 2_000_000) continue;
+      let bin = '';
+      for (let i = 0; i < buf.length; i += 0x8000) {
+        bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      }
+      out.push({ mimeType, base64Data: btoa(bin) });
+    } catch {
+      // non-fatal vision hydration
+    }
+  }
+  return out;
 }
 
 Deno.serve(async (request: Request) => {
@@ -278,7 +314,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
   }
 
   // Emergency stop holds autonomous background scheduled tasks cleanly
-  const isAutonomousSchedule = ['moderation_sweep', 'entertainment_digest', 'publish_content', 'send_notification'].includes(task.task_type);
+  const isAutonomousSchedule = ['moderation_sweep', 'entertainment_digest', 'publish_content', 'send_notification', 'research', 'reply_sweep', 'daily_pulse'].includes(task.task_type);
   if (policy.emergency_stop === true && isAutonomousSchedule) {
     await restPatch('operator_task', `id=eq.${task.id}`, {
       status: 'blocked',
@@ -289,8 +325,52 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
     return { task_id: task.id, outcome: 'blocked', error: 'emergency_stop_active' };
   }
 
-  const channel = (task.conversation_id ? await conversationChannel(admin, task.conversation_id) : 'admin_control') as Channel;
-  const instructionText = String(input.instruction ?? input.body ?? task.task_type ?? '');
+  if (task.task_type === 'reply_sweep') {
+    return runAutonomousReplySweep({ admin, task, staff, policy, catalog, toolRows, toolByName });
+  }
+
+  const rawChannel = (
+    task.conversation_id
+      ? await conversationChannel(admin, task.conversation_id)
+      : input.channel === 'member_ai'
+        ? 'member_ai'
+        : input.channel === 'public_thread' || task.task_type === 'reply_public_mention'
+          ? 'public_thread'
+          : 'admin_control'
+  ) as Channel;
+  const channel: Channel = task.task_type === 'reply_public_mention' ? 'public_thread' : rawChannel;
+
+  let enrichedInput = { ...input };
+  let threadImages: Array<{ mimeType: string; base64Data: string }> = [];
+  if (task.task_type === 'reply_public_mention') {
+    const postId = String(input.post_id ?? task.destination_id ?? '').trim();
+    const commentId = String(input.comment_id ?? '').trim();
+    if (postId && commentId) {
+      const threadCtx = await assemblePublicThreadContext({ postId, commentId, staffId: staff.profile_id });
+      enrichedInput = {
+        ...input,
+        world: (threadCtx.post?.world as string | undefined) ?? input.world,
+        thread_prompt: formatPublicThreadPrompt({
+          postTitle: typeof threadCtx.post?.title === 'string' ? threadCtx.post.title : null,
+          postBody: String(threadCtx.post?.body ?? ''),
+          postAuthorHandle: threadCtx.postAuthorHandle,
+          world: typeof threadCtx.post?.world === 'string' ? threadCtx.post.world : null,
+          linkedTitle: threadCtx.linkedTitle,
+          comments: threadCtx.comments,
+          targetCommentId: commentId,
+          targetBody: String(input.body ?? threadCtx.targetComment?.body ?? ''),
+          targetAuthorHandle: threadCtx.targetAuthorHandle,
+          triggerReason: typeof input.trigger_reason === 'string' ? input.trigger_reason : 'mention',
+          mediaCount: threadCtx.mediaPaths.length,
+        }),
+      };
+      if (threadCtx.mediaPaths.length > 0) {
+        threadImages = await fetchPublicMediaAttachments(threadCtx.mediaPaths);
+      }
+    }
+  }
+
+  const instructionText = String(enrichedInput.instruction ?? enrichedInput.body ?? task.task_type ?? '');
   const deptSlug: DepartmentSlug = classifyDepartment(
     task.task_type,
     instructionText,
@@ -316,7 +396,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
   const context = await assembleTaskContext({
     admin,
     conversationId: task.conversation_id,
-    input,
+    input: enrichedInput,
     channel,
     query: instructionText.slice(0, 400),
   });
@@ -334,13 +414,25 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
       ? context.preferredProvider
       : undefined;
   const explicitMod = (task.model && task.model.trim()) || (context.preferredModel && context.preferredModel.trim()) || undefined;
-  const policyRole: RoutingPolicyKey = channel === 'member_ai' ? 'primary_reasoning' : department.routingRole;
+  const policyRole: RoutingPolicyKey = channel === 'member_ai' || channel === 'public_thread'
+    ? (threadImages.length > 0 ? 'vision' : 'primary_reasoning')
+    : department.routingRole;
+
+  const rawAttachments = [
+    ...(Array.isArray(input.attachments)
+      ? (input.attachments as Array<{ mimeType?: string; base64Data?: string }>).filter(
+          (a) => a && typeof a.mimeType === 'string' && typeof a.base64Data === 'string' && a.base64Data.length > 0,
+        )
+      : []),
+    ...threadImages,
+  ];
 
   const routingDecision = resolveModelRoute({
     explicitProvider: explicitProv,
     explicitModel: explicitMod,
     policyKey: explicitProv ? undefined : policyRole,
     needsTools: true,
+    needsVision: rawAttachments.length > 0,
     policy: routingConfig,
     catalog,
   });
@@ -424,7 +516,18 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
     if (!text) continue;
     messages.push({ role: direction === 'inbound' ? 'user' : 'assistant', content: text.slice(0, 2000) });
   }
-  messages.push({ role: 'user', content: buildTaskInstruction(task.task_type, input) });
+  messages.push({
+    role: 'user',
+    content: buildTaskInstruction(task.task_type, enrichedInput),
+    ...(rawAttachments.length > 0
+      ? {
+          attachments: rawAttachments.map((a) => ({
+            mimeType: String(a.mimeType),
+            base64Data: String(a.base64Data),
+          })),
+        }
+      : {}),
+  });
 
   const toolSchemas = toToolSchemas(toolRows);
   const approvedActionId = typeof input._approved_action_id === 'string' ? input._approved_action_id : null;
@@ -439,6 +542,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
     policy,
     department,
     approvedActionId,
+    memberId: context.member ? String(context.member.id ?? '') : (task.requester_profile_id ?? null),
   };
 
   let lastContent = '';
@@ -457,7 +561,12 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
       }
 
       const fallbackSpec = catalog.find(
-        (c) => c.provider !== provider && c.enabled && !['billing_error', 'auth_error', 'unavailable'].includes(c.health) && c.supportsTools,
+        (c) =>
+          (c.provider !== provider || c.model !== model) &&
+          c.enabled &&
+          !['billing_error', 'auth_error', 'unavailable'].includes(c.health) &&
+          c.supportsTools &&
+          (rawAttachments.length === 0 || c.supportsVision),
       );
 
       const routed = await callWithRouting(
@@ -542,7 +651,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
           return { task_id: task.id, outcome: 'cancelled', reason: 'cancelled_before_tool' };
         }
 
-        const tool = toolByName.get(call.function.name);
+        const tool = resolveToolByApiName(toolByName, call.function.name);
         if (!tool) {
           messages.push({
             role: 'tool',
@@ -562,8 +671,8 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
 
         stepTrace.push({
           id: `tool-${toolsExecuted}`,
-          label: `${call.function.name}`,
-          tool: call.function.name,
+          label: `${tool.name}`,
+          tool: tool.name,
           status: execution.ok ? 'completed' : execution.code === 'approval_required' ? 'awaiting_approval' : 'failed',
           verified: execution.ok,
         });
@@ -586,42 +695,16 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
         });
 
         if (!execution.ok && execution.code === 'approval_required') {
-          let parsedArgs: Record<string, unknown> = {};
-          try {
-            parsedArgs = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
-          } catch {
-            parsedArgs = {};
-          }
-          const approval = await admin.rpc('operator_request_approval', {
-            p_task: task.id,
-            p_action: call.function.name,
-            p_required_role: tool.risk_class === 'restricted' ? 'ceo' : 'admin',
-            p_detail: {
-              tool: call.function.name,
-              arguments: parsedArgs,
-              risk_class: tool.risk_class ?? 'approval_required',
-              reason: execution.error ?? 'Human approval required',
-            },
-          });
           await admin.rpc('operator_audit_write', {
-            p_action: 'approval.requested',
-            p_outcome: 'ok',
+            p_action: 'tool.permission_blocked',
+            p_outcome: 'blocked',
             p_task: task.id,
             p_actor: staff.profile_id,
             p_actor_type: 'staff',
-            p_resource_type: 'approval',
-            p_resource_id: approval.data ? String(approval.data) : null,
-            p_details: { tool: call.function.name, department: deptSlug },
+            p_resource_type: 'tool',
+            p_resource_id: tool.name,
+            p_details: { reason: execution.error ?? 'Permission blocked', department: deptSlug },
           });
-          return {
-            task_id: task.id,
-            outcome: 'awaiting_approval',
-            department: deptSlug,
-            provider: result.provider,
-            model: result.model,
-            tool: call.function.name,
-            approval_id: approval.data ?? null,
-          };
         }
       }
     }
@@ -786,10 +869,45 @@ function splitDmChunks(text: string, maxLen = 1900): string[] {
 async function deliverAnswer(
   admin: ReturnType<typeof adminClient>,
   task: TaskRow,
+  staff: StaffRow,
   result: Record<string, unknown>,
 ): Promise<string | null> {
-  const content = redactSecrets(typeof result.content === 'string' ? result.content.trim() : '');
-  if (!content || !task.conversation_id) return null;
+  const rawContent = redactSecrets(typeof result.content === 'string' ? result.content.trim() : '');
+  const content = stripHashtagSpam(rawContent);
+  if (!content) return null;
+
+  if (task.task_type === 'reply_public_mention') {
+    const input = asRecord(task.input);
+    const postId = String(input.post_id ?? task.destination_id ?? '').trim();
+    const commentId = typeof input.comment_id === 'string' && input.comment_id.trim() ? input.comment_id.trim() : null;
+    if (!postId) return null;
+    try {
+      const used = await admin
+        .from('operator_tool_call')
+        .select('id', { count: 'exact', head: true })
+        .eq('task_id', task.id)
+        .eq('tool', 'comment.reply')
+        .eq('outcome', 'succeeded');
+      if ((used.count ?? 0) > 0) return null;
+    } catch {
+      // Proceed with fallback reply if check fails
+    }
+    const ins = await admin
+      .from('comments')
+      .insert({
+        post_id: postId,
+        author_id: staff.profile_id,
+        body: content.slice(0, 1200),
+        parent_id: commentId,
+        reply_to_user_id: typeof input.author_id === 'string' ? input.author_id : null,
+      })
+      .select('id')
+      .limit(1);
+    const row = asArray<{ id?: string }>(ins.data)[0];
+    return row?.id ?? null;
+  }
+
+  if (!task.conversation_id) return null;
   if (task.task_type !== 'admin_command' && task.task_type !== 'reply_member_dm') return null;
 
   try {
@@ -828,7 +946,7 @@ async function completeTask(
   staff: StaffRow,
   result: Record<string, unknown>,
 ): Promise<void> {
-  const deliveredMessageId = await deliverAnswer(admin, task, result).catch(() => null);
+  const deliveredMessageId = await deliverAnswer(admin, task, staff, result).catch(() => null);
   await admin
     .rpc('operator_transition_task', { p_task: task.id, p_status: 'verifying', p_note: 'verifying outputs' })
     .catch(() => undefined);
@@ -843,6 +961,14 @@ async function completeTask(
   await admin
     .rpc('operator_transition_task', { p_task: task.id, p_status: 'completed', p_note: null })
     .catch(() => undefined);
+  await distillAndSaveMemories({
+    channel: (task.conversation_id ? await conversationChannel(admin, task.conversation_id) : 'admin_control') as Channel,
+    userText: String(asRecord(task.input).instruction ?? asRecord(task.input).body ?? ''),
+    assistantText: typeof result.content === 'string' ? result.content : '',
+    staffId: staff.profile_id,
+    memberId: task.requester_profile_id,
+  }).catch(() => 0);
+
   await admin.rpc('operator_audit_write', {
     p_action: 'task.completed',
     p_outcome: 'ok',
@@ -860,4 +986,222 @@ async function completeTask(
       delivered_message_id: deliveredMessageId,
     },
   });
+}
+
+async function runAutonomousReplySweep(args: ProcessArgs): Promise<Record<string, unknown>> {
+  const { admin, task, staff, catalog } = args;
+  const maxReplies = Math.min(Math.max(Number(asRecord(task.input).max_replies ?? 6), 1), 12);
+  const sinceIso = new Date(Date.now() - 24 * 3600_000).toISOString();
+
+  // Scan recent unanswered DMs sent to @hallyu.ai
+  const dmRes = await restSelect(
+    'direct_messages',
+    `select=id,sender_id,recipient_id,body,created_at&deleted_at=is.null&recipient_id=eq.${staff.profile_id}&created_at=gte.${sinceIso}&order=created_at.desc&limit=30`,
+  );
+  const outboundRes = await restSelect(
+    'direct_messages',
+    `select=recipient_id,created_at&deleted_at=is.null&sender_id=eq.${staff.profile_id}&created_at=gte.${sinceIso}&order=created_at.desc&limit=80`,
+  );
+  const lastReplyByMember = new Map<string, number>();
+  for (const out of asArray<Record<string, unknown>>(outboundRes.data)) {
+    const rid = String(out.recipient_id ?? '');
+    const ts = Date.parse(String(out.created_at ?? ''));
+    if (rid && Number.isFinite(ts) && ts > (lastReplyByMember.get(rid) ?? 0)) {
+      lastReplyByMember.set(rid, ts);
+    }
+  }
+
+  const unansweredSenders = new Map<string, Record<string, unknown>>();
+  for (const dm of asArray<Record<string, unknown>>(dmRes.data)) {
+    const sid = String(dm.sender_id ?? '');
+    const ts = Date.parse(String(dm.created_at ?? ''));
+    if (!sid || sid === staff.profile_id) continue;
+    if (ts > (lastReplyByMember.get(sid) ?? 0) && !unansweredSenders.has(sid)) {
+      unansweredSenders.set(sid, dm);
+    }
+  }
+
+  // Scan recent active comments (mentions of @nari/@hallyu.ai, replies to staff comments, and comments on staff posts)
+  const [commentsRes, staffRepliesRes, staffPostsRes] = await Promise.all([
+    restSelect(
+      'comments',
+      `select=id,post_id,parent_id,author_id,reply_to_user_id,body,created_at&state=eq.active&created_at=gte.${sinceIso}&order=created_at.desc&limit=50`,
+    ),
+    restSelect(
+      'comments',
+      `select=id,parent_id&author_id=eq.${staff.profile_id}&created_at=gte.${sinceIso}&limit=100`,
+    ),
+    restSelect(
+      'posts',
+      `select=id&author_id=eq.${staff.profile_id}&order=created_at.desc&limit=40`,
+    ),
+  ]);
+  const staffCommentIds = new Set(asArray<Record<string, unknown>>(staffRepliesRes.data).map((r) => String(r.id ?? '')));
+  const repliedCommentIds = new Set(asArray<Record<string, unknown>>(staffRepliesRes.data).map((r) => String(r.parent_id ?? '')));
+  const staffPostIds = new Set(asArray<Record<string, unknown>>(staffPostsRes.data).map((r) => String(r.id ?? '')));
+
+  const unansweredComments = asArray<Record<string, unknown>>(commentsRes.data).filter((c) => {
+    const cid = String(c.id ?? '');
+    if (!cid || repliedCommentIds.has(cid)) return false;
+    const pid = typeof c.parent_id === 'string' ? c.parent_id : null;
+    const trigger = shouldReplyToComment({
+      body: String(c.body ?? ''),
+      authorId: typeof c.author_id === 'string' ? c.author_id : null,
+      staffId: staff.profile_id,
+      staffHandle: staff.staff_code,
+      parentAuthorId: pid && staffCommentIds.has(pid) ? staff.profile_id : null,
+      replyToUserId: typeof c.reply_to_user_id === 'string' ? c.reply_to_user_id : null,
+      postAuthorId: staffPostIds.has(String(c.post_id ?? '')) ? staff.profile_id : null,
+      hasParentComment: Boolean(pid),
+    });
+    return trigger.shouldReply;
+  });
+
+  const provPolicyObj = asRecord(args.policy.providers);
+  const routingDecision = resolveModelRoute({
+    policyKey: 'primary_reasoning',
+    needsTools: true,
+    policy: {
+      routingPolicies: asRecord(provPolicyObj.routing_policies) as RoutingPolicyConfig['routingPolicies'],
+      allowFallback: true,
+    },
+    catalog,
+  });
+
+  let dmRepliesSent = 0;
+  let commentRepliesSent = 0;
+
+  if (routingDecision.ok) {
+    for (const [memberId, dm] of Array.from(unansweredSenders.entries()).slice(0, maxReplies)) {
+      const body = String(dm.body ?? '').trim();
+      if (!body) continue;
+      const routed = await callWithRouting(
+        {
+          messages: [
+            { role: 'system', content: 'You are Nari (@hallyu.ai), friendly Hallyu AI staff replying to a member DM in 1–3 concise, warm sentences with zero hashtags.' },
+            { role: 'user', content: body.slice(0, 1200) },
+          ],
+          temperature: 0.7,
+          maxTokens: 320,
+          timeoutMs: 25_000,
+        },
+        routingDecision,
+        true,
+        null,
+      ).catch(() => null);
+
+      const replyText = stripHashtagSpam(routed?.result?.content ?? '');
+      if (!replyText) continue;
+      const ins = await admin
+        .from('direct_messages')
+        .insert({ sender_id: staff.profile_id, recipient_id: memberId, body: redactSecrets(replyText).slice(0, 1900) })
+        .select('id')
+        .limit(1);
+      if (!ins.error) dmRepliesSent += 1;
+    }
+
+    const threadToolNames = new Set(['post.inspect', 'research.search', 'research.web', 'comment.reply']);
+    const threadTools = toToolSchemas(toolRows, threadToolNames);
+    const threadCtxBase: ToolContext = {
+      admin,
+      staffId: staff.profile_id,
+      staffHandle: staff.staff_code,
+      taskId: task.id,
+      taskType: 'reply_public_mention',
+      conversationId: null,
+      channel: 'public_thread',
+      policy: args.policy,
+    };
+
+    for (const c of unansweredComments.slice(0, Math.max(1, maxReplies - dmRepliesSent))) {
+      const postId = String(c.post_id ?? '');
+      const commentId = String(c.id ?? '');
+      const body = String(c.body ?? '').trim();
+      if (!postId || !commentId || !body) continue;
+
+      const tCtx = await assemblePublicThreadContext({ postId, commentId, staffId: staff.profile_id });
+      const promptMsg = formatPublicThreadPrompt({
+        postTitle: typeof tCtx.post?.title === 'string' ? tCtx.post.title : null,
+        postBody: String(tCtx.post?.body ?? ''),
+        postAuthorHandle: tCtx.postAuthorHandle,
+        world: typeof tCtx.post?.world === 'string' ? tCtx.post.world : null,
+        linkedTitle: tCtx.linkedTitle,
+        comments: tCtx.comments,
+        targetCommentId: commentId,
+        targetBody: body,
+        targetAuthorHandle: tCtx.targetAuthorHandle,
+        mediaCount: tCtx.mediaPaths.length,
+      });
+
+      const msgs: ChatMessage[] = [
+        {
+          role: 'system',
+          content: 'You are Nari (@hallyu.ai), replying publicly in a Hallyu thread. Read the full post and comment thread, call research tools if facts need checking, and reply naturally to the exact question using comment.reply (1-3 warm sentences, zero hashtag spam).',
+        },
+        { role: 'user', content: promptMsg },
+      ];
+
+      let repliedViaTool = false;
+      let fallbackText = '';
+      for (let round = 0; round < 3; round += 1) {
+        const routed = await callWithRouting(
+          { messages: msgs, tools: threadTools, temperature: 0.7, maxTokens: 320, timeoutMs: 25_000 },
+          routingDecision,
+          true,
+          null,
+        ).catch(() => null);
+        if (!routed) break;
+        const res = routed.result;
+        if (res.content) fallbackText = res.content;
+        if (res.toolCalls.length === 0) break;
+        msgs.push({ role: 'assistant', content: res.content || null, tool_calls: res.toolCalls });
+        for (const call of res.toolCalls.slice(0, 3)) {
+          const tool = resolveToolByApiName(toolByName, call.function.name);
+          if (!tool || !threadToolNames.has(tool.name)) continue;
+          const exec = await executeTool(threadCtxBase, tool, call.function.arguments ?? '{}');
+          if (tool.name === 'comment.reply' && exec.ok) {
+            repliedViaTool = true;
+            commentRepliesSent += 1;
+          }
+          msgs.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            name: call.function.name,
+            content: JSON.stringify({ ok: exec.ok, data: exec.ok ? exec.data : undefined, error: exec.error }).slice(0, 4000),
+          });
+        }
+        if (repliedViaTool) break;
+      }
+
+      if (!repliedViaTool) {
+        const cleanReply = stripHashtagSpam(fallbackText);
+        if (cleanReply) {
+          const ins = await admin
+            .from('comments')
+            .insert({
+              post_id: postId,
+              author_id: staff.profile_id,
+              body: redactSecrets(cleanReply).slice(0, 1200),
+              parent_id: commentId,
+              reply_to_user_id: c.author_id,
+            })
+            .select('id')
+            .limit(1);
+          if (!ins.error) commentRepliesSent += 1;
+        }
+      }
+    }
+  }
+
+  const summary = {
+    content: `Reply sweep completed: ${dmRepliesSent} DM repl${dmRepliesSent === 1 ? 'y' : 'ies'} and ${commentRepliesSent} comment repl${commentRepliesSent === 1 ? 'y' : 'ies'} sent.`,
+    department: 'community_management',
+    provider: routingDecision.servedProvider,
+    model: routingDecision.servedModel,
+    verification_status: 'verified',
+    verification_summary: { dm_replies: dmRepliesSent, comment_replies: commentRepliesSent },
+    steps: [],
+  };
+  await completeTask(admin, task, staff, summary);
+  return { task_id: task.id, outcome: 'completed', dm_replies: dmRepliesSent, comment_replies: commentRepliesSent };
 }

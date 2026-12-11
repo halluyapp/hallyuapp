@@ -41,20 +41,23 @@ const stab = await read('supabase/migrations/20261115000006_85_operator_stabilis
 const rlsFix = await read('supabase/migrations/20261122000000_94_operator_rls_and_integrity_repairs.sql');
 const mig97 = await read('supabase/migrations/20261130010000_97_operator_reconcile_live_contracts.sql');
 const mig98 = await read('supabase/migrations/20261130020000_98_hallyu_ai_2_0_architecture.sql');
+const mig105 = await read('supabase/migrations/20261202000000_105_full_power_nari.sql');
 const operatorClient = await read('lib/api/operator.ts');
+const voiceCallUi = await read('components/operator/NariVoiceCall.tsx');
 
-// ── 1. Isolated Providers & Observable Routing ──────────────────────────────────────────────────
-if (!/apinex:\s*\{[^}]*baseUrl:\s*'https:\/\/api\.apinex\.bond\/v1'[^}]*apiKeyEnv:\s*'APINEX_API_KEY'/.test(providers)) {
-  fail('providers.ts: apinex base URL / credential env is not isolated');
-} else pass('apinex provider is fixed and credential-isolated');
-
-if (!/coarena:\s*\{[^}]*baseUrl:\s*'https:\/\/coarena\.ai\/api\/v1'[^}]*apiKeyEnv:\s*'COARENA_API_KEY'/.test(providers)) {
-  fail('providers.ts: coarena base URL / credential env is not isolated');
-} else pass('coarena provider is fixed and credential-isolated');
-
-if (!/gemini:\s*\{[^}]*baseUrl:\s*'https:\/\/generativelanguage\.googleapis\.com\/v1beta'[^}]*apiKeyEnv:\s*'GEMINI_API_KEY'/.test(providers)) {
-  fail('providers.ts: gemini direct REST adapter or credential env is missing');
-} else pass('gemini direct provider is declared and credential-isolated');
+// ── 1. Pluggable Multi-Provider Runtime & Observable Routing ───────────────────────────────────
+for (const adapterNeedle of ['rork', 'gemini', 'openai_compatible']) {
+  if (!has(providers, `'${adapterNeedle}'`)) fail(`providers.ts: missing pluggable adapter ${adapterNeedle}`);
+}
+if (!has(providers, 'PAID_ONLY_GEMINI_MODELS') || !has(providers, 'isSafeProviderBaseUrl')) {
+  fail('providers.ts: missing PAID_ONLY_GEMINI_MODELS guard or HTTPS base URL SSRF guard');
+}
+for (const legacy of ['api.apinex.bond', 'coarena.ai']) {
+  if (has(providers, legacy)) fail(`providers.ts: legacy external provider ${legacy} still present`);
+}
+if (!failures.some((f) => f.startsWith('providers.ts:'))) {
+  pass('pluggable Rork, non-paid-gated Gemini, and OpenAI-compatible adapters verified');
+}
 
 // ── 2. No silent unlogged cross-provider fallback ───────────────────────────────────────────────
 if (!has(providers, 'providerCredential') || !has(providers, 'callWithRouting') || !has(contracts, 'resolveModelRoute') || !has(contracts, 'fallbackUsed')) {
@@ -105,14 +108,22 @@ if (!has(contracts, 'isSafeResearchUrl') || !has(research, 'isSafeResearchUrl') 
 } else pass('external research enforces SSRF blocking and UNTRUSTED_DATA prompt isolation');
 
 // ── 6. Engine, Voice, Scheduler & Departments ───────────────────────────────────────────────────
-for (const needle of ['operator_verify_worker', 'operator_claim_task', 'operator_fail_task', 'MAX_TOOL_ROUNDS', 'operator_request_approval', 'isTaskCancelled']) {
+for (const needle of ['operator_verify_worker', 'operator_claim_task', 'operator_fail_task', 'MAX_TOOL_ROUNDS', 'distillAndSaveMemories', 'isTaskCancelled']) {
   if (!has(worker, needle)) fail(`operator-worker is missing ${needle}`);
 }
-if (!failures.some((f) => f.includes('operator-worker'))) pass('worker verifies, claims, checks cancellation, bounds rounds & escalates');
+if (!failures.some((f) => f.includes('operator-worker'))) pass('worker verifies, claims, checks cancellation, bounds rounds & distills memories');
 
-if (!has(voice, 'gemini-3.5-transcribe') || !has(voice, 'gemini-3.8-flash-lite-tts') || !has(voice, 'degraded_to_text')) {
-  fail('operator-voice/index.ts is missing Gemini STT/TTS or honest text degradation');
-} else pass('operator-voice gateway supports Gemini STT/TTS with honest degradation');
+if (!has(voice, 'transcribeAudioWithProvider') || !has(voice, 'synthesizeSpeechWithProvider') || !has(voice, 'degraded_to_text') || !has(voice, 'resolveRouteWithCredentials')) {
+  fail('operator-voice/index.ts must route STT/TTS/chat across pluggable providers with honest text degradation');
+} else pass('operator-voice routes STT/TTS/chat across pluggable DB providers with honest degradation');
+
+if (has(voiceCallUi, 'expo-camera') || has(voiceCallUi, 'CameraView')) {
+  fail('NariVoiceCall.tsx: video/camera imports remain; live voice calls must stay audio-only');
+} else pass('NariVoiceCall.tsx is strictly audio-only');
+
+if (!has(contracts, 'stripHashtagSpam') || !has(contracts, 'shouldReplyToComment') || !has(tools, 'research.images') || !has(tools, 'image.generate')) {
+  fail('contracts.ts / tools.ts missing stripHashtagSpam, shouldReplyToComment, research.images, or image.generate');
+} else pass('comment trigger gating, hashtag spam stripper & image sourcing/generation verified');
 
 for (const needle of ['operator_scheduler_sweep', 'operator_scheduler_tick', 'cron.schedule', 'hallyu-operator-tick']) {
   if (!has(scheduler, needle)) fail(`scheduler migration is missing ${needle}`);
@@ -133,12 +144,12 @@ const tableCount = (core.match(/create table if not exists public\.operator_/g) 
 if (tableCount !== 19) fail(`core migration creates ${tableCount} operator tables, expected 19`);
 else pass('19 core operator tables + Hallyu AI 2.0 extensions verified');
 
-if (!has(mig97, 'operator_conversation') || !has(mig98, 'operator_department')) {
-  fail('migrations 97 / 98 incomplete');
-} else pass('migrations 97 and 98 reconcile live state and provision Hallyu AI 2.0');
+if (!has(mig97, 'operator_conversation') || !has(mig98, 'operator_department') || !has(mig105, 'operator_voice_reserve') || !has(mig105, 'operator_set_provider_secret')) {
+  fail('migrations 97 / 98 / 105 incomplete');
+} else pass('migrations 97, 98, and 105 reconcile live state, Vault secret RPCs & voice reserve');
 
 // ── 8. No Committed Secrets & Campaign Separation ───────────────────────────────────────────────
-const all = contracts + providers + prompt + tools + research + worker + admin + voice + core + seed + scheduler + stab + rlsFix + mig97 + mig98;
+const all = contracts + providers + prompt + tools + research + worker + admin + voice + core + seed + scheduler + stab + rlsFix + mig97 + mig98 + mig105;
 if (/sk-apx[0-9a-f]{8,}/.test(all) || /coa_[0-9a-f]{16,}/.test(all) || /sbp_[0-9a-f]{20,}/.test(all) || /AIza[0-9A-Za-z_-]{20,}/.test(all)) {
   fail('a provider API key or PAT is committed in the repository');
 } else pass('no provider API key or PAT is committed');

@@ -150,3 +150,114 @@ export function filterMessagesByQuery<T extends { body: string }>(messages: T[],
     .map((m, idx) => ({ ...m, originalIndex: idx }))
     .filter((m) => (!q ? true : m.body.toLowerCase().includes(q)));
 }
+
+/** Pull `choices[0].delta.content` (or a full `message.content` / proxy `content`) out of one SSE data payload. */
+export function deltaFromPayload(payload: string): string {
+  try {
+    const json = JSON.parse(payload) as {
+      content?: string | null;
+      choices?: { delta?: { content?: string | null }; message?: { content?: string | null } }[];
+    };
+    const choice = json.choices?.[0];
+    return choice?.delta?.content ?? choice?.message?.content ?? json.content ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Incremental SSE line parser: feed it raw text chunks, it invokes `onDelta` with decoded deltas and `onEvent` with parsed JSON objects. */
+export function createSseParser(
+  onDelta: (t: string) => void,
+  onEvent?: (json: Record<string, unknown>) => void,
+) {
+  let buffer = '';
+  let done = false;
+  const handleData = (data: string) => {
+    if (onEvent) {
+      try {
+        const parsed = JSON.parse(data) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object') onEvent(parsed);
+      } catch {
+        // ignore non-JSON SSE payload
+      }
+    }
+    const text = deltaFromPayload(data);
+    if (text) onDelta(text);
+  };
+  return {
+    push(chunk: string) {
+      if (done) return;
+      buffer += chunk;
+      let nl = buffer.indexOf('\n');
+      while (nl !== -1) {
+        const line = buffer.slice(0, nl).replace(/\r$/, '');
+        buffer = buffer.slice(nl + 1);
+        if (line.startsWith('data:')) {
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') {
+            done = true;
+            return;
+          }
+          handleData(data);
+        }
+        nl = buffer.indexOf('\n');
+      }
+    },
+    flush() {
+      if (!done && buffer.startsWith('data:')) {
+        const data = buffer.slice(5).trim();
+        if (data && data !== '[DONE]') {
+          handleData(data);
+        }
+      }
+      buffer = '';
+    },
+  };
+}
+
+/** Format an `operator_task.verification_summary` JSONB record or string into safe UI copy. */
+export function formatVerificationSummary(summary: unknown): string | null {
+  if (summary === null || summary === undefined) return null;
+  if (typeof summary === 'string') {
+    const trimmed = summary.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof summary !== 'object' || Array.isArray(summary)) {
+    return String(summary);
+  }
+  const rec = summary as Record<string, unknown>;
+  const parts: string[] = [];
+  if (typeof rec.summary === 'string' && rec.summary.trim()) {
+    parts.push(rec.summary.trim());
+  }
+  const executed = typeof rec.tools_executed === 'number' ? rec.tools_executed : null;
+  const succeeded = typeof rec.tools_succeeded === 'number' ? rec.tools_succeeded : null;
+  const failed = typeof rec.tools_failed === 'number' ? rec.tools_failed : null;
+  if (executed !== null) {
+    const counts = [`${executed} tool${executed === 1 ? '' : 's'} run`];
+    if (succeeded !== null) counts.push(`${succeeded} succeeded`);
+    if (failed && failed > 0) counts.push(`${failed} failed`);
+    parts.push(counts.join(' · '));
+  }
+  if (rec.fallback_used === true) parts.push('fallback route');
+  if (typeof rec.substitution_reason === 'string' && rec.substitution_reason.trim()) {
+    parts.push(`model note: ${rec.substitution_reason.trim()}`);
+  }
+  if (parts.length === 0) {
+    const fallbackEntries = Object.entries(rec)
+      .filter(([, v]) => v !== null && v !== undefined && v !== false && v !== '')
+      .slice(0, 4)
+      .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${String(v)}`);
+    return fallbackEntries.length ? fallbackEntries.join(' · ') : null;
+  }
+  return parts.join(' · ');
+}
+
+export function summarizeToolEventsFallback(
+  toolEvents: Array<{ tool: string; status: 'running' | 'done' | 'error'; summary?: string }>,
+): string {
+  const completed = toolEvents.filter((t) => t.status === 'done');
+  if (completed.length === 0) return 'Done.';
+  const lines = completed.map((t) => (t.summary ? `- **${t.tool}**: ${t.summary}` : `- **${t.tool}**: completed`));
+  return `Completed actions:\n${lines.join('\n')}`;
+}

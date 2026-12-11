@@ -58,7 +58,7 @@ export function AiModelSelectorSheet({
         ) : (
           availableModels.map((opt) => {
             const isActiveProvider = activeModel?.provider === opt.provider;
-            const healthy = opt.health === 'healthy' || opt.health === 'ok';
+            const healthy = opt.health === 'healthy' || opt.health === 'ok' || opt.health === 'available';
             return (
               <View key={opt.provider} style={styles.providerCard}>
                 <View style={styles.providerHeader}>

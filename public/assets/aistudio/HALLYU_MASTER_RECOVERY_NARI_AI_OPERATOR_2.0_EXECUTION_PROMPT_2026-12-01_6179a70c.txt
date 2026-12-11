@@ -1,0 +1,1475 @@
+HALLYU — MASTER RECOVERY, NARI AI OPERATOR 2.0 COMPLETION & PRODUCTION RESTORATION
+
+EXECUTION MASTER PROMPT — DECEMBER 1, 2026
+
+Project: Hallyu
+Repository: "halluyapp/hallyuapp"
+Supabase Project Reference: "ltyymanoidagwsapgiql"
+Primary AI Operator: Nari
+Primary Administrator Email: "jgdevv10@gmail.com"
+Primary Administrator Account: The original Hallyu account created through Google OAuth.
+Execution objective: Recover the administrator's access, complete Nari AI Operator 2.0, stabilize the application, and verify the entire system.
+
+---
+
+PART 1 — YOUR ROLE AND RESPONSIBILITY
+
+You are the senior engineering agent responsible for completing the Hallyu application and restoring its AI infrastructure.
+
+You are not being asked to write another development plan, produce a list of suggestions, or create a superficial demonstration.
+
+You are expected to inspect the existing codebase and deployed backend, identify incomplete functionality, implement the necessary changes, deploy safely, and test the results.
+
+Your responsibilities include:
+
+- Existing account recovery and authentication.
+- Supabase Auth and authorization.
+- Nari's identity, knowledge and memory.
+- Six-model AI infrastructure and intelligent routing.
+- Autonomous Operator tools and execution.
+- Nari's user-facing DM experience.
+- Multiple conversations and conversation history.
+- Text, streaming, attachments, image understanding and voice.
+- Background workers and scheduled tasks.
+- Notifications, moderation and administrative controls.
+- Removal of obsolete Nari testing content.
+- Frontend and backend stabilization.
+- Complete regression testing and production handover.
+
+Your objective is a working product, not an impressive-looking collection of incomplete interfaces.
+
+Do not claim that something works merely because a database table, function, button or interface exists.
+
+---
+
+PART 2 — CRITICAL FIRST TASK: RESTORE THE ORIGINAL ADMINISTRATOR ACCOUNT
+
+2.1 Administrator identity
+
+The administrator's existing Google-authenticated email is:
+
+"jgdevv10@gmail.com"
+
+This email belongs to the original Hallyu administrator account.
+
+The account was originally created through Google authentication.
+
+The administrator never created a separate Hallyu email/password credential.
+
+Google authentication is currently failing, preventing the administrator from accessing the existing account and admin dashboard.
+
+The administrator wants to log in using:
+
+- Email: "jgdevv10@gmail.com"
+- Authentication method: Email and password.
+- Destination: The original Hallyu account.
+- Authorization: Existing administrator privileges.
+
+The administrator will supply or securely establish the initial password during the recovery process.
+
+Do not create a new administrator account. Do not replace the original account. Do not reset the application identity.
+
+2.2 Inspect the existing account first
+
+Use the authorized Supabase management environment.
+
+Locate the existing user in Supabase Auth using the exact email:
+
+"jgdevv10@gmail.com"
+
+Inspect:
+
+1. Whether the Auth user exists.
+2. Its original UUID.
+3. Its email confirmation status.
+4. Its identity records.
+5. Whether Google OAuth is linked.
+6. Its existing profile record.
+7. Its administrator role.
+8. Its relationship to admin permissions and ownership records.
+9. Whether any application-specific account restrictions prevent login.
+
+Record the original UUID before making changes.
+
+If multiple records or conflicting identities exist, stop and investigate. Do not guess which account is correct.
+
+2.3 Add email/password authentication to the existing account
+
+Once the original account is positively identified:
+
+1. Preserve its original Supabase Auth UUID.
+2. Preserve its existing Google identity.
+3. Preserve the administrator's profile.
+4. Preserve all existing permissions and relationships.
+5. Configure an email/password credential for that existing user.
+6. Allow the administrator to establish a new password securely.
+7. Ensure email/password login authenticates the same existing account.
+
+Use a trusted server-side Supabase Admin Auth operation.
+
+Never expose the Supabase service-role key in:
+
+- Frontend code.
+- Mobile application bundles.
+- Browser storage.
+- Public environment variables.
+- GitHub commits.
+- Client-side requests.
+
+Never hardcode the administrator's password in:
+
+- Source code.
+- SQL migrations.
+- Configuration files committed to GitHub.
+- Logs.
+- Database seed data.
+- Frontend code.
+
+The password must be supplied through a secure, administrator-controlled process.
+
+Do not put passwords, reset tokens or authentication secrets into your task reports.
+
+2.4 Login implementation
+
+Inspect the existing Hallyu login screen and authentication flow.
+
+Implement a working email/password login path.
+
+The administrator must be able to enter:
+
+- "jgdevv10@gmail.com"
+- The newly established password.
+
+After authentication, the application must retrieve the original user's session and load the original administrator account.
+
+Do not allow a failed password login to silently create a new account.
+
+Do not automatically register a new user when an existing account is found.
+
+2.5 Preserve Google authentication
+
+Email/password authentication is an additional login method, not a replacement for Google OAuth.
+
+Keep Google authentication available.
+
+Investigate the existing Google authentication failure separately:
+
+- OAuth client configuration.
+- Redirect URLs.
+- Supabase provider configuration.
+- Deep links.
+- Android intent filters.
+- Web callback URLs.
+- Session exchange.
+- Refresh token handling.
+- Production and development environment differences.
+
+Do not remove Google authentication simply because password login works.
+
+2.6 Account recovery acceptance criteria
+
+The account recovery task is complete only when:
+
+- The original Auth user has been identified.
+- The original UUID remains unchanged.
+- The original Google identity remains linked.
+- Email/password authentication is enabled for the same user.
+- Login succeeds using the administrator's Gmail and newly established password.
+- The original profile loads.
+- The original admin dashboard opens.
+- Administrator permissions are verified.
+- Existing account ownership and data remain intact.
+- No duplicate administrator account was created.
+
+If any of these conditions fail, report the exact failure.
+
+This is task number one. Do not proceed with destructive operations while the administrator's ownership and access remain uncertain.
+
+---
+
+PART 3 — PROJECT CONTEXT AND EXISTING INFRASTRUCTURE
+
+Hallyu is a premium entertainment social community built around four entertainment worlds:
+
+1. K-drama.
+2. C-drama.
+3. Anime.
+4. Hollywood.
+
+Hallyu is intended to help fans discover entertainment, share opinions, discuss dramas, find communities and connect with people who share their interests.
+
+It is not intended to become a generic social media clone.
+
+Nari is Hallyu's official AI Operator.
+
+Nari is not simply a chatbot placed inside the application. She is intended to function as an intelligent, context-aware digital staff member capable of understanding Hallyu, assisting members, monitoring activity, carrying out authorized operations and reporting her work.
+
+Existing technical infrastructure
+
+The established project uses:
+
+- GitHub repository: "halluyapp/hallyuapp"
+- Supabase for backend infrastructure.
+- Supabase Auth.
+- PostgreSQL database.
+- Supabase Edge Functions.
+- Rork AI Cloud as the existing AI gateway.
+- Existing React Native application architecture.
+- Existing web and mobile application experiences.
+- Existing Hallyu profiles, posts, messaging and administrative systems.
+
+Use the actual existing implementation.
+
+Do not migrate the application to another backend or introduce an unrelated platform.
+
+Do not replace Supabase with another service.
+
+Do not introduce Lovable or a new cloud platform.
+
+Do not create a separate administrator application. The existing admin system remains the management interface.
+
+Previous audit baseline
+
+The previous inspection identified the following:
+
+- Supabase project: "ltyymanoidagwsapgiql".
+- Latest inspected GitHub commit: "b69fd2d815b9e6675db119c29bf50c6354b5c16f".
+- Existing Edge Functions:
+  - "operator-worker" version 27.
+  - "operator-voice" version 16.
+  - "operator-admin" version 14.
+- Worker health previously reported healthy.
+- GitHub Actions run previously inspected: "46620279570".
+- The inspected CI run passed its limited backend checks but did not establish complete Nari functionality.
+- Nari's constitution and five knowledge records existed.
+- Six AI models were registered in the database.
+- The operator tool registry contained 48 tools, of which 27 were enabled.
+- No recorded tool executions were found in the inspected tool-call table.
+- The operator memory table was empty in the inspected snapshot.
+- Existing voice synthesis requests showed successful TTS activity, but complete voice-turn functionality was not verified.
+- The standalone Nari chat and active Operator DM experience had separate history implementations.
+- The active Operator DM did not have the complete multi-conversation experience expected.
+- No Nari-owned posts were found in the specific posts query used during the audit.
+- A migration had reset previous operator memory, knowledge, conversation, task, voice-turn and tool-call state.
+
+These are historical inspection results, not guaranteed current values.
+
+Recheck the live repository and deployed database before implementation.
+
+Do not assume that any item remains unchanged.
+
+Do not erase real user information while correcting these problems.
+
+---
+
+PART 4 — NARI'S IDENTITY AND CONSTITUTION
+
+Nari must have a permanent, structured identity.
+
+She must understand:
+
+- Her name is Nari.
+- She is the official AI Operator of Hallyu.
+- Hallyu is her operating environment.
+- Hallyu has four entertainment worlds.
+- Her responsibility extends across the entire platform.
+- She serves Hallyu members and assists its administrator.
+- She can use authorized tools to carry out actual operations.
+- She must understand the difference between members, moderators, administrators and system operators.
+- She must never pretend to have performed an action that did not happen.
+
+Nari must not behave like a generic AI assistant that has forgotten the application it belongs to.
+
+Constitution requirements
+
+Create or maintain a structured, versioned Nari constitution containing:
+
+- Identity.
+- Role.
+- Mission.
+- Organizational hierarchy.
+- Authority boundaries.
+- Platform knowledge.
+- Member interaction policies.
+- Tool-use policies.
+- Privacy requirements.
+- Moderation rules.
+- Escalation rules.
+- Reporting requirements.
+- Safety restrictions.
+- Model-routing instructions.
+
+The constitution must be stored persistently and loaded by the backend whenever Nari begins a conversation or executes an Operator task.
+
+Do not rely on a long prompt hardcoded into one frontend component.
+
+Nari's identity must remain consistent across:
+
+- Direct messages.
+- Operator tasks.
+- Background execution.
+- Voice conversations.
+- Notifications.
+- Administrative reports.
+
+---
+
+PART 5 — NARI'S KNOWLEDGE AND CONTEXT AWARENESS
+
+Nari must understand Hallyu as an actual application.
+
+She should have access to relevant information about:
+
+- Members and their public profiles.
+- Posts.
+- Comments.
+- Reactions.
+- Communities.
+- Entertainment categories.
+- Drama discussions.
+- Reviews.
+- Polls.
+- Events.
+- Notifications.
+- Messaging.
+- Moderation.
+- Platform policies.
+- Existing campaigns.
+- Administrator instructions.
+
+Knowledge must be retrieved from actual database records and approved application sources.
+
+Do not fabricate user activity, drama information, account statistics or platform features.
+
+Knowledge architecture
+
+Implement structured knowledge categories.
+
+Examples:
+
+- "platform_identity"
+- "platform_features"
+- "community_guidelines"
+- "moderation_policy"
+- "admin_instructions"
+- "entertainment_knowledge"
+- "campaign_information"
+- "operational_procedures"
+
+Support:
+
+- Adding knowledge.
+- Updating knowledge.
+- Deactivating obsolete knowledge.
+- Versioning.
+- Source tracking.
+- Retrieval.
+- Access control.
+
+Nari must distinguish permanent platform knowledge from temporary conversation context.
+
+When information is unavailable, she should say so rather than inventing an answer.
+
+---
+
+PART 6 — PERSISTENT MEMORY
+
+Persistent memory is a mandatory requirement.
+
+Nari must be able to remember useful information across separate conversations and Operator sessions.
+
+The memory system must not depend entirely on the current conversation history.
+
+Implement memory for:
+
+1. Administrator instructions.
+2. Long-term operational decisions.
+3. Member preferences where appropriate and permitted.
+4. Ongoing tasks.
+5. Campaign context.
+6. Important conversation summaries.
+7. Previous completed actions.
+8. Outstanding issues.
+9. Relevant operational lessons.
+
+Memory lifecycle
+
+Implement:
+
+- Memory creation.
+- Memory retrieval.
+- Memory updates.
+- Memory expiration where appropriate.
+- Memory deletion.
+- Memory relevance scoring.
+- Memory ownership and access control.
+- Memory source attribution.
+
+Every memory record should have appropriate metadata, including its type, source, creation time, update time and owner or scope.
+
+Nari must not treat every message as permanent memory.
+
+She must not expose one member's private information to another member.
+
+Administrator memory and member-specific memory must remain properly separated.
+
+Memory acceptance tests
+
+- Start a conversation.
+- Give Nari a useful persistent instruction.
+- End the conversation.
+- Start another conversation.
+- Verify that the relevant information is retrieved.
+- Verify that unrelated member information is not retrieved.
+
+An empty memory table is not evidence of a functioning memory system.
+
+---
+
+PART 7 — SIX-MODEL AI INFRASTRUCTURE
+
+The project already contains a six-model registry.
+
+Preserve and inspect the actual models registered in Supabase.
+
+The previous audit recorded these display names:
+
+1. Claude Haiku 4.5.
+2. Claude Sonnet 5.5.
+3. GPT-5.
+4. GPT-5 mini.
+5. Gemini 3.8 Flash.
+6. Gemini 3.1 Pro.
+
+All six were recorded as enabled through the existing Rork AI Cloud gateway.
+
+These are the previously recorded registry labels. Verify the actual upstream model identifiers, supported capabilities, provider routes and availability. Do not assume a display name proves that the corresponding upstream model exists or is accessible.
+
+Do not silently substitute a different model.
+
+Do not invent new model identifiers.
+
+Model registry
+
+Inspect and maintain:
+
+- Model ID.
+- Provider.
+- Actual upstream model identifier.
+- Display name.
+- Supported capabilities.
+- Task suitability.
+- Priority.
+- Availability.
+- Rate limits.
+- Health status.
+- Configuration.
+- Fallback eligibility.
+
+The registry must be manageable through the existing backend and admin configuration.
+
+Intelligent model routing
+
+Nari should select a model based on the actual task.
+
+Examples:
+
+Task| Routing requirement
+Normal conversations| Efficient default chat model
+Complex reasoning| Strong reasoning model
+Research| Model suitable for research
+Deep writing| Strong creative and writing model
+Vision| Model with verified image understanding
+Audio understanding| Model with verified audio capabilities
+Utility tasks| Efficient lightweight model
+
+Do not route every request to the same model.
+
+Do not send images to a model without image support.
+
+Do not send audio to a model without the necessary audio capability.
+
+Do not use an expensive model for every ordinary message.
+
+Fallback behaviour
+
+When a model becomes unavailable or rate-limited:
+
+1. Detect the failure.
+2. Identify another eligible model with the required capability.
+3. Retry using a controlled fallback strategy.
+4. Preserve the original conversation context.
+5. Record the model switch.
+6. Inform the administrator when repeated failures occur.
+
+Do not silently degrade into a model that cannot perform the requested task.
+
+Do not repeatedly retry a failed provider indefinitely.
+
+Provider configuration
+
+Keep the existing Rork AI Cloud integration.
+
+Do not mix providers unnecessarily.
+
+Preserve the established provider configuration and inspect actual gateway credentials and model mappings.
+
+Never expose API keys to the frontend.
+
+---
+
+PART 8 — NARI AS AN AUTONOMOUS AI OPERATOR
+
+This is the central purpose of Nari 2.0.
+
+Nari must be capable of executing real operations on Hallyu through controlled backend tools.
+
+She is not supposed to merely tell the administrator what someone should do.
+
+She should be able to perform authorized actions and report their results.
+
+Operator capabilities
+
+Nari must be able to:
+
+A. Understand platform activity
+
+- Read relevant public posts.
+- Understand post content.
+- Read comments.
+- Understand discussions.
+- Inspect public member profiles.
+- Identify relevant community activity.
+- Understand tags and mentions.
+- Retrieve relevant platform context.
+
+B. Community interaction
+
+- Reply to eligible comments.
+- Respond to member mentions.
+- Reply to relevant tagged discussions.
+- Participate in approved discussions.
+- Send appropriate direct messages when authorized.
+- Avoid duplicate or repetitive replies.
+
+C. Content creation
+
+- Create platform posts.
+- Create entertainment news posts.
+- Create recommendations.
+- Create discussion prompts.
+- Create polls where supported.
+- Draft announcements.
+- Create campaign content.
+- Publish through the existing Hallyu content system.
+
+D. Events and campaigns
+
+- Create events.
+- Schedule campaigns.
+- Publish campaign announcements.
+- Track campaign progress.
+- Monitor participation.
+- Report campaign performance.
+
+E. Moderation
+
+Nari must be able to identify policy violations and take authorized moderation actions.
+
+Examples include:
+
+- Explicitly sexual content.
+- Spam.
+- Harassment.
+- Repeated abuse.
+- Dangerous or prohibited content.
+- Impersonation.
+- Other clearly defined violations.
+
+Implement the actual policy rules and severity levels.
+
+For clearly prohibited sexual content, Nari may automatically remove the content if the existing policy and authority configuration permit it.
+
+For more serious actions such as suspensions and permanent bans, use the configured moderation policy and escalation rules. Do not ban members based on uncertain classifications.
+
+Every moderation action must have:
+
+- Target.
+- Reason.
+- Policy reference.
+- Evidence reference.
+- Timestamp.
+- Action result.
+- Audit record.
+
+F. Reporting
+
+Nari should report:
+
+- What she did.
+- Why she did it.
+- Which account or content was affected.
+- Whether the action succeeded.
+- What remains incomplete.
+- Whether administrator attention is required.
+
+---
+
+PART 9 — OPERATOR TOOL EXECUTION ENGINE
+
+The previous audit found an existing tool registry but no recorded tool executions in the inspected tool-call table.
+
+This must be investigated and corrected.
+
+A tool registry alone does not make Nari autonomous.
+
+Implement the complete execution lifecycle.
+
+Required lifecycle
+
+1. Receive a user instruction or scheduled task.
+2. Understand the objective.
+3. Retrieve relevant context.
+4. Determine whether a tool is required.
+5. Select an authorized tool.
+6. Validate its arguments.
+7. Check permissions.
+8. Execute the operation.
+9. Verify the actual backend result.
+10. Record the tool execution.
+11. Update the task status.
+12. Report the result.
+
+Tool architecture
+
+Each tool must have:
+
+- Unique identifier.
+- Name.
+- Description.
+- Input schema.
+- Output schema.
+- Permission requirements.
+- Execution handler.
+- Error handling.
+- Timeout.
+- Audit logging.
+- Enabled/disabled state.
+
+Use existing Hallyu backend APIs and database operations.
+
+Do not fabricate tool results.
+
+Do not tell the administrator that a post was published if the database operation failed.
+
+Do not tell a member that their issue was resolved if no successful operation occurred.
+
+Permissions
+
+The administrator has elevated authority.
+
+Normal members do not.
+
+Nari must identify the current user and enforce the correct permissions for every action.
+
+Routine actions explicitly authorized by the administrator's configured policies should not require unnecessary manual approval.
+
+Sensitive or irreversible actions must follow the configured authority and approval policy.
+
+Never bypass backend authorization because the AI model believes an action is reasonable.
+
+---
+
+PART 10 — TASK MANAGEMENT AND BACKGROUND WORKERS
+
+Nari must be able to manage tasks beyond a single request.
+
+Implement or repair:
+
+- Task creation.
+- Task scheduling.
+- Task execution.
+- Task status.
+- Task retries.
+- Failure recovery.
+- Task cancellation.
+- Task ownership.
+- Execution history.
+- Task reporting.
+
+Possible task states:
+
+- Pending.
+- Queued.
+- Running.
+- Completed.
+- Failed.
+- Cancelled.
+- Awaiting approval.
+
+Use the existing "operator-worker" infrastructure.
+
+Inspect its deployed version, source code, configuration, authentication and database interactions.
+
+Do not assume that a healthy worker means that all tasks are being processed correctly.
+
+Scheduling
+
+Implement actual scheduled execution.
+
+Examples:
+
+- Daily entertainment news.
+- Recurring community discussion posts.
+- Scheduled campaigns.
+- Event reminders.
+- Periodic platform monitoring.
+
+A task scheduled for 2:30 PM must not publish immediately at creation time.
+
+Verify:
+
+- Timezone.
+- Scheduled execution timestamp.
+- Due-task selection.
+- Worker polling.
+- Duplicate prevention.
+- Retry behaviour.
+- Completion records.
+
+Use idempotency protection so a retry does not publish the same content twice.
+
+---
+
+PART 11 — NARI USER INTERFACE: THE ACTUAL DM EXPERIENCE
+
+Nari's primary user-facing experience must live inside Hallyu Direct Messages.
+
+The administrator and members should interact with Nari through the existing Hallyu messaging environment.
+
+The admin console is for configuration and monitoring, not the primary place where users chat with Nari.
+
+Do not move normal Nari conversations into an administrative dashboard.
+
+Current architecture to inspect
+
+The previous audit identified:
+
+- "app/messages/[handle].tsx"
+- "components/operator/NariOperatorScreen.tsx"
+- "app/nari.tsx"
+- "components/nari/NariHistoryDrawer.tsx"
+- "components/ai/AiHistorySheet.tsx"
+
+The active Operator DM and standalone Nari chat have separate experiences.
+
+Inspect their current implementation.
+
+Do not simply delete the standalone route without understanding its dependencies.
+
+Unify the relevant functionality around the correct Nari conversation architecture.
+
+Required DM experience
+
+Nari's DM interface should include:
+
+- Clean conversation layout.
+- Proper message alignment.
+- Distinct assistant and member messages.
+- Streaming responses.
+- Typing and processing indicators.
+- Message timestamps.
+- Error and retry states.
+- Attachment support.
+- Image preview.
+- Voice message controls.
+- Conversation creation.
+- Conversation switching.
+- Conversation renaming where appropriate.
+- Conversation deletion with confirmation.
+- Persistent history.
+- Loading older messages.
+- Scroll restoration.
+- Proper empty states.
+
+The experience should feel like a polished AI assistant integrated into Hallyu, not an admin management page.
+
+Multi-conversation history
+
+Implement real multi-chat support.
+
+A user must be able to:
+
+1. Start a new Nari conversation.
+2. Return to an older conversation.
+3. Switch between conversations.
+4. Continue an existing conversation.
+5. See conversation titles.
+6. Delete a conversation where permitted.
+7. Preserve messages across app restarts.
+
+History must be stored in the backend and associated with the correct user.
+
+Do not rely only on local component state.
+
+Do not mix conversations belonging to different users.
+
+Do not expose administrator-only conversations to ordinary members.
+
+The active Operator DM must use the same properly secured conversation system.
+
+---
+
+PART 12 — CHAT, STREAMING AND CONTEXT
+
+Nari must support actual conversational interaction.
+
+Implement:
+
+- Normal text chat.
+- Streaming responses.
+- Conversation context.
+- Persistent history.
+- Relevant memory retrieval.
+- Model routing.
+- Error recovery.
+- Cancellation where supported.
+- Retry controls.
+
+Streaming must display partial responses as they arrive.
+
+Do not fake streaming by displaying a completed response one word at a time.
+
+The frontend must handle:
+
+- Interrupted streams.
+- Network failures.
+- Provider timeouts.
+- Empty responses.
+- Model errors.
+- Duplicate message submissions.
+
+Ensure the final assistant response is stored correctly.
+
+---
+
+PART 13 — VOICE, AUDIO AND LIVE CONVERSATION
+
+Voice is an important part of the intended Nari experience.
+
+The previous audit found evidence of successful TTS synthesis requests, but it did not verify a complete voice interaction lifecycle.
+
+Do not mistake successful audio generation for a working voice conversation.
+
+Voice requirements
+
+Implement and verify:
+
+1. Voice input.
+2. Audio upload or supported audio capture.
+3. Speech recognition.
+4. Audio understanding.
+5. Spoken response generation.
+6. Audio playback.
+7. Voice message history.
+8. Error recovery.
+9. Permission handling.
+10. Appropriate audio lifecycle management.
+
+Gemini audio layer
+
+Gemini is intended to serve as the voice and audio-understanding layer where the configured model supports the required capability.
+
+Do not automatically make it Nari's universal reasoning model.
+
+Nari's main reasoning and Operator execution must continue using the established intelligent routing system.
+
+Live voice conversations
+
+Inspect the existing "operator-voice" function.
+
+Implement the full lifecycle for live voice interactions if the current provider and gateway support it.
+
+Verify:
+
+- Session creation.
+- Authentication.
+- Audio input.
+- Transcription or audio understanding.
+- Model response.
+- Audio output.
+- Session termination.
+- Reconnection.
+- Error reporting.
+
+Do not display a live-call interface that cannot actually establish a working session.
+
+If real-time voice is not supported by the current gateway, implement the working voice-note and speech-response experience first and clearly document the limitation.
+
+---
+
+PART 14 — IMAGE UNDERSTANDING AND ATTACHMENTS
+
+Nari should support useful visual interaction.
+
+Implement:
+
+- Image attachments.
+- Image preview.
+- Image upload.
+- Image understanding.
+- Relevant conversation context.
+- File type validation.
+- File size limits.
+- Secure storage.
+- Permission checks.
+
+When a member shares an image, Nari must be able to analyze it using a model with verified vision capability.
+
+Do not send private attachments to an external provider without the configured privacy and provider policies.
+
+Do not pretend to understand an attachment that was never successfully uploaded or processed.
+
+---
+
+PART 15 — NOTIFICATIONS AND OPERATOR REPORTING
+
+Nari must be able to notify the administrator about meaningful operational events.
+
+Examples:
+
+- Important moderation actions.
+- Failed scheduled tasks.
+- Campaign completion.
+- Provider failures.
+- Repeated model rate limits.
+- Important community activity.
+- Actions requiring administrator attention.
+
+Notifications must be based on actual events.
+
+Do not generate fake notifications to make the interface appear active.
+
+Avoid repeatedly requesting permissions when the user has already made a decision.
+
+Use the existing Hallyu notification infrastructure wherever possible.
+
+---
+
+PART 16 — ADMIN CONSOLE
+
+The existing administrator interface should remain the management environment.
+
+It should provide visibility and configuration for:
+
+- Nari identity and constitution.
+- Knowledge.
+- Memory.
+- Six-model registry.
+- Model routing.
+- Provider health.
+- Tool registry.
+- Tool execution history.
+- Task management.
+- Scheduled operations.
+- Moderation history.
+- Conversation analytics.
+- Voice activity.
+- Error logs.
+- Usage and rate limits.
+
+The administrator must be able to inspect what Nari has actually done.
+
+Do not make the admin console the primary user-facing chat experience.
+
+Do not build an entirely separate admin application.
+
+---
+
+PART 17 — OBSOLETE NARI TEST CONTENT CLEANUP
+
+The previous project contains historical Nari testing and demonstration content.
+
+Inspect the entire application for obsolete test material.
+
+Search:
+
+- Database posts.
+- Comments.
+- Profiles.
+- Frontend mock data.
+- Fallback messages.
+- Seed scripts.
+- Test conversations.
+- Demo tasks.
+- Old Nari-specific UI.
+- Cached content.
+- Development-only references.
+
+Remove obsolete Nari testing content where it is positively identified.
+
+Preserve:
+
+- Real member posts.
+- Real comments.
+- Real profiles.
+- Real conversations that belong to members.
+- Real account ownership.
+- Production records.
+- Relevant operational configuration.
+
+Do not perform broad deletion based on keywords alone.
+
+Create a targeted cleanup plan, inspect the affected records and preserve an audit trail.
+
+The previous audit found zero posts associated with the identified Nari profile in one database query. That does not prove that all obsolete content has been removed.
+
+Verify every relevant storage location.
+
+---
+
+PART 18 — SECURITY AND DATA PROTECTION
+
+Security is mandatory.
+
+Inspect:
+
+- Row Level Security.
+- Supabase Auth.
+- Edge Function authorization.
+- Admin permissions.
+- Storage policies.
+- Conversation ownership.
+- Memory access.
+- Tool execution permissions.
+- API key handling.
+- Webhook authentication.
+- Worker authentication.
+
+Never expose service-role credentials.
+
+Never trust frontend-supplied administrator roles.
+
+Every sensitive backend operation must verify authorization server-side.
+
+Protect members' private messages.
+
+Protect administrator conversations.
+
+Prevent cross-user data access.
+
+Validate all model-generated tool arguments before execution.
+
+Treat model output as untrusted input.
+
+Use safe SQL and parameterized queries.
+
+Do not weaken RLS to make an interface work.
+
+---
+
+PART 19 — DATABASE AND MIGRATION RULES
+
+Inspect the current schema before creating migrations.
+
+Use the existing tables and architecture where appropriate.
+
+Do not create duplicate tables just because a feature appears incomplete.
+
+For every required schema change:
+
+1. Inspect existing tables.
+2. Inspect constraints.
+3. Inspect indexes.
+4. Inspect RLS.
+5. Inspect relationships.
+6. Design a minimal migration.
+7. Apply it safely.
+8. Verify the deployed result.
+
+Never wipe the existing database.
+
+Never repeat the previous broad operator-state reset.
+
+Never delete the administrator account.
+
+Never delete real member data.
+
+Every migration must be reversible where reasonably possible.
+
+Preserve existing production records.
+
+---
+
+PART 20 — FRONTEND DESIGN AND PERFORMANCE
+
+Hallyu's visual identity must remain premium and cinematic.
+
+Nari's interface should feel like a polished assistant inside Hallyu.
+
+Design requirements:
+
+- Premium dark visual language.
+- Clear typography.
+- Clean message spacing.
+- Excellent readability.
+- Smooth but restrained transitions.
+- Proper loading states.
+- Useful empty states.
+- Responsive layouts.
+- Consistent mobile and web behaviour.
+
+Avoid:
+
+- Generic AI dashboards.
+- Excessive gradients.
+- Unnecessary decorative elements.
+- Fake activity indicators.
+- Placeholder controls.
+- Buttons that do nothing.
+- Excessive animation.
+- Heavy visual effects that harm low-end Android performance.
+
+The application must remain usable on modest Android devices.
+
+Optimize memory use, network requests, rendering and image handling.
+
+Do not break the existing Hallyu navigation or messaging architecture.
+
+---
+
+PART 21 — IMPLEMENTATION ORDER
+
+Follow this order.
+
+PHASE 1 — ADMIN ACCOUNT RECOVERY
+
+- Find the existing Google-authenticated administrator.
+- Verify the exact Gmail.
+- Record the original UUID.
+- Verify the admin role.
+- Add email/password authentication to the existing user.
+- Preserve Google OAuth.
+- Test login.
+- Verify access to the original admin dashboard.
+
+Do not continue destructive work until account ownership is confirmed.
+
+PHASE 2 — COMPLETE TECHNICAL AUDIT
+
+Inspect:
+
+- GitHub source.
+- Existing migrations.
+- Supabase tables.
+- RLS.
+- Edge Functions.
+- AI gateway.
+- Model registry.
+- Operator tools.
+- Worker.
+- Voice infrastructure.
+- Frontend routes.
+- Existing Nari UI.
+
+Produce an implementation checklist based on actual code and database state.
+
+PHASE 3 — NARI IDENTITY AND KNOWLEDGE
+
+- Verify constitution.
+- Correct identity loading.
+- Complete knowledge retrieval.
+- Implement versioning.
+- Verify that all Nari entry points use the same identity.
+
+PHASE 4 — MEMORY
+
+- Implement persistent memory.
+- Implement retrieval.
+- Implement memory ownership.
+- Test continuity across conversations.
+
+PHASE 5 — SIX-MODEL ROUTING
+
+- Verify all six registered models.
+- Verify actual upstream identifiers.
+- Verify provider routes.
+- Implement task-based routing.
+- Implement rate-limit handling.
+- Implement intelligent fallback.
+- Test model selection.
+
+PHASE 6 — OPERATOR EXECUTION
+
+- Inspect all 48 previously registered tools.
+- Verify the 27 previously enabled tools.
+- Correct incomplete handlers.
+- Implement missing authorized handlers.
+- Implement real execution.
+- Implement tool-call auditing.
+- Implement task verification.
+
+PHASE 7 — DM AND MULTI-CHAT
+
+- Repair active Nari DM.
+- Integrate conversation persistence.
+- Implement multiple conversations.
+- Integrate history.
+- Implement streaming.
+- Verify mobile and web behaviour.
+
+PHASE 8 — VOICE AND ATTACHMENTS
+
+- Repair voice pipeline.
+- Complete voice-note lifecycle.
+- Implement audio understanding.
+- Implement spoken responses.
+- Implement image attachments and vision.
+- Verify live voice where supported.
+
+PHASE 9 — SCHEDULING AND NOTIFICATIONS
+
+- Repair task scheduling.
+- Verify timezone behaviour.
+- Prevent duplicate publishing.
+- Implement meaningful notifications.
+- Test scheduled execution.
+
+PHASE 10 — CLEANUP AND SECURITY
+
+- Remove confirmed obsolete test content.
+- Verify RLS.
+- Verify permissions.
+- Verify storage access.
+- Verify conversation isolation.
+- Verify tool authorization.
+
+PHASE 11 — PRODUCTION TESTING
+
+Run complete regression testing across the application.
+
+Do not declare production readiness until the acceptance criteria are satisfied.
+
+---
+
+PART 22 — MANDATORY TESTING CHECKLIST
+
+Authentication
+
+- [ ] Existing administrator located.
+- [ ] Original UUID preserved.
+- [ ] Existing Google identity preserved.
+- [ ] Password login enabled.
+- [ ] Password login successful.
+- [ ] Original admin dashboard accessible.
+- [ ] No duplicate administrator created.
+- [ ] Google OAuth investigated separately.
+
+Identity and memory
+
+- [ ] Nari constitution loads.
+- [ ] Hallyu identity is consistent.
+- [ ] Knowledge retrieval works.
+- [ ] Memory creation works.
+- [ ] Memory retrieval works.
+- [ ] Cross-conversation continuity works.
+- [ ] Member data remains isolated.
+
+Models
+
+- [ ] Six registered models inspected.
+- [ ] Upstream model identifiers verified.
+- [ ] Provider connections verified.
+- [ ] Task-based routing works.
+- [ ] Vision routing works.
+- [ ] Audio routing works.
+- [ ] Fallback works.
+- [ ] Rate limits handled correctly.
+
+Operator
+
+- [ ] Tools can execute real operations.
+- [ ] Tool permissions enforced.
+- [ ] Tool-call records created.
+- [ ] Task states update correctly.
+- [ ] Successful actions verified.
+- [ ] Failed actions reported honestly.
+- [ ] No duplicate operations.
+
+DM experience
+
+- [ ] Nari accessible through Hallyu DMs.
+- [ ] New conversation works.
+- [ ] Existing conversation resumes.
+- [ ] Multiple conversations work.
+- [ ] History persists after restart.
+- [ ] Streaming works.
+- [ ] Errors are handled.
+- [ ] User conversations remain isolated.
+
+Voice and media
+
+- [ ] Voice input works.
+- [ ] Transcription/audio understanding works.
+- [ ] Spoken responses work.
+- [ ] Audio playback works.
+- [ ] Voice history persists.
+- [ ] Image upload works.
+- [ ] Vision processing works.
+- [ ] Live voice tested if supported.
+
+Operator scheduling
+
+- [ ] Tasks can be scheduled.
+- [ ] Scheduled tasks execute at the correct time.
+- [ ] Timezone is correct.
+- [ ] Duplicate publishing prevented.
+- [ ] Failures recorded.
+- [ ] Notifications delivered.
+
+Security
+
+- [ ] RLS verified.
+- [ ] Admin permissions verified.
+- [ ] Member isolation verified.
+- [ ] Service-role credentials protected.
+- [ ] Tool execution authorization verified.
+- [ ] Storage policies verified.
+
+Production
+
+- [ ] Backend tests pass.
+- [ ] Frontend builds.
+- [ ] Mobile app tested.
+- [ ] Web app tested.
+- [ ] Android login tested.
+- [ ] Messaging tested.
+- [ ] Regression tests pass.
+- [ ] No critical errors remain.
+
+---
+
+PART 23 — FINAL DELIVERY REPORT
+
+At the end of implementation, produce a detailed report containing:
+
+1. Administrator recovery
+
+- Whether the original account was found.
+- Original UUID.
+- Whether email/password authentication was added.
+- Whether the original admin dashboard was successfully accessed.
+- Whether Google OAuth remains linked.
+
+Do not disclose passwords or tokens.
+
+2. Backend implementation
+
+- Tables created or modified.
+- Migrations applied.
+- Functions deployed.
+- Worker changes.
+- Security changes.
+- RLS verification.
+
+3. AI implementation
+
+- Six models and verified identifiers.
+- Provider status.
+- Routing behaviour.
+- Fallback behaviour.
+- Memory implementation.
+- Knowledge implementation.
+
+4. Operator implementation
+
+- Tools inspected.
+- Tools fixed.
+- Tools enabled.
+- Actual executions tested.
+- Scheduling status.
+- Moderation status.
+
+5. User interface
+
+- DM improvements.
+- Conversation history.
+- Multi-chat functionality.
+- Streaming.
+- Voice.
+- Attachments.
+
+6. Testing
+
+For every test, report:
+
+- Passed.
+- Failed.
+- Not tested.
+- Evidence.
+- Remaining problem.
+
+7. Deployment
+
+Provide:
+
+- Latest GitHub commit.
+- Deployed Edge Function versions.
+- Migration status.
+- Build status.
+- Outstanding issues.
+
+Never label a feature complete if it has only been implemented in source code but not tested.
+
+---
+
+PART 24 — FINAL EXECUTION DIRECTIVE
+
+Start with the original administrator account recovery.
+
+The administrator must regain access to the original Hallyu account using:
+
+"jgdevv10@gmail.com"
+
+The account was originally created through Google OAuth and never had a separate password credential.
+
+Configure email/password authentication for that existing account using a secure password setup process.
+
+Preserve the original UUID, Google identity, profile, admin role and all existing ownership.
+
+After successful recovery, continue through the complete Nari AI Operator 2.0 restoration.
+
+Do not stop after producing an audit report.
+
+Do not stop after creating database tables.
+
+Do not stop after implementing UI components.
+
+Do not stop after deploying functions.
+
+Implement the entire working system and verify its operation.
+
+Do not fabricate results.
+
+Do not create fake test activity in production.
+
+Do not delete real user data.
+
+Do not replace existing infrastructure unnecessarily.
+
+Do not ask the administrator to repeat information already supplied in this instruction.
+
+If an external dependency, provider restriction or missing credential blocks a task, explain precisely what is blocked and what is needed. Continue with independent tasks that can safely proceed.
+
+The final objective is simple:
+
+1. The administrator can log back into the original Hallyu account.
+2. Hallyu's Nari is a functioning, context-aware AI Operator.
+3. Nari can execute real authorized operations.
+4. Nari conversations work properly inside Hallyu DMs.
+5. The six-model system works according to verified capabilities.
+6. Memory, tools, scheduling, voice and knowledge work as intended.
+7. The application remains secure and stable.
+8. The system is genuinely production-ready, not merely reported as production-ready.
+
+Recover the account. Finish Nari. Verify everything.

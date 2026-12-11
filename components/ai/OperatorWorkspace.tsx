@@ -15,13 +15,13 @@ import {
   operatorApi,
   type DepartmentSlug,
   type OperatorActiveModelInfo,
-  type OperatorApproval,
   type OperatorAuditEntry,
   type OperatorConversation,
   type OperatorMessage,
   type OperatorModelOption,
   type OperatorTask,
   type OperatorToolCallRow,
+  type OperatorUndoEntry,
 } from '../../lib/api/operator';
 import { cancelVoiceNote, startVoiceNote, stopVoiceNote, voiceApi } from '../../lib/api/voice';
 import { timeAgo } from '../../lib/format';
@@ -34,7 +34,6 @@ import { Text } from '../ui/Text';
 import { useToast } from '../ui/Toast';
 import { AiModelSelectorSheet } from './AiModelSelectorSheet';
 import {
-  ApprovalCard,
   CitationsAndLinksCard,
   TaskProgressCard,
   VoiceReplyButton,
@@ -67,7 +66,7 @@ export function OperatorWorkspace({
   const [selectedConvId, setSelectedConvId] = useState<string | undefined>(initialConversationId);
   const [messages, setMessages] = useState<OperatorMessage[]>([]);
   const [threadTasks, setThreadTasks] = useState<OperatorTask[]>([]);
-  const [pendingApprovals, setPendingApprovals] = useState<OperatorApproval[]>([]);
+  const [undoEntries, setUndoEntries] = useState<OperatorUndoEntry[]>([]);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskDetail, setTaskDetail] = useState<{
     task: OperatorTask | null;
@@ -81,7 +80,7 @@ export function OperatorWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<'execution' | 'approvals' | 'trace'>('execution');
+  const [inspectorTab, setInspectorTab] = useState<'execution' | 'undo' | 'trace'>('execution');
 
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
@@ -99,14 +98,16 @@ export function OperatorWorkspace({
     async (convId?: string) => {
       setError(null);
       try {
-        const [convRes, statusRes, activeRes] = await Promise.all([
+        const [convRes, statusRes, activeRes, undoRes] = await Promise.all([
           operatorApi.conversations(),
           operatorApi.threadStatus(convId),
           operatorApi.activeModel().catch(() => ({ active: null })),
+          operatorApi.undoList(false, 25).catch(() => ({ entries: [] as OperatorUndoEntry[] })),
         ]);
         const list = convRes.conversations ?? [];
         setConversations(list);
         if (activeRes?.active) setActiveModel(activeRes.active);
+        setUndoEntries(undoRes?.entries ?? []);
 
         const targetId =
           convId ||
@@ -127,7 +128,6 @@ export function OperatorWorkspace({
           setMessages([]);
           setThreadTasks(statusRes.tasks ?? []);
         }
-        setPendingApprovals(statusRes.pending_approvals ?? []);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load Operator Workspace.');
       } finally {
@@ -227,18 +227,18 @@ export function OperatorWorkspace({
     }
   };
 
-  const handleApprovalDecision = async (approvalId: string, decision: 'approved' | 'rejected', note?: string) => {
-    setBusyId(`approval:${approvalId}`);
+  const handleRestoreUndo = async (undoId: string) => {
+    setBusyId(`undo:${undoId}`);
     try {
-      await operatorApi.decideApproval(approvalId, decision, note);
+      await operatorApi.restoreUndo(undoId);
       haptic.success();
       toast.show({
-        message: decision === 'approved' ? 'Approved & queued execution' : 'Approval rejected',
+        message: 'Action restored from undo log',
         tone: 'success',
       });
       await loadWorkspace(selectedConvId);
     } catch (err) {
-      toast.show({ message: err instanceof Error ? err.message : 'Approval update failed', tone: 'danger' });
+      toast.show({ message: err instanceof Error ? err.message : 'Restore failed', tone: 'danger' });
     } finally {
       setBusyId(null);
     }
@@ -358,13 +358,15 @@ export function OperatorWorkspace({
     </View>
   );
 
+  const unrestoredCount = undoEntries.filter((u) => !u.restored_at).length;
+
   const renderInspectorPanel = () => (
     <View style={styles.inspectorInner}>
       <View style={styles.inspectorTabs}>
         {(
           [
             { key: 'execution', label: 'Execution' },
-            { key: 'approvals', label: `Approvals${pendingApprovals.length ? ` (${pendingApprovals.length})` : ''}` },
+            { key: 'undo', label: `Undo Log${unrestoredCount ? ` (${unrestoredCount})` : ''}` },
             { key: 'trace', label: 'Trace' },
           ] as const
         ).map((t) => (
@@ -381,19 +383,48 @@ export function OperatorWorkspace({
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: space.x3, paddingBottom: space.x4 }}>
-        {inspectorTab === 'approvals' ? (
-          pendingApprovals.length === 0 ? (
+        {inspectorTab === 'undo' ? (
+          undoEntries.length === 0 ? (
             <Text variant="caption" tone="tertiary" style={{ paddingVertical: space.x4 }}>
-              No pending human approvals right now.
+              No reversible mutations logged yet.
             </Text>
           ) : (
-            pendingApprovals.map((app) => (
-              <ApprovalCard
-                key={app.id}
-                approval={app}
-                onDecide={(id, decision, note) => void handleApprovalDecision(id, decision, note)}
-                busy={busyId === `approval:${app.id}`}
-              />
+            undoEntries.map((entry) => (
+              <View key={entry.id} style={styles.traceRow}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <Text variant="label" style={{ fontSize: 12, flex: 1 }}>
+                    {entry.tool_name} · {entry.entity_type}
+                  </Text>
+                  {entry.restored_at ? (
+                    <Text variant="caption" style={{ color: colors.success, fontSize: 11, fontWeight: '700' }}>
+                      RESTORED
+                    </Text>
+                  ) : (
+                    <Pressable
+                      onPress={() => void handleRestoreUndo(entry.id)}
+                      disabled={busyId === `undo:${entry.id}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Restore ${entry.entity_type}`}
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: radius.xs,
+                        backgroundColor: colors.accentSoft,
+                      }}
+                    >
+                      <Text variant="caption" style={{ color: colors.accentText, fontWeight: '700', fontSize: 11 }}>
+                        {busyId === `undo:${entry.id}` ? 'Restoring...' : 'Restore'}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+                <Text variant="caption" tone="secondary" style={{ fontSize: 11 }}>
+                  {entry.summary}
+                </Text>
+                <Text variant="caption" tone="tertiary" style={{ fontSize: 10 }}>
+                  {timeAgo(entry.created_at)}
+                </Text>
+              </View>
             ))
           )
         ) : inspectorTab === 'trace' ? (
@@ -533,16 +564,16 @@ export function OperatorWorkspace({
             <Pressable
               onPress={() => setMobileInspectorOpen(true)}
               accessibilityRole="button"
-              accessibilityLabel="Open task & approval inspector"
-              style={[styles.headerChip, pendingApprovals.length > 0 && { borderColor: colors.warm }]}
+              accessibilityLabel="Open task and undo inspector"
+              style={styles.headerChip}
             >
               <Ionicons
                 name="layers-outline"
                 size={14}
-                color={pendingApprovals.length > 0 ? colors.warm : colors.textPrimary}
+                color={colors.textPrimary}
               />
               <Text variant="caption" style={{ fontWeight: '600' }}>
-                Inspector{pendingApprovals.length ? ` (${pendingApprovals.length})` : ''}
+                Inspector{unrestoredCount ? ` (${unrestoredCount})` : ''}
               </Text>
             </Pressable>
           ) : null}
@@ -584,13 +615,13 @@ export function OperatorWorkspace({
               <EmptyState
                 icon="sparkles-outline"
                 title="Hallyu AI Operator"
-                body="Delegate multi-step community, moderation, research, campaign, or platform intelligence operations with live step tracking and hash-bound approvals."
+                body="Delegate multi-step community, research, publishing, campaign, or platform operations with live step tracking and instant Undo."
               />
               <View style={{ gap: space.x2 }}>
                 {[
-                  'Analyze platform pulse, open reports, and world activity today',
-                  'Review pending moderation queue and summarize safe recommendations',
-                  'Research trending K-drama updates and create a draft briefing',
+                  'Research trending K-drama updates and publish a fan poll post',
+                  'Analyze platform pulse, community topics, and world activity today',
+                  'Check recent member DMs and reply helpfully as @hallyu.ai',
                 ].map((prompt) => (
                   <Pressable
                     key={prompt}
@@ -631,15 +662,6 @@ export function OperatorWorkspace({
               busy={busyId === `task:${threadTasks[0].id}`}
             />
           ) : null}
-
-          {pendingApprovals.slice(0, 2).map((app) => (
-            <ApprovalCard
-              key={app.id}
-              approval={app}
-              onDecide={(id, decision, note) => void handleApprovalDecision(id, decision, note)}
-              busy={busyId === `approval:${app.id}`}
-            />
-          ))}
         </ScrollView>
 
         <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, space.x2) }]}>
@@ -704,7 +726,7 @@ export function OperatorWorkspace({
         visible={mobileInspectorOpen}
         onClose={() => setMobileInspectorOpen(false)}
         detent="full"
-        title="Task & Approval Inspector"
+        title="Task & Undo Inspector"
         scroll={false}
       >
         {renderInspectorPanel()}

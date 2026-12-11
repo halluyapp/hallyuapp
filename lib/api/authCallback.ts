@@ -99,16 +99,25 @@ export async function consumeAuthCallback(
     };
   }
 
-  // Handle Google OAuth redirect (custom rork- scheme OR pending Rork PKCE code on web).
-  if (parsed.code && !parsed.recovery && (parsed.isRorkScheme || hasPendingRorkRedirect())) {
+  // Handle Google OAuth redirect (custom rork- scheme, pending Rork PKCE, or Rork popup callback under partitioned storage).
+  const isPopupWindow = typeof window !== 'undefined' && Boolean(window.opener && window.opener !== window);
+  const isRorkCallbackCode = Boolean(
+    parsed.code &&
+    !parsed.recovery &&
+    (parsed.isRorkScheme ||
+      hasPendingRorkRedirect() ||
+      (options.allowPopupHandoff !== false && isPopupWindow && !hasPendingSupabasePopupOAuth())),
+  );
+  if (parsed.code && isRorkCallbackCode) {
     try {
-      await completePendingRorkRedirect(parsed.code);
-      const tokens = await readStoredTokens();
-      if (tokens?.accessToken) {
-        setBackendAccessToken(tokens.accessToken);
+      const identity = await completePendingRorkRedirect(parsed.code);
+      if (identity) {
+        const tokens = await readStoredTokens();
+        if (tokens?.accessToken) {
+          setBackendAccessToken(tokens.accessToken);
+        }
       }
-      const isPopup = typeof window !== 'undefined' && Boolean(window.opener && window.opener !== window);
-      return { ok: true, recovery: false, provider: 'google', closePopup: isPopup };
+      return { ok: true, recovery: false, provider: 'google', closePopup: isPopupWindow };
     } catch (e) {
       return {
         ok: false,
