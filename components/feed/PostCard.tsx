@@ -15,6 +15,8 @@ import { useToast } from '../ui/Toast';
 import { ReactionButton, ReactionSummary } from './Reactions';
 import { PollBlock } from './PollBlock';
 import { ShareCardModal } from '../share/ShareCardModal';
+import { PostSnapshotSheet } from '../share/PostSnapshotSheet';
+import { FollowButton } from '../drama/FollowButton';
 import { FeedVideo } from '../media/FeedVideo';
 import { ImageCarousel } from '../media/ImageCarousel';
 import { SpoilerBlock, SpoilerTag } from './SpoilerBlock';
@@ -43,12 +45,13 @@ interface PostCardProps {
  */
 function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments }: PostCardProps) {
   const router = useRouter();
-  const { getUser, getDrama, getActor, isPostVeiled, isSaved, watch, dispatch, me } = useApp();
+  const { state, getUser, getDrama, getActor, isPostVeiled, isSaved, watch, dispatch, me } = useApp();
   const require = useRequireMember();
   const toast = useToast();
   const { width, margin } = useLayout();
   const [menu, setMenu] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savePct, setSavePct] = useState(0);
   const [toDevice, setToDevice] = useState(false);
@@ -58,6 +61,8 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
   const veiled = isPostVeiled(post);
   const saved = isSaved(post.id);
   const isMine = post.authorId === me.id;
+  // Follow straight from the feed — shown only for authors you don't follow yet.
+  const showFollow = Boolean(author && !isMine && !detail && !state.follows.users.includes(post.authorId));
   const epLabel = seasonEpisodeLabel(post.context.season, post.context.episode, drama?.seasons.length);
   const imageW = Math.min(width - margin * 2, 640);
 
@@ -323,6 +328,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
               <SpoilerTag level={post.spoiler} compact />
             </View>
           </View>
+          {showFollow && author ? <FollowButton kind="users" id={author.id} name={author.displayName} size="sm" /> : null}
           <Pressable onPress={() => setMenu(true)} hitSlop={10} accessibilityRole="button" accessibilityLabel="More options" style={styles.more}>
             <Ionicons name="ellipsis-horizontal" size={20} color={colors.textSecondary} />
           </Pressable>
@@ -450,6 +456,15 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
             share();
           }}
         />
+        <SheetRow
+          icon="camera-outline"
+          label="Save as image"
+          detail="A clean picture of this post"
+          onPress={() => {
+            setMenu(false);
+            setSnapshotOpen(true);
+          }}
+        />
         {(post.video || post.images?.length) ? (
           <SheetRow
             icon="download-outline"
@@ -556,6 +571,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
           </>
         )}
       </Sheet>
+      <PostSnapshotSheet visible={snapshotOpen} onClose={() => setSnapshotOpen(false)} post={post} author={author} drama={drama} />
       <ShareCardModal visible={shareOpen} onClose={() => setShareOpen(false)} post={post} drama={drama} author={author} />
     </>
   );
