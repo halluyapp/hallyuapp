@@ -1,7 +1,8 @@
 import { useRouter } from 'expo-router';
 import React, { useMemo } from 'react';
 import { Linking } from 'react-native';
-import { TypeVariant } from '../../constants/theme';
+import { colors, fonts, TypeVariant } from '../../constants/theme';
+import { parseRichTokens } from '../../lib/postTextFormat';
 import { Text, TextTone } from '../ui/Text';
 
 interface RichTextProps {
@@ -11,39 +12,66 @@ interface RichTextProps {
   numberOfLines?: number;
 }
 
-const TOKEN = /(#[\p{L}\p{N}_]+|@[a-zA-Z0-9_.]+|https?:\/\/\S+)/gu;
-
-/** Body text with tappable #hashtags (→ search), @mentions (→ profile) and links (→ browser). */
+/**
+ * Editorial body text with **bold** emphasis, tappable @mentions (→ profile),
+ * clean subtle #topics (→ search), and links (→ browser).
+ */
 export function RichText({ text, variant = 'body', tone, numberOfLines }: RichTextProps) {
   const router = useRouter();
   const safeText = typeof text === 'string' ? text : '';
-  const parts = useMemo(() => safeText.split(TOKEN), [safeText]);
+  const tokens = useMemo(() => parseRichTokens(safeText), [safeText]);
   return (
     <Text variant={variant} tone={tone} numberOfLines={numberOfLines}>
-      {parts.map((part, i) => {
-        if (!part) return null;
-        if (part.startsWith('#')) {
+      {tokens.map((tok, i) => {
+        if (tok.type === 'bold') {
           return (
-            <Text key={i} variant={variant} tone="accent" onPress={() => router.push({ pathname: '/search', params: { q: part } })} accessibilityRole="link">
-              {part}
+            <Text key={i} variant={variant} style={{ fontFamily: fonts.bold, color: colors.textPrimary }}>
+              {tok.value}
             </Text>
           );
         }
-        if (part.startsWith('@')) {
+        if (tok.type === 'mention') {
           return (
-            <Text key={i} variant={variant} tone="accent" onPress={() => router.push(`/user/${part.slice(1)}`)} accessibilityRole="link">
-              {part}
+            <Text
+              key={i}
+              variant={variant}
+              tone="accent"
+              style={{ fontFamily: fonts.semibold }}
+              onPress={() => router.push(`/user/${tok.handle}`)}
+              accessibilityRole="link"
+            >
+              {tok.value}
             </Text>
           );
         }
-        if (part.startsWith('http')) {
+        if (tok.type === 'hashtag') {
           return (
-            <Text key={i} variant={variant} tone="info" onPress={() => Linking.openURL(part).catch(() => {})} accessibilityRole="link">
-              {part.replace(/^https?:\/\//, '')}
+            <Text
+              key={i}
+              variant={variant}
+              tone="secondary"
+              style={{ fontFamily: fonts.semibold }}
+              onPress={() => router.push({ pathname: '/search', params: { q: tok.value } })}
+              accessibilityRole="link"
+            >
+              {tok.tag}
             </Text>
           );
         }
-        return part;
+        if (tok.type === 'url') {
+          return (
+            <Text
+              key={i}
+              variant={variant}
+              tone="info"
+              onPress={() => Linking.openURL(tok.value).catch(() => {})}
+              accessibilityRole="link"
+            >
+              {tok.display}
+            </Text>
+          );
+        }
+        return tok.value;
       })}
     </Text>
   );

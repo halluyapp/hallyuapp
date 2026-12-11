@@ -502,10 +502,10 @@ export async function deleteNotifications(ids?: string[], group?: NotificationGr
   const cleanIds = (ids ?? []).filter(isUuid);
   // Local-only ids (e.g. on-device episode alerts) have nothing to delete on the server.
   if (ids && ids.length > 0 && cleanIds.length === 0) return;
-  const { error } = await client.rpc('delete_my_notifications' as never, {
+  const { error } = await client.rpc('delete_my_notifications', {
     p_ids: cleanIds.length > 0 ? cleanIds : null,
     p_group: group ?? null,
-  } as never);
+  });
   if (error) fail('notifications delete', error.message);
 }
 

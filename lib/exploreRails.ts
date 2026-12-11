@@ -1,3 +1,4 @@
+import { filterByReleaseYear, getCatalogYears, isGenuinelyAiring } from './exploreAccuracy';
 import { FANDOM_IDS, formatFandomOf, isValidWorldDrama } from './fandoms';
 import type { Drama, FandomId } from './model';
 
@@ -5,9 +6,13 @@ export interface ExploreRailsInput {
   leaders?: Drama[] | null;
   trending?: Drama[] | null;
   airing?: Drama[] | null;
+  popular?: Drama[] | null;
   topRated?: Drama[] | null;
   upcoming?: Drama[] | null;
   netflix?: Drama[] | null;
+  currentYearPool?: Drama[] | null;
+  lastYearPool?: Drama[] | null;
+  nowMs?: number;
 }
 
 export interface WorldLeaderEntry {
@@ -19,6 +24,10 @@ export interface ExploreRailsOutput {
   leaders: WorldLeaderEntry[];
   trending: Drama[];
   airing: Drama[];
+  thisYear: Drama[];
+  lastYear: Drama[];
+  currentYearNum: number;
+  lastYearNum: number;
   topRated: Drama[];
   upcoming: Drama[];
   netflix: Drama[];
@@ -42,9 +51,13 @@ function uniqueValid(items: Drama[] | null | undefined, exclude?: ReadonlySet<st
  * Computes genuine per-world #1 leaders and strictly distinct, deduplicated Explore rails:
  * - Four distinct world leaders (#1 K-Drama, #1 C-Drama, #1 Anime, #1 Hollywood)
  * - Balanced cross-world Trending rail with zero leader duplicates
- * - Distinct Airing, Highest Rated, Upcoming, Netflix, and Wall rails with zero cross-rail duplicates
+ * - Strictly verified Airing rail (never showing completed 2006 legacy titles as airing)
+ * - Dynamic current-year & last-year release rails that auto-advance every calendar year
+ * - Distinct Highest Rated, Upcoming, Netflix, and Wall rails with zero cross-rail duplicates
  */
 export function buildExploreRails(input: ExploreRailsInput): ExploreRailsOutput {
+  const nowMs = input.nowMs ?? Date.now();
+  const { currentYear: currentYearNum, lastYear: lastYearNum } = getCatalogYears(nowMs);
   const validLeaders = uniqueValid(input.leaders);
   const validTrending = uniqueValid(input.trending);
 
@@ -77,10 +90,30 @@ export function buildExploreRails(input: ExploreRailsInput): ExploreRailsOutput 
   const trending = uniqueValid(input.trending, usedIds);
   for (const d of trending) usedIds.add(d.id);
 
-  const airingRaw = uniqueValid(input.airing).filter((d) => d.status === 'airing');
+  const airingRaw = uniqueValid(input.airing).filter((d) => isGenuinelyAiring(d, nowMs));
   const airingDeduped = airingRaw.filter((d) => !usedIds.has(d.id));
   const airing = airingDeduped.length >= 4 ? airingDeduped : airingRaw;
   for (const d of airing) usedIds.add(d.id);
+
+  const combinedPool = uniqueValid([
+    ...(input.currentYearPool ?? []),
+    ...(input.lastYearPool ?? []),
+    ...(input.trending ?? []),
+    ...(input.popular ?? []),
+    ...(input.airing ?? []),
+    ...(input.topRated ?? []),
+    ...(input.netflix ?? []),
+  ]);
+
+  const thisYear = filterByReleaseYear(
+    [...(input.currentYearPool ?? []), ...combinedPool].filter((d) => d.status !== 'canceled'),
+    currentYearNum,
+  ).slice(0, 16);
+
+  const lastYear = filterByReleaseYear(
+    [...(input.lastYearPool ?? []), ...combinedPool].filter((d) => d.status !== 'canceled'),
+    lastYearNum,
+  ).slice(0, 16);
 
   const topRatedRaw = uniqueValid(input.topRated).filter((d) => d.status !== 'upcoming' && d.status !== 'canceled');
   const topRatedDeduped = topRatedRaw.filter((d) => !usedIds.has(d.id));
@@ -112,5 +145,17 @@ export function buildExploreRails(input: ExploreRailsInput): ExploreRailsOutput 
     if (wall.length >= 8) break;
   }
 
-  return { leaders, trending, airing, topRated, upcoming, netflix, wall };
+  return {
+    leaders,
+    trending,
+    airing,
+    thisYear,
+    lastYear,
+    currentYearNum,
+    lastYearNum,
+    topRated,
+    upcoming,
+    netflix,
+    wall,
+  };
 }

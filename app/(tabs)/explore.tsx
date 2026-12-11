@@ -24,6 +24,7 @@ import { colors, radius, space } from '../../constants/theme';
 import { catalog, invalidateCatalogLists, friendlyCatalogCopy } from '../../lib/catalog';
 import { adoptActors, adoptDramas } from '../../lib/catalogSync';
 import { buildExploreRails } from '../../lib/exploreRails';
+import { formatDramaStatusLabel, getCatalogYears, isGenuinelyAiring } from '../../lib/exploreAccuracy';
 import { discoverCatalogTitles } from '../../lib/api/features';
 import { compact } from '../../lib/format';
 import { exploreWatchLinks } from '../../lib/whereToWatch';
@@ -78,6 +79,7 @@ export default function Explore() {
     }
   };
 
+  const { currentYear, lastYear } = useMemo(() => getCatalogYears(), []);
   const leadersLoad = useDramas((s) => catalog.worldLeaders(s));
   const trendingLoad = useDramas((s) => catalog.trending(s));
   const airingLoad = useDramas((s) => catalog.airingSoon(7, s));
@@ -85,6 +87,14 @@ export default function Explore() {
   const topRatedLoad = useDramas((s) => catalog.topRated(1, s));
   const upcomingLoad = useDramas((s) => catalog.upcoming(s));
   const netflixLoad = useDramas((s) => catalog.onProvider(NETFLIX, s));
+  const thisYearLoad = useDramas(
+    () => discoverCatalogTitles({ minYear: currentYear, sort: 'popular', limit: 40 }, state.importedDramas),
+    [currentYear],
+  );
+  const lastYearLoad = useDramas(
+    () => discoverCatalogTitles({ minYear: lastYear, sort: 'popular', limit: 40 }, state.importedDramas),
+    [lastYear],
+  );
   const faces = useLoad<Actor[]>(async (s) => adoptActors(await catalog.trendingPeople(s)), [], catalog.available);
 
   const [billboardCategory, setBillboardCategory] = useState<BillboardCategory>('all');
@@ -119,6 +129,8 @@ export default function Explore() {
       topRatedLoad.reload();
       upcomingLoad.reload();
       netflixLoad.reload();
+      thisYearLoad.reload();
+      lastYearLoad.reload();
       if (billboardCategory !== 'all') categoryLoad.reload();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -184,11 +196,24 @@ export default function Explore() {
         leaders: leadersLoad.data,
         trending: trendingLoad.data,
         airing: airingLoad.data,
+        popular: popularLoad.data,
         topRated: topRatedLoad.data,
         upcoming: upcomingLoad.data,
         netflix: netflixLoad.data,
+        currentYearPool: thisYearLoad.data,
+        lastYearPool: lastYearLoad.data,
       }),
-    [leadersLoad.data, trendingLoad.data, airingLoad.data, topRatedLoad.data, upcomingLoad.data, netflixLoad.data],
+    [
+      leadersLoad.data,
+      trendingLoad.data,
+      airingLoad.data,
+      popularLoad.data,
+      topRatedLoad.data,
+      upcomingLoad.data,
+      netflixLoad.data,
+      thisYearLoad.data,
+      lastYearLoad.data,
+    ],
   );
 
   const [selectedLeaderWorld, setSelectedLeaderWorld] = useState<FandomId>('kdrama');
@@ -266,6 +291,14 @@ export default function Explore() {
   const netflixState: Loadable<Drama[]> = useMemo(
     () => ({ ...netflixLoad, data: netflixLoad.data ? rails.netflix : null }),
     [netflixLoad, rails.netflix],
+  );
+  const thisYearState: Loadable<Drama[]> = useMemo(
+    () => ({ ...thisYearLoad, data: rails.thisYear.length > 0 ? rails.thisYear : thisYearLoad.data }),
+    [thisYearLoad, rails.thisYear],
+  );
+  const lastYearState: Loadable<Drama[]> = useMemo(
+    () => ({ ...lastYearLoad, data: rails.lastYear.length > 0 ? rails.lastYear : lastYearLoad.data }),
+    [lastYearLoad, rails.lastYear],
   );
 
   return (
@@ -498,7 +531,7 @@ export default function Explore() {
                       · ★ {activeLeader.drama.rating.toFixed(1)}
                     </Text>
                   ) : null}
-                  {activeLeader.drama.status === 'airing' ? (
+                  {isGenuinelyAiring(activeLeader.drama) ? (
                     <Text variant="overline" tone="secondary">
                       · Airing now
                     </Text>
@@ -546,7 +579,7 @@ export default function Explore() {
                       </Text>
                       <Text variant="caption" tone="secondary" numberOfLines={1}>
                         {[
-                          item.drama.status === 'airing' ? 'Airing' : item.drama.status === 'upcoming' ? 'Upcoming' : String(item.drama.year),
+                          formatDramaStatusLabel(item.drama),
                           item.drama.rating ? `★ ${item.drama.rating.toFixed(1)}` : null,
                         ]
                           .filter(Boolean)
@@ -582,6 +615,22 @@ export default function Explore() {
         ) : null}
 
         <LiveRail eyebrow="This week" title="New episodes airing" live state={airingState} size="l" onAction={() => router.push('/schedule')} actionLabel="Schedule" />
+
+        <LiveRail
+          eyebrow={`${rails.currentYearNum} Lineup`}
+          title={`New in ${rails.currentYearNum}`}
+          subtitle="Verified releases from this year across all four worlds"
+          state={thisYearState}
+          size="m"
+        />
+
+        <LiveRail
+          eyebrow={`${rails.lastYearNum} Standouts`}
+          title={`Best of ${rails.lastYearNum}`}
+          subtitle="Last year’s highest-momentum dramas, films, and anime"
+          state={lastYearState}
+          size="m"
+        />
 
         <View style={styles.section}>
           <SectionHeader eyebrow="Browse" title="By genre" />

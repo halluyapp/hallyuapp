@@ -46,6 +46,7 @@ import { signedUrls } from './api/media';
 import { syncMyRecognition } from './api/recognition';
 import * as social from './api/social';
 import { ensureBackendSessionToken, getBackendAccessToken, supabase } from './api/client';
+import { isServerPostRemoved, pruneInactivePosts, selectReconcileCandidateIds } from './syncReconcile';
 import type { AppState, Action, Prefs } from './store';
 import type { Collection, Comment, Community, Drama, FandomId, Post, ReactionKind, User, WatchlistItem } from './model';
 
@@ -487,6 +488,27 @@ export async function adoptPublicState(cb: Pick<AdoptionCallbacks, 'getState' | 
       const feed = await fetchFeed('latest', { limit: 25 }).catch(() => null);
       if (feed?.items.length) cb.addPosts(feed.items);
 
+      // Reconcile cached public posts against active server rows so posts deleted/removed
+      // by authors, admins, or Nari never linger even in guest / cold-start sessions.
+      {
+        const candidates = selectReconcileCandidateIds(cb.getState().posts, social.isUuid);
+        if (candidates.length) {
+          let alive: Set<string> | null = null;
+          if (sessionReady()) {
+            alive = await fetchActivePostIds(candidates).catch(() => null);
+          } else if (feed) {
+            // Public guests cannot query /rest/v1/posts directly (RLS returns 401);
+            // the public feed RPC is authoritative for guest sessions.
+            alive = new Set(feed.items.map((p) => p.id));
+          }
+          if (alive) {
+            const snap = cb.getState();
+            const pruned = pruneInactivePosts(snap.posts, candidates, alive);
+            if (pruned.length !== snap.posts.length) cb.apply({ posts: pruned });
+          }
+        }
+      }
+
       const publicCols = await fetchPublicCollections(24).catch(() => null);
       const pulse = await fetchCommunityPulse(null, 8).catch(() => null);
 
@@ -687,15 +709,10 @@ export async function adoptBackendState(cb: AdoptionCallbacks): Promise<void> {
       }
     }
 
-    // Remove cached posts that were deleted on the server by ANYONE (not only me), so posts removed
-    // by admins, Nari or other authors never reappear from the device cache after login.
-    // Posts created in the last 10 minutes are skipped so an in-flight publish is never dropped.
+    // Remove cached posts that were deleted or removed on the server by ANYONE (not only me), so posts
+    // removed by admins, Nari or other authors never reappear from the device cache after login.
     {
-      const cutoff = Date.now() - 10 * 60 * 1000;
-      const candidates = cb
-        .getState()
-        .posts.filter((p) => social.isUuid(p.id) && (Date.parse(p.createdAt) || 0) < cutoff)
-        .map((p) => p.id);
+      const candidates = selectReconcileCandidateIds(cb.getState().posts, social.isUuid);
       if (candidates.length) {
         const alive = await fetchActivePostIds(candidates).catch((e) => {
           reportError('sync.reconcilePosts', e);
@@ -703,10 +720,10 @@ export async function adoptBackendState(cb: AdoptionCallbacks): Promise<void> {
         });
         if (stale()) return;
         if (alive) {
-          const gone = new Set(candidates.filter((id) => !alive.has(id)));
-          if (gone.size) {
-            const snap = cb.getState();
-            cb.apply({ posts: snap.posts.filter((p) => !gone.has(p.id)) });
+          const snap = cb.getState();
+          const pruned = pruneInactivePosts(snap.posts, candidates, alive);
+          if (pruned.length !== snap.posts.length) {
+            cb.apply({ posts: pruned });
           }
         }
       }
@@ -901,7 +918,7 @@ export function subscribeBackendRealtime(
       const oldRow = payload.old as { id?: string } | undefined;
       const postId = row?.id ?? oldRow?.id;
       if (!postId) return;
-      if (payload.eventType === 'DELETE' || row?.state === 'deleted') {
+      if (isServerPostRemoved(payload.eventType, row?.state)) {
         const current = cb.getState();
         if (current.posts.some((p) => p.id === postId)) {
           adoptLocal({ type: 'deletePost', id: postId });

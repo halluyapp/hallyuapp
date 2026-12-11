@@ -228,7 +228,7 @@ export interface PublicThreadContext {
 
 export async function assemblePublicThreadContext(params: {
   postId: string;
-  commentId: string;
+  commentId?: string | null;
   staffId: string;
 }): Promise<PublicThreadContext> {
   const [postRes, commentsRes, mediaRes] = await Promise.all([
@@ -252,8 +252,11 @@ export async function assemblePublicThreadContext(params: {
     .map((m) => String(m.storage_path ?? ''))
     .filter(Boolean);
 
+  const cleanCommentId = (params.commentId ?? '').trim();
   // Pick up to 15 comments ending at/around targetCommentId so chronological context is complete
-  const targetIdx = allComments.findIndex((c) => String(c.id) === params.commentId);
+  const targetIdx = cleanCommentId
+    ? allComments.findIndex((c) => String(c.id) === cleanCommentId)
+    : -1;
   const windowComments =
     targetIdx >= 0
       ? allComments.slice(Math.max(0, targetIdx - 12), Math.min(allComments.length, targetIdx + 3))
@@ -294,8 +297,12 @@ export async function assemblePublicThreadContext(params: {
     }
   }
 
-  const targetComment = allComments.find((c) => String(c.id) === params.commentId) ?? null;
-  const targetAuthorId = typeof targetComment?.author_id === 'string' ? targetComment.author_id : '';
+  const targetComment = cleanCommentId
+    ? (allComments.find((c) => String(c.id) === cleanCommentId) ?? null)
+    : null;
+  const targetAuthorId =
+    (typeof targetComment?.author_id === 'string' && targetComment.author_id) ||
+    (typeof post?.author_id === 'string' ? post.author_id : '');
 
   return {
     post,

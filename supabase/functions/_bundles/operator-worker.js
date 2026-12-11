@@ -344,23 +344,34 @@ function formatPublicThreadPrompt(params) {
     const meta = [params.linkedTitle.mediaType, params.linkedTitle.year].filter(Boolean).join(", ");
     parts.push(`Linked Catalog Title: ${params.linkedTitle.title}${meta ? ` (${meta})` : ""}`);
   }
+  const targetCommentId = (params.targetCommentId ?? "").trim();
   if (params.comments.length > 0) {
     const threadLines = params.comments.slice(-15).map((c) => {
       const who = c.isStaff ? "@hallyu.ai (Nari)" : `@${c.authorHandle || "member"}`;
-      const marker = c.id === params.targetCommentId ? " [TARGET]" : "";
+      const marker = targetCommentId && c.id === targetCommentId ? " [TARGET]" : "";
       return `- ${who}${marker}: ${c.body.replace(/\s+/g, " ").slice(0, 400)}`;
     });
     parts.push(`THREAD COMMENTS (chronological):
 ${wrapUntrustedContent("thread_comments", threadLines.join("\n"), 3500)}`);
   }
   const targetAuthor = params.targetAuthorHandle ? `@${params.targetAuthorHandle}` : "a member";
-  parts.push(
-    `COMMENT TO REPLY TO (id=${params.targetCommentId}, by ${targetAuthor}, trigger=${params.triggerReason || "mention"}):
+  if (targetCommentId) {
+    parts.push(
+      `COMMENT TO REPLY TO (id=${targetCommentId}, by ${targetAuthor}, trigger=${params.triggerReason || "mention"}):
 ` + wrapUntrustedContent("target_comment", params.targetBody, 1500)
-  );
-  parts.push(
-    `Reply directly to comment ${params.targetCommentId} using comment.reply (or inspect/research tools first if factual verification is needed). Address the user's exact question naturally with zero hashtag stuffing.`
-  );
+    );
+    parts.push(
+      `Reply directly to comment ${targetCommentId} using comment.reply (or inspect/research tools first if factual verification is needed). Address the user's exact question naturally with zero hashtag stuffing.`
+    );
+  } else {
+    parts.push(
+      `POST MENTION TO REPLY TO (${params.postId ? `post_id=${params.postId}, ` : ""}by ${targetAuthor}, trigger=${params.triggerReason || "post_mention"}):
+` + wrapUntrustedContent("target_post", params.targetBody, 1500)
+    );
+    parts.push(
+      `Reply directly under this post as a top-level comment using comment.reply (or inspect/research tools first if factual verification is needed). Address the author's exact question naturally with zero hashtag stuffing.`
+    );
+  }
   return parts.join("\n\n");
 }
 function shouldDeadLetter(attemptCount, maxAttempts, retryable) {
@@ -859,7 +870,8 @@ async function assemblePublicThreadContext(params) {
   const post = asArray(postRes.data)[0] ?? null;
   const allComments = asArray(commentsRes.data);
   const mediaPaths = asArray(mediaRes.data).map((m) => String(m.storage_path ?? "")).filter(Boolean);
-  const targetIdx = allComments.findIndex((c) => String(c.id) === params.commentId);
+  const cleanCommentId = (params.commentId ?? "").trim();
+  const targetIdx = cleanCommentId ? allComments.findIndex((c) => String(c.id) === cleanCommentId) : -1;
   const windowComments = targetIdx >= 0 ? allComments.slice(Math.max(0, targetIdx - 12), Math.min(allComments.length, targetIdx + 3)) : allComments.slice(-15);
   const authorIds = /* @__PURE__ */ new Set();
   if (typeof post?.author_id === "string") authorIds.add(post.author_id);
@@ -893,8 +905,8 @@ async function assemblePublicThreadContext(params) {
       };
     }
   }
-  const targetComment = allComments.find((c) => String(c.id) === params.commentId) ?? null;
-  const targetAuthorId = typeof targetComment?.author_id === "string" ? targetComment.author_id : "";
+  const targetComment = cleanCommentId ? allComments.find((c) => String(c.id) === cleanCommentId) ?? null : null;
+  const targetAuthorId = typeof targetComment?.author_id === "string" && targetComment.author_id || (typeof post?.author_id === "string" ? post.author_id : "");
   return {
     post,
     postAuthorHandle: typeof post?.author_id === "string" ? handleMap.get(post.author_id) ?? null : null,
@@ -3870,13 +3882,18 @@ async function processTask(args) {
   let threadImages = [];
   if (task.task_type === "reply_public_mention") {
     const postId = String(input.post_id ?? task.destination_id ?? "").trim();
-    const commentId = String(input.comment_id ?? "").trim();
-    if (postId && commentId) {
+    const commentId = String(input.comment_id ?? "").trim() || null;
+    if (postId) {
       const threadCtx = await assemblePublicThreadContext({ postId, commentId, staffId: staff.profile_id });
+      const fallbackPostBody = [
+        typeof threadCtx.post?.title === "string" ? threadCtx.post.title : "",
+        String(threadCtx.post?.body ?? "")
+      ].filter(Boolean).join("\n");
       enrichedInput = {
         ...input,
         world: threadCtx.post?.world ?? input.world,
         thread_prompt: formatPublicThreadPrompt({
+          postId,
           postTitle: typeof threadCtx.post?.title === "string" ? threadCtx.post.title : null,
           postBody: String(threadCtx.post?.body ?? ""),
           postAuthorHandle: threadCtx.postAuthorHandle,
@@ -3884,9 +3901,9 @@ async function processTask(args) {
           linkedTitle: threadCtx.linkedTitle,
           comments: threadCtx.comments,
           targetCommentId: commentId,
-          targetBody: String(input.body ?? threadCtx.targetComment?.body ?? ""),
+          targetBody: String(input.body ?? threadCtx.targetComment?.body ?? fallbackPostBody),
           targetAuthorHandle: threadCtx.targetAuthorHandle,
-          triggerReason: typeof input.trigger_reason === "string" ? input.trigger_reason : "mention",
+          triggerReason: typeof input.trigger_reason === "string" ? input.trigger_reason : commentId ? "mention" : "post_mention",
           mediaCount: threadCtx.mediaPaths.length
         })
       };

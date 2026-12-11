@@ -112,27 +112,27 @@ const t = (fontSize: number, lineHeight: number, family: string, extra?: TextSty
 });
 
 export const type = {
-  /** --text-display 34/1.1/700 — drama titles, heroes, large numbers. */
-  displayLarge: t(34, 38, fonts.extrabold, { letterSpacing: -0.6 }),
-  display: t(34, 38, fonts.extrabold, { letterSpacing: -0.6 }),
+  /** --text-display 34/1.1/800 — drama titles, heroes, large numbers. */
+  displayLarge: t(34, 38, fonts.extrabold, { letterSpacing: -0.75 }),
+  display: t(34, 38, fonts.extrabold, { letterSpacing: -0.75 }),
   /** --text-title-1 28/1.2/700 — screen titles. */
-  headline: t(28, 34, fonts.bold, { letterSpacing: -0.3 }),
-  /** --text-title-2 22/1.25/600 — section heads. */
-  titleLarge: t(22, 28, fonts.semibold, { letterSpacing: -0.2 }),
-  /** --text-title-3 17/1.3/600 — card titles. */
-  title: t(17, 22, fonts.semibold),
-  titleSmall: t(17, 22, fonts.semibold),
-  /** --text-body 16/1.5/400. */
-  bodyLarge: t(16, 24, fonts.regular),
-  body: t(16, 24, fonts.regular),
-  /** --text-callout 15/1.4/400 — list items. */
-  bodySmall: t(15, 21, fonts.regular),
-  label: t(13, 17, fonts.semibold),
+  headline: t(28, 34, fonts.bold, { letterSpacing: -0.45 }),
+  /** --text-title-2 22/1.25/700 — section heads. */
+  titleLarge: t(22, 28, fonts.bold, { letterSpacing: -0.3 }),
+  /** --text-title-3 18/1.33/700 — card titles. */
+  title: t(18, 24, fonts.bold, { letterSpacing: -0.25 }),
+  titleSmall: t(15.5, 21, fonts.bold, { letterSpacing: -0.15 }),
+  /** --text-body 16/1.55/500 — dark-mode optical compensation for crisp OLED reading. */
+  bodyLarge: t(16.5, 25.5, fonts.medium, { letterSpacing: 0.05 }),
+  body: t(15.5, 23.5, fonts.medium, { letterSpacing: 0.05 }),
+  /** --text-callout 15/1.42/400 — list items. */
+  bodySmall: t(14.5, 21, fonts.regular, { letterSpacing: 0.05 }),
+  label: t(13.5, 18, fonts.semibold, { letterSpacing: -0.05 }),
   /** --text-caption 13/1.35/500 — metadata. */
-  caption: t(13, 18, fonts.medium, { color: colors.textSecondary }),
-  /** --text-overline 11/1.2/600 uppercase, letter-spacing 0.08em. */
-  overline: t(11, 13, fonts.bold, { letterSpacing: 0.88, textTransform: 'uppercase', color: colors.textSecondary }),
-  button: t(15, 20, fonts.semibold),
+  caption: t(12.5, 17, fonts.medium, { color: colors.textSecondary }),
+  /** --text-overline 11/1.2/700 uppercase, letter-spacing 0.08em. */
+  overline: t(11, 14, fonts.bold, { letterSpacing: 0.9, textTransform: 'uppercase', color: colors.textSecondary }),
+  button: t(14.5, 19, fonts.bold, { letterSpacing: -0.05 }),
   tabLabel: t(11, 14, fonts.semibold),
 } as const;
 

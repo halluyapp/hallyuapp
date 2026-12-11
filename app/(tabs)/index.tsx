@@ -38,7 +38,7 @@ import { fetchHomeDiscovery } from '../../lib/api/homeDiscovery';
 import { useAuth } from '../../lib/auth';
 import { catalog } from '../../lib/catalog';
 import { FANDOMS, formatFandomOf } from '../../lib/fandoms';
-import { haptic, useApp, useBackendHealth, useLoad, useReduceMotion } from '../../lib/hooks';
+import { haptic, useApp, useBackendHealth, useLayout, useLoad, useReduceMotion } from '../../lib/hooks';
 import { feedSnapshotEqual, type FeedSnapshotItem } from '../../lib/feedSnapshot';
 import { useI18n } from '../../lib/i18n';
 import { useInteractionGate } from '../../lib/interactive';
@@ -120,6 +120,7 @@ function Home() {
   }, [tab]);
   const { control: refreshControl, error: refreshError, onRefresh: pull } = useRefresh('home', refreshFeed);
   const reduceMotion = useReduceMotion(state.prefs.reduceMotion);
+  const { wc } = useLayout();
   const padding = useListPadding();
   const column = useColumn(FEED_MAX);
   const guest = auth.status !== 'signedIn';
@@ -320,12 +321,20 @@ function Home() {
               <Text variant="bodySmall" tone="secondary" style={{ marginTop: 2 }}>
                 Sign in to post reviews, join live watch parties, DM friends, and hide spoilers automatically.
               </Text>
-              <Button
-                label="Join Hallyu"
-                size="sm"
-                style={{ marginTop: space.x3 }}
-                onPress={() => router.push('/(auth)/welcome')}
-              />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.x2, marginTop: space.x3, flexWrap: 'wrap' }}>
+                <Button
+                  label="Join Hallyu"
+                  size="sm"
+                  onPress={() => router.push('/(auth)/welcome')}
+                />
+                <Button
+                  label="Watch tour"
+                  size="sm"
+                  variant="secondary"
+                  icon="play-circle-outline"
+                  onPress={() => router.push('/tour')}
+                />
+              </View>
             </View>
           );
         case 'shorts':
@@ -381,42 +390,40 @@ function Home() {
   );
 
   const header = (
-    <View style={{ paddingBottom: space.x2 }}>
+    <View style={{ paddingBottom: space.x1 }}>
       {refreshError ? (
         <View style={{ marginHorizontal: space.margin, marginBottom: space.x2 }}>
           <InlineNotice tone="warning" icon="cloud-offline-outline" text={`Could not refresh the feed. Cached posts are still shown. ${refreshError}`} />
         </View>
       ) : null}
-      <WebAppInstallBanner />
-      <SeasonalHero />
-      <Pressable
-        onPress={() => router.push('/events')}
-        style={({ pressed }) => [styles.liveStrip, pressed && { opacity: 0.85 }]}
-        accessibilityRole="button"
-        accessibilityLabel="Open Live Events and Watch Parties"
-      >
-        <View style={styles.liveDotWrap}>
-          <View style={styles.liveDot} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text variant="caption" style={{ color: colors.textPrimary, fontFamily: fonts.semibold }} numberOfLines={1}>
-            {featuredEvent
-              ? `${featuredEvent.title}`
-              : 'Live Watch Parties & Episode Predictions'}
-          </Text>
-          <Text variant="caption" tone="secondary" numberOfLines={1} style={{ fontSize: 11.5 }}>
-            {featuredEvent
-              ? `${featuredEvent.rsvpCount} fans in room · Tap to RSVP or vote`
-              : `${t('home.liveEvents')} ·Communities & synchronized finale rooms`}
-          </Text>
-        </View>
-        <View style={styles.liveJoinPill}>
-          <Text variant="caption" style={{ color: colors.accent, fontFamily: fonts.bold, fontSize: 11.5 }}>
-            Join
-          </Text>
-          <Ionicons name="chevron-forward" size={13} color={colors.accent} />
-        </View>
-      </Pressable>
+      {!guest ? <WebAppInstallBanner /> : null}
+      {!guest ? <SeasonalHero /> : null}
+      {!guest && featuredEvent ? (
+        <Pressable
+          onPress={() => router.push('/events')}
+          style={({ pressed }) => [styles.liveStrip, pressed && { opacity: 0.85 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Open Live Events and Watch Parties"
+        >
+          <View style={styles.liveDotWrap}>
+            <Ionicons name="flame-outline" size={16} color={colors.accent} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text variant="label" style={{ color: colors.textPrimary }} numberOfLines={1}>
+              {featuredEvent.title}
+            </Text>
+            <Text variant="caption" tone="secondary" numberOfLines={1} style={{ fontSize: 12 }}>
+              {`${featuredEvent.rsvpCount} fans in room · Tap to RSVP or vote`}
+            </Text>
+          </View>
+          <View style={styles.liveJoinPill}>
+            <Text variant="caption" style={{ color: colors.accent, fontFamily: fonts.bold, fontSize: 12 }}>
+              Join
+            </Text>
+            <Ionicons name="chevron-forward" size={14} color={colors.accent} />
+          </View>
+        </Pressable>
+      ) : null}
     </View>
   );
 
@@ -620,16 +627,10 @@ function Home() {
           ) : null
         }
       />
-      {universe !== 'all' && UNIVERSE_TINT[universe] ? (
-        <View
-          pointerEvents="none"
-          style={[StyleSheet.absoluteFill, { backgroundColor: UNIVERSE_TINT[universe], opacity: 0.04 }]}
-        />
-      ) : null}
       <CoachMarks
         id="home"
         when={rows.length > 0 && tab === 'forYou'}
-        bottomOffset={space.x2}
+        bottomOffset={wc === 'compact' ? sizes.tabBar + space.x6 : space.x4}
         steps={[
           {
             icon: 'chatbubbles-outline',
@@ -648,22 +649,24 @@ function Home() {
           },
         ]}
       />
-      <Animated.View
-        pointerEvents={newCount > 0 ? 'auto' : 'none'}
-        style={[styles.pillHost, { transform: [{ translateY: pillY }] }]}
-      >
-        <Pressable
-          onPress={showNew}
-          style={styles.pill}
-          accessibilityRole="button"
-          accessibilityLabel={`${newCount} new posts, scroll to top`}
+      {newCount > 0 ? (
+        <Animated.View
+          pointerEvents="auto"
+          style={[styles.pillHost, { transform: [{ translateY: pillY }] }]}
         >
-          <Ionicons name="arrow-up" size={14} color={colors.onAccent} />
-          <Text variant="label" tone="onAccent">
-            {newCount === 1 ? '1 new post' : `${newCount} new posts`}
-          </Text>
-        </Pressable>
-      </Animated.View>
+          <Pressable
+            onPress={showNew}
+            style={styles.pill}
+            accessibilityRole="button"
+            accessibilityLabel={`${newCount} new posts, scroll to top`}
+          >
+            <Ionicons name="arrow-up" size={14} color={colors.onAccent} />
+            <Text variant="label" tone="onAccent">
+              {newCount === 1 ? '1 new post' : `${newCount} new posts`}
+            </Text>
+          </Pressable>
+        </Animated.View>
+      ) : null}
       <Snowfall />
     </Screen>
   );

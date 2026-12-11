@@ -344,13 +344,18 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
   let threadImages: Array<{ mimeType: string; base64Data: string }> = [];
   if (task.task_type === 'reply_public_mention') {
     const postId = String(input.post_id ?? task.destination_id ?? '').trim();
-    const commentId = String(input.comment_id ?? '').trim();
-    if (postId && commentId) {
+    const commentId = String(input.comment_id ?? '').trim() || null;
+    if (postId) {
       const threadCtx = await assemblePublicThreadContext({ postId, commentId, staffId: staff.profile_id });
+      const fallbackPostBody = [
+        typeof threadCtx.post?.title === 'string' ? threadCtx.post.title : '',
+        String(threadCtx.post?.body ?? ''),
+      ].filter(Boolean).join('\n');
       enrichedInput = {
         ...input,
         world: (threadCtx.post?.world as string | undefined) ?? input.world,
         thread_prompt: formatPublicThreadPrompt({
+          postId,
           postTitle: typeof threadCtx.post?.title === 'string' ? threadCtx.post.title : null,
           postBody: String(threadCtx.post?.body ?? ''),
           postAuthorHandle: threadCtx.postAuthorHandle,
@@ -358,9 +363,9 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
           linkedTitle: threadCtx.linkedTitle,
           comments: threadCtx.comments,
           targetCommentId: commentId,
-          targetBody: String(input.body ?? threadCtx.targetComment?.body ?? ''),
+          targetBody: String(input.body ?? threadCtx.targetComment?.body ?? fallbackPostBody),
           targetAuthorHandle: threadCtx.targetAuthorHandle,
-          triggerReason: typeof input.trigger_reason === 'string' ? input.trigger_reason : 'mention',
+          triggerReason: typeof input.trigger_reason === 'string' ? input.trigger_reason : (commentId ? 'mention' : 'post_mention'),
           mediaCount: threadCtx.mediaPaths.length,
         }),
       };

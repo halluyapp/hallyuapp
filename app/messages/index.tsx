@@ -15,6 +15,7 @@ import { colors, fonts, radius, space } from '../../constants/theme';
 import { toUiErrorKind } from '../../lib/api/errors';
 import { fetchConversations, subscribeDirectMessages } from '../../lib/api/features';
 import { useAuth } from '../../lib/auth';
+import { previewDmBody } from '../../lib/dmFormat';
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
 import type { ConversationSummary, User } from '../../lib/model';
@@ -135,7 +136,9 @@ export default function MessagesInboxScreen() {
                     </View>
                   </View>
                   <Text variant="bodySmall" tone="secondary" numberOfLines={1}>
-                    {operatorThread?.lastBody || 'Message your Hallyu AI operator directly.'}
+                    {operatorThread?.lastBody
+                      ? previewDmBody(operatorThread.lastBody)
+                      : 'Message your Hallyu AI operator directly.'}
                   </Text>
                 </View>
                 <Ionicons name="sparkles" size={18} color={colors.accent} />
@@ -212,7 +215,13 @@ export default function MessagesInboxScreen() {
                   style={[{ flex: 1 }, item.unreadCount > 0 ? { fontFamily: fonts.semibold } : null]}
                 >
                   {item.sharedDramaId ? '🎬 ' : item.sharedPostId ? '💬 ' : ''}
-                  {item.lastSenderId === me.id ? `You: ${item.lastBody}` : item.lastBody}
+                  {(() => {
+                    const cleanPreview = previewDmBody(item.lastBody, {
+                      sharedDramaId: item.sharedDramaId,
+                      sharedPostId: item.sharedPostId,
+                    });
+                    return item.lastSenderId === me.id ? `You: ${cleanPreview}` : cleanPreview;
+                  })()}
                 </Text>
                 {item.unreadCount > 0 ? (
                   <View style={styles.unreadPill}>
@@ -265,14 +274,16 @@ const styles = StyleSheet.create({
   aiBadge: {
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: radius.full,
-    backgroundColor: colors.accent,
+    borderRadius: radius.xs,
+    backgroundColor: 'rgba(225, 29, 72, 0.14)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(225, 29, 72, 0.3)',
   },
   aiBadgeText: {
     fontFamily: fonts.bold,
     fontSize: 9,
-    letterSpacing: 0.5,
-    color: colors.onAccent,
+    letterSpacing: 0.6,
+    color: colors.accentText,
   },
   row: {
     flexDirection: 'row',

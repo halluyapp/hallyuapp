@@ -1,4 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import * as FileSystem from 'expo-file-system';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image as ExpoImage } from 'expo-image';
@@ -20,11 +22,12 @@ import { IconButton } from '../../components/ui/IconButton';
 import { Markdown } from '../../components/ui/Markdown';
 import { Poster } from '../../components/ui/Poster';
 import { Screen } from '../../components/ui/Screen';
+import { Sheet, SheetRow } from '../../components/ui/Sheet';
 import { ErrorState } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { useToast } from '../../components/ui/Toast';
 import { TopBar } from '../../components/ui/TopBar';
-import { colors, radius, space } from '../../constants/theme';
+import { colors, fonts, radius, space } from '../../constants/theme';
 import { describeTaskStage } from '../../lib/ai/parsers';
 import { toUiErrorKind } from '../../lib/api/errors';
 import {
@@ -43,8 +46,17 @@ import {
   type OperatorTask,
 } from '../../lib/api/operator';
 import { cancelVoiceNote, startVoiceNote, stopVoiceNote, stopVoicePlayback, voiceApi } from '../../lib/api/voice';
+import {
+  formatDaySeparator,
+  formatQuotedDm,
+  formatUploadPercent,
+  parseQuotedDm,
+  shouldShowDaySeparator,
+  type DmQuote,
+} from '../../lib/dmFormat';
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp, useRequireMember } from '../../lib/hooks';
+import { saveImage } from '../../lib/media';
 import type { DirectMessage, Drama } from '../../lib/model';
 import { hasAdminAccess } from '../../lib/roles';
 
@@ -80,7 +92,11 @@ function DirectMessageThreadScreen() {
   const [draft, setDraft] = useState('');
   const [attachedDrama, setAttachedDrama] = useState<Drama | null>(null);
   const [attachedImage, setAttachedImage] = useState<{ uri: string; width?: number; height?: number } | null>(null);
+  const [photoProgress, setPhotoProgress] = useState<Record<string, number>>({});
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
+  const [viewerSaving, setViewerSaving] = useState(false);
+  const [replyTo, setReplyTo] = useState<(DmQuote & { id: string }) | null>(null);
+  const [activeMessage, setActiveMessage] = useState<DirectMessage | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [voicePhase, setVoicePhase] = useState<'idle' | 'recording' | 'sending'>('idle');
@@ -266,13 +282,16 @@ function DirectMessageThreadScreen() {
     if (!attachedImage || sending) return;
     const photo = attachedImage;
     const caption = draft.trim();
+    const prevReply = replyTo;
+    const finalCaption = caption && prevReply ? formatQuotedDm(prevReply, caption) : caption;
     setSending(true);
     haptic.light();
+    const localId = `local-${Date.now()}`;
     const optimistic: DirectMessage = {
-      id: `local-${Date.now()}`,
+      id: localId,
       senderId: me.id,
       recipientId: peer?.id ?? 'peer',
-      body: caption || '📷 Photo',
+      body: finalCaption || '📷 Photo',
       messageType: 'image',
       imageUrl: photo.uri,
       imageWidth: photo.width ?? null,
@@ -280,45 +299,63 @@ function DirectMessageThreadScreen() {
       createdAt: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimistic]);
+    setPhotoProgress((prev) => ({ ...prev, [localId]: 0 }));
     setAttachedImage(null);
     setDraft('');
+    setReplyTo(null);
     try {
-      const saved = await sendDirectImage(cleanHandle, me.id, photo.uri, caption);
-      setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? saved : m)));
+      const saved = await sendDirectImage(cleanHandle, me.id, photo.uri, finalCaption, (p) => {
+        const pct = formatUploadPercent(p.sent, p.total);
+        if (pct !== null) {
+          setPhotoProgress((prev) => ({ ...prev, [localId]: pct }));
+        }
+      });
+      setMessages((prev) => prev.map((m) => (m.id === localId ? saved : m)));
       setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
     } catch (err) {
-      setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+      setMessages((prev) => prev.filter((m) => m.id !== localId));
       setAttachedImage((cur) => cur ?? photo);
       setDraft((cur) => cur || caption);
+      if (prevReply) setReplyTo((cur) => cur ?? prevReply);
       toast.show({ message: err instanceof Error ? err.message : 'Photo failed to send', tone: 'danger' });
     } finally {
+      setPhotoProgress((prev) => {
+        const next = { ...prev };
+        delete next[localId];
+        return next;
+      });
       setSending(false);
     }
   };
 
   const sendTextOrAttachment = async (overrideText?: string) => {
     if (attachedImage && overrideText === undefined) return sendPhoto();
-    const text = (overrideText ?? draft).trim() || (attachedDrama ? `Check out ${attachedDrama.title}!` : '');
-    if (!text || sending) return;
+    const rawText = (overrideText ?? draft).trim() || (attachedDrama ? `Check out ${attachedDrama.title}!` : '');
+    if (!rawText || sending) return;
+    const activeReply = overrideText === undefined ? replyTo : null;
+    const outgoingBody = activeReply ? formatQuotedDm(activeReply, rawText) : rawText;
     setSending(true);
     haptic.light();
     const optimistic: DirectMessage = {
       id: `local-${Date.now()}`,
       senderId: me.id,
       recipientId: peer?.id ?? 'peer',
-      body: text,
+      body: outgoingBody,
       sharedDramaId: attachedDrama?.id,
       createdAt: new Date().toISOString(),
     };
     const sharedDramaObj = attachedDrama;
     const prevDraft = draft;
     setMessages((prev) => [...prev, optimistic]);
-    if (overrideText === undefined) setDraft('');
+    if (overrideText === undefined) {
+      setDraft('');
+      setReplyTo(null);
+    }
     const sharedId = sharedDramaObj?.id;
     setAttachedDrama(null);
 
     try {
-      const saved = await sendDirectMessage(cleanHandle, text, { sharedDramaId: sharedId });
+      const saved = await sendDirectMessage(cleanHandle, outgoingBody, { sharedDramaId: sharedId });
       setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? saved : m)));
       if (isOperator && canSwitchModel) {
         setTimeout(() => void loadOperatorMetadata(), 900);
@@ -327,6 +364,7 @@ function DirectMessageThreadScreen() {
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
       if (overrideText === undefined && prevDraft) setDraft((cur) => cur || prevDraft);
+      if (activeReply) setReplyTo((cur) => cur ?? activeReply);
       if (sharedDramaObj) setAttachedDrama((cur) => cur ?? sharedDramaObj);
       toast.show({
         message: err instanceof Error ? err.message : 'Message failed to send',
@@ -334,6 +372,89 @@ function DirectMessageThreadScreen() {
       });
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleStartReply = (m: DirectMessage) => {
+    const parsed = parseQuotedDm(m.body);
+    const senderLabel = m.senderId === me.id ? 'You' : peer?.displayName ?? `@${cleanHandle}`;
+    const excerpt =
+      parsed.text.trim() ||
+      (m.messageType === 'image' ? 'Photo' : m.sharedDramaId ? 'Shared title' : m.sharedPostId ? 'Shared post' : 'Message');
+    setReplyTo({ id: m.id, senderLabel, excerpt: excerpt.slice(0, 120) });
+    setActiveMessage(null);
+    haptic.select();
+  };
+
+  const handleCopyMessage = async (m: DirectMessage) => {
+    const parsed = parseQuotedDm(m.body);
+    const copyText = (parsed.text || m.body || '').trim();
+    setActiveMessage(null);
+    if (!copyText) return;
+    try {
+      await Clipboard.setStringAsync(copyText);
+      haptic.light();
+      toast.show({ message: 'Copied to clipboard', tone: 'success' });
+    } catch {
+      toast.show({ message: 'Could not copy message', tone: 'danger' });
+    }
+  };
+
+  const handleSaveViewerPhoto = async (url: string) => {
+    if (viewerSaving) return;
+    setViewerSaving(true);
+    haptic.light();
+    try {
+      if (Platform.OS === 'web') {
+        const filename = `hallyu-photo-${Date.now()}.jpg`;
+        try {
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error('fetch failed');
+          const blob = await resp.blob();
+          const objectUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = objectUrl;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+        } catch {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          a.rel = 'noopener noreferrer';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        }
+        toast.show({ message: 'Photo saved', tone: 'success' });
+        return;
+      }
+
+      let localUri = url;
+      let tempPath: string | null = null;
+      if (/^https?:/i.test(url)) {
+        tempPath = `${FileSystem.cacheDirectory ?? ''}hallyu_dm_${Date.now()}.jpg`;
+        const dl = await FileSystem.downloadAsync(url, tempPath);
+        if (dl.status >= 400) throw new Error('Could not download photo');
+        localUri = dl.uri;
+      }
+      const res = await saveImage(localUri, url);
+      if (tempPath) {
+        await FileSystem.deleteAsync(tempPath, { idempotent: true }).catch(() => {});
+      }
+      toast.show({
+        message: res.already ? 'Already saved to Photos' : 'Saved to Hallyu album',
+        tone: 'success',
+      });
+    } catch (err) {
+      toast.show({
+        message: err instanceof Error ? err.message : 'Could not save photo',
+        tone: 'danger',
+      });
+    } finally {
+      setViewerSaving(false);
     }
   };
 
@@ -589,103 +710,195 @@ function DirectMessageThreadScreen() {
             </View>
             )
           }
-          renderItem={({ item: m }) => {
+          renderItem={({ item: m, index }) => {
             const mine = m.senderId === me.id;
             const sharedDrama = m.sharedDramaId ? getDrama(m.sharedDramaId) : undefined;
             const sharedPost = m.sharedPostId ? getPost(m.sharedPostId) : undefined;
             const postAuthor = sharedPost ? getUser(sharedPost.authorId) : undefined;
+            const showDateSep = shouldShowDaySeparator(messages[index - 1]?.createdAt, m.createdAt);
+            const dateLabel = showDateSep ? formatDaySeparator(m.createdAt) : '';
+            const parsed = parseQuotedDm(m.body);
+            const uploadPct = photoProgress[m.id];
+            const showTextBubble = !(
+              m.messageType === 'image' &&
+              !parsed.quote &&
+              (!parsed.text || parsed.text === '📷 Photo')
+            );
 
             return (
-              <View style={[styles.bubbleWrap, mine ? styles.bubbleWrapMine : styles.bubbleWrapTheirs]}>
-                {sharedDrama ? (
-                  <Pressable
-                    onPress={() => router.push(`/drama/${sharedDrama.id}`)}
-                    style={styles.embedCard}
-                    accessibilityRole="link"
-                    accessibilityLabel={`Open ${sharedDrama.title}`}
-                  >
-                    <Poster drama={sharedDrama} width={44} rounded={radius.xs} />
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text variant="overline" tone="accent">
-                        SHARED TITLE
-                      </Text>
-                      <Text variant="titleSmall" numberOfLines={1}>
-                        {sharedDrama.title}
-                      </Text>
-                      <Text variant="caption" tone="secondary" numberOfLines={1}>
-                        {sharedDrama.year}
-                        {sharedDrama.rating ? ` · ★ ${sharedDrama.rating.toFixed(1)}` : ''}
-                      </Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
-                  </Pressable>
-                ) : null}
-
-                {sharedPost ? (
-                  <Pressable
-                    onPress={() => router.push(`/post/${sharedPost.id}`)}
-                    style={styles.embedCard}
-                    accessibilityRole="link"
-                    accessibilityLabel="Open shared post"
-                  >
-                    <View style={{ flex: 1, gap: 3 }}>
-                      <Text variant="overline" tone="accent">
-                        POST BY @{postAuthor?.handle ?? 'member'}
-                      </Text>
-                      <Text variant="bodySmall" numberOfLines={2}>
-                        {sharedPost.verdict || sharedPost.title || sharedPost.body}
-                      </Text>
-                    </View>
-                    <Ionicons name="open-outline" size={16} color={colors.textTertiary} />
-                  </Pressable>
-                ) : null}
-
-                {m.messageType === 'image' ? (
-                  <Pressable
-                    onPress={() => m.imageUrl && setViewerUrl(m.imageUrl)}
-                    accessibilityRole="imagebutton"
-                    accessibilityLabel="Open photo"
-                    style={[styles.photo, { aspectRatio: m.imageWidth && m.imageHeight ? Math.min(Math.max(m.imageWidth / m.imageHeight, 0.6), 1.8) : 1 }]}
-                  >
-                    {m.imageUrl ? (
-                      <ExpoImage source={{ uri: m.imageUrl }} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
-                    ) : (
-                      <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
-                        <Ionicons name="image-outline" size={28} color={colors.textTertiary} />
-                      </View>
-                    )}
-                    {m.id.startsWith('local-') ? (
-                      <View style={[StyleSheet.absoluteFill, styles.photoSending]}>
-                        <ActivityIndicator color="#fff" />
-                      </View>
-                    ) : null}
-                  </Pressable>
-                ) : null}
-
-                {m.messageType === 'image' && (!m.body || m.body === '📷 Photo') ? null : (
-                <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
-                  {!mine && isOperator ? (
-                    <>
-                      <Markdown source={m.body} />
-                      <CitationsAndLinksCard text={m.body} />
-                    </>
-                  ) : (
-                    <Text variant="body" style={{ color: mine ? colors.onAccent : colors.textPrimary }}>
-                      {m.body}
+              <View style={{ gap: space.x2 }}>
+                {showDateSep && dateLabel ? (
+                  <View style={styles.daySeparator}>
+                    <View style={styles.daySeparatorLine} />
+                    <Text variant="caption" tone="tertiary" style={styles.daySeparatorText}>
+                      {dateLabel}
                     </Text>
-                  )}
-                </View>
-                )}
-                <View style={styles.msgFooterRow}>
-                  <Text variant="caption" tone="tertiary" style={{ fontSize: 10, marginHorizontal: 4 }}>
-                    {timeAgo(m.createdAt)}
-                  </Text>
-                  {!mine && isOperator ? <VoiceReplyButton text={m.body} /> : null}
+                    <View style={styles.daySeparatorLine} />
+                  </View>
+                ) : null}
+
+                <View style={[styles.bubbleWrap, mine ? styles.bubbleWrapMine : styles.bubbleWrapTheirs]}>
+                  {sharedDrama ? (
+                    <Pressable
+                      onPress={() => router.push(`/drama/${sharedDrama.id}`)}
+                      style={styles.embedCard}
+                      accessibilityRole="link"
+                      accessibilityLabel={`Open ${sharedDrama.title}`}
+                    >
+                      <Poster drama={sharedDrama} width={44} rounded={radius.xs} />
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text variant="overline" tone="accent">
+                          SHARED TITLE
+                        </Text>
+                        <Text variant="titleSmall" numberOfLines={1}>
+                          {sharedDrama.title}
+                        </Text>
+                        <Text variant="caption" tone="secondary" numberOfLines={1}>
+                          {sharedDrama.year}
+                          {sharedDrama.rating ? ` · ★ ${sharedDrama.rating.toFixed(1)}` : ''}
+                        </Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+                    </Pressable>
+                  ) : null}
+
+                  {sharedPost ? (
+                    <Pressable
+                      onPress={() => router.push(`/post/${sharedPost.id}`)}
+                      style={styles.embedCard}
+                      accessibilityRole="link"
+                      accessibilityLabel="Open shared post"
+                    >
+                      <View style={{ flex: 1, gap: 3 }}>
+                        <Text variant="overline" tone="accent">
+                          POST BY @{postAuthor?.handle ?? 'member'}
+                        </Text>
+                        <Text variant="bodySmall" numberOfLines={2}>
+                          {sharedPost.verdict || sharedPost.title || sharedPost.body}
+                        </Text>
+                      </View>
+                      <Ionicons name="open-outline" size={16} color={colors.textTertiary} />
+                    </Pressable>
+                  ) : null}
+
+                  {m.messageType === 'image' ? (
+                    <Pressable
+                      onPress={() => m.imageUrl && !m.id.startsWith('local-') && setViewerUrl(m.imageUrl)}
+                      onLongPress={() => {
+                        haptic.select();
+                        setActiveMessage(m);
+                      }}
+                      accessibilityRole="imagebutton"
+                      accessibilityLabel="Open photo"
+                      style={[
+                        styles.photo,
+                        { aspectRatio: m.imageWidth && m.imageHeight ? Math.min(Math.max(m.imageWidth / m.imageHeight, 0.6), 1.8) : 1 },
+                      ]}
+                    >
+                      {m.imageUrl ? (
+                        <ExpoImage source={{ uri: m.imageUrl }} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
+                      ) : (
+                        <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
+                          <Ionicons name="image-outline" size={28} color={colors.textTertiary} />
+                        </View>
+                      )}
+                      {m.id.startsWith('local-') ? (
+                        <View style={[StyleSheet.absoluteFill, styles.photoSending]}>
+                          <ActivityIndicator color="#fff" />
+                          {typeof uploadPct === 'number' ? (
+                            <Text style={styles.photoPctText}>{uploadPct}%</Text>
+                          ) : null}
+                          {typeof uploadPct === 'number' ? (
+                            <View style={styles.photoProgressTrack}>
+                              <View style={[styles.photoProgressFill, { width: `${Math.max(6, uploadPct)}%` }]} />
+                            </View>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </Pressable>
+                  ) : null}
+
+                  {showTextBubble ? (
+                    <Pressable
+                      onLongPress={() => {
+                        haptic.select();
+                        setActiveMessage(m);
+                      }}
+                      style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}
+                    >
+                      {parsed.quote ? (
+                        <View style={[styles.quoteBlock, mine ? styles.quoteBlockMine : styles.quoteBlockTheirs]}>
+                          <Text
+                            variant="caption"
+                            numberOfLines={1}
+                            style={{
+                              fontFamily: fonts.semibold,
+                              color: mine ? 'rgba(255,255,255,0.92)' : colors.accentText,
+                            }}
+                          >
+                            {parsed.quote.senderLabel}
+                          </Text>
+                          <Text
+                            variant="caption"
+                            numberOfLines={2}
+                            style={{
+                              color: mine ? 'rgba(255,255,255,0.78)' : colors.textSecondary,
+                            }}
+                          >
+                            {parsed.quote.excerpt}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {!mine && isOperator ? (
+                        <>
+                          <Markdown source={parsed.text || m.body} />
+                          <CitationsAndLinksCard text={parsed.text || m.body} />
+                        </>
+                      ) : parsed.text ? (
+                        <Text variant="body" style={{ color: mine ? colors.onAccent : colors.textPrimary }}>
+                          {parsed.text}
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                  ) : null}
+
+                  <View style={styles.msgFooterRow}>
+                    <Text variant="caption" tone="tertiary" style={{ fontSize: 10, marginHorizontal: 4 }}>
+                      {timeAgo(m.createdAt)}
+                    </Text>
+                    {!m.id.startsWith('local-') ? (
+                      <Pressable
+                        onPress={() => handleStartReply(m)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Reply to message"
+                        style={styles.inlineActionBtn}
+                      >
+                        <Ionicons name="return-up-back-outline" size={13} color={colors.textTertiary} />
+                      </Pressable>
+                    ) : null}
+                    {!mine && isOperator ? <VoiceReplyButton text={m.body} /> : null}
+                  </View>
                 </View>
               </View>
             );
           }}
         />
+
+        {replyTo ? (
+          <View style={styles.replyPreview}>
+            <View style={styles.replyBar} />
+            <View style={{ flex: 1, gap: 1 }}>
+              <Text variant="caption" tone="accent" style={{ fontFamily: fonts.semibold }}>
+                Replying to {replyTo.senderLabel}
+              </Text>
+              <Text variant="caption" tone="secondary" numberOfLines={1}>
+                {replyTo.excerpt}
+              </Text>
+            </View>
+            <IconButton icon="close" size={16} label="Cancel reply" onPress={() => setReplyTo(null)} />
+          </View>
+        ) : null}
 
         {attachedDrama ? (
           <View style={styles.attachPreview}>
@@ -806,13 +1019,83 @@ function DirectMessageThreadScreen() {
       </KeyboardAvoidingView>
 
       <Modal visible={Boolean(viewerUrl)} transparent animationType="fade" onRequestClose={() => setViewerUrl(null)}>
-        <Pressable style={styles.viewer} onPress={() => setViewerUrl(null)} accessibilityLabel="Close photo">
-          {viewerUrl ? <ExpoImage source={{ uri: viewerUrl }} style={{ width: '100%', height: '100%' }} contentFit="contain" /> : null}
-          <View style={[styles.viewerClose, { top: insets.top + space.x3 }]}>
-            <Ionicons name="close" size={22} color="#fff" />
+        <View style={styles.viewer}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setViewerUrl(null)}
+            accessibilityLabel="Close photo"
+          />
+          {viewerUrl ? (
+            <ExpoImage
+              source={{ uri: viewerUrl }}
+              style={{ width: '100%', height: '82%' }}
+              contentFit="contain"
+              pointerEvents="none"
+            />
+          ) : null}
+          <View style={[styles.viewerActions, { top: insets.top + space.x3 }]}>
+            {viewerUrl ? (
+              <Pressable
+                onPress={() => void handleSaveViewerPhoto(viewerUrl)}
+                disabled={viewerSaving}
+                style={styles.viewerActionBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Save photo"
+              >
+                {viewerSaving ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Ionicons name="download-outline" size={21} color="#fff" />
+                )}
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => setViewerUrl(null)}
+              style={styles.viewerActionBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Close photo"
+            >
+              <Ionicons name="close" size={22} color="#fff" />
+            </Pressable>
           </View>
-        </Pressable>
+        </View>
       </Modal>
+
+      <Sheet
+        visible={Boolean(activeMessage)}
+        onClose={() => setActiveMessage(null)}
+        title="Message"
+        subtitle={activeMessage ? timeAgo(activeMessage.createdAt) : undefined}
+      >
+        {activeMessage ? (
+          <View style={{ gap: 2 }}>
+            <SheetRow
+              icon="return-up-back-outline"
+              label="Reply"
+              onPress={() => handleStartReply(activeMessage)}
+            />
+            {(parseQuotedDm(activeMessage.body).text || activeMessage.body) &&
+            activeMessage.body !== '📷 Photo' ? (
+              <SheetRow
+                icon="copy-outline"
+                label="Copy text"
+                onPress={() => void handleCopyMessage(activeMessage)}
+              />
+            ) : null}
+            {activeMessage.messageType === 'image' && activeMessage.imageUrl ? (
+              <SheetRow
+                icon="download-outline"
+                label="Save photo"
+                onPress={() => {
+                  const url = activeMessage.imageUrl;
+                  setActiveMessage(null);
+                  if (url) void handleSaveViewerPhoto(url);
+                }}
+              />
+            ) : null}
+          </View>
+        ) : null}
+      </Sheet>
 
       {isOperator ? (
         <>
@@ -894,6 +1177,44 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
+  daySeparator: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
+    paddingVertical: space.x2,
+  },
+  daySeparatorLine: {
+    flex: 1,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.borderSubtle,
+  },
+  daySeparatorText: {
+    fontSize: 11,
+    letterSpacing: 0.4,
+  },
+  quoteBlock: {
+    borderLeftWidth: 2,
+    paddingLeft: space.x2,
+    paddingVertical: 3,
+    marginBottom: 6,
+    borderRadius: 2,
+    gap: 1,
+  },
+  quoteBlockMine: {
+    borderLeftColor: 'rgba(255,255,255,0.75)',
+    backgroundColor: 'rgba(0,0,0,0.14)',
+    paddingRight: space.x2,
+  },
+  quoteBlockTheirs: {
+    borderLeftColor: colors.accent,
+    backgroundColor: colors.surface1,
+    paddingRight: space.x2,
+  },
+  inlineActionBtn: {
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+    borderRadius: radius.xs,
+  },
   photo: {
     width: 240,
     maxWidth: '100%',
@@ -901,18 +1222,63 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: colors.surface2,
   },
-  photoSending: { backgroundColor: 'rgba(0,0,0,0.35)', alignItems: 'center', justifyContent: 'center' },
-  attachThumb: { width: 36, height: 36, borderRadius: radius.xs },
-  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)', alignItems: 'center', justifyContent: 'center' },
-  viewerClose: {
-    position: 'absolute',
-    right: space.margin,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: 'rgba(255,255,255,0.14)',
+  photoSending: {
+    backgroundColor: 'rgba(0,0,0,0.5)',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: space.x4,
+  },
+  photoPctText: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    color: '#fff',
+    fontVariant: ['tabular-nums'],
+  },
+  photoProgressTrack: {
+    width: '78%',
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    overflow: 'hidden',
+  },
+  photoProgressFill: {
+    height: '100%',
+    borderRadius: 2,
+    backgroundColor: colors.accent,
+  },
+  attachThumb: { width: 36, height: 36, borderRadius: radius.xs },
+  viewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.95)', alignItems: 'center', justifyContent: 'center' },
+  viewerActions: {
+    position: 'absolute',
+    right: space.margin,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+  },
+  viewerActionBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  replyPreview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    paddingHorizontal: space.margin,
+    paddingVertical: space.x2,
+    backgroundColor: colors.surface1,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.borderSubtle,
+  },
+  replyBar: {
+    width: 3,
+    alignSelf: 'stretch',
+    borderRadius: 2,
+    backgroundColor: colors.accent,
   },
   attachPreview: {
     flexDirection: 'row',
@@ -946,19 +1312,19 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    minHeight: 40,
-    maxHeight: 110,
+    minHeight: 44,
+    maxHeight: 112,
     paddingHorizontal: space.x3,
-    paddingVertical: 10,
+    paddingVertical: 11,
     borderRadius: radius.lg,
     backgroundColor: colors.surface2,
     color: colors.textPrimary,
     fontSize: 15,
   },
   sendBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',

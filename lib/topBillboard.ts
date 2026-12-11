@@ -1,3 +1,4 @@
+import { isGenuinelyAiring, recencyAdjustmentForBillboard } from './exploreAccuracy';
 import { FANDOM_IDS, formatFandomOf, isValidWorldDrama } from './fandoms';
 import type { Drama, FandomId, Post, WatchlistItem } from './model';
 
@@ -71,7 +72,7 @@ export function computeTopBillboard(input: ComputeBillboardInput): BillboardEntr
     if (d?.id && !popularRank.has(d.id)) popularRank.set(d.id, idx);
   });
   input.airing?.forEach((d) => {
-    if (d?.id) airingSet.add(d.id);
+    if (d?.id && isGenuinelyAiring(d, nowMs)) airingSet.add(d.id);
   });
 
   // Aggregate real community signals
@@ -99,7 +100,9 @@ export function computeTopBillboard(input: ComputeBillboardInput): BillboardEntr
     const tIdx = trendingRank.get(drama.id);
     const wIdx = worldTrendingRank.get(drama.id);
     const pIdx = popularRank.get(drama.id);
-    const isLiveAiring = drama.status === 'airing' || airingSet.has(drama.id);
+    const isLiveAiring = isGenuinelyAiring(drama, nowMs) || airingSet.has(drama.id);
+    const recentPosts = recentPostsByDrama.get(drama.id) ?? 0;
+    const activeWatchers = activeWatchersByDrama.get(drama.id) ?? 0;
 
     let score = 0;
     if (tIdx !== undefined) score += Math.max(20, 140 - tIdx * 4);
@@ -108,13 +111,14 @@ export function computeTopBillboard(input: ComputeBillboardInput): BillboardEntr
     if (isLiveAiring) score += 36;
     if (drama.rating) score += drama.rating * 4.5;
     score += Math.log10(Math.max(10, drama.followerCount || 10)) * 16;
-    score += (recentPostsByDrama.get(drama.id) ?? 0) * 14;
-    score += (activeWatchersByDrama.get(drama.id) ?? 0) * 18;
+    score += recentPosts * 14;
+    score += activeWatchers * 18;
+    score += recencyAdjustmentForBillboard(drama, recentPosts + activeWatchers, nowMs);
 
     const watchersCount =
       Math.max(0, drama.followerCount || 0) +
-      (activeWatchersByDrama.get(drama.id) ?? 0) * 25 +
-      (recentPostsByDrama.get(drama.id) ?? 0) * 40;
+      activeWatchers * 25 +
+      recentPosts * 40;
 
     scored.push({
       drama,

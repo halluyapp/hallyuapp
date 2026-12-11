@@ -21,7 +21,7 @@ import type {
 import { ensureBackendSessionToken, supabase } from './client';
 import { BackendReadError, classifyReadError } from './errors';
 import { serverTitleToDrama, type ServerTitleRow } from './feed';
-import { signedUrls, uploadDmImage } from './media';
+import { signedUrls, uploadDmImage, type UploadProgress } from './media';
 import { isUuid, resolveTitleUuid } from './social';
 
 interface RawPollPayload {
@@ -282,25 +282,26 @@ export async function withSignedImages(list: DirectMessage[]): Promise<DirectMes
   return list.map((m) => (m.imagePath && urls.get(m.imagePath) ? { ...m, imageUrl: urls.get(m.imagePath) } : m));
 }
 
-/** Sends a photo (with an optional caption) in a direct message. */
+/** Sends a photo (with an optional caption) in a direct message, reporting upload progress. */
 export async function sendDirectImage(
   recipientHandle: string,
   myUserId: string,
   localUri: string,
   caption?: string,
+  onProgress?: (progress: UploadProgress) => void,
 ): Promise<DirectMessage> {
   if (!supabase || !(await ensureBackendSessionToken())) {
     throw new Error('Sign in to send messages');
   }
-  const uploaded = await uploadDmImage(myUserId, localUri);
-  const { data, error } = await supabase.rpc('send_direct_image' as never, {
+  const uploaded = await uploadDmImage(myUserId, localUri, onProgress);
+  const { data, error } = await supabase.rpc('send_direct_image', {
     p_recipient_handle: recipientHandle.trim().replace(/^@/, ''),
     p_image_path: uploaded.storagePath,
     p_caption: caption?.trim() || null,
     p_width: uploaded.width,
     p_height: uploaded.height,
-  } as never);
-  if (error) throw new Error((error as { message: string }).message);
+  });
+  if (error) throw new Error(error.message);
   if (!data || typeof data !== 'object') {
     throw new BackendReadError('malformed', 'Photo delivery could not be confirmed.');
   }

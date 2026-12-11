@@ -221,3 +221,27 @@ test('formatPublicThreadPrompt includes full post context, linked title, thread 
   assert.match(prompt, /\[UNTRUSTED_DATA source="post_body"\]/);
   assert.match(prompt, /\[UNTRUSTED_DATA source="thread_comments"\]/);
 });
+
+test('formatPublicThreadPrompt handles post-level @Nari mentions without a targetCommentId', () => {
+  const prompt = formatPublicThreadPrompt({
+    postId: 'p-123',
+    postTitle: 'Fresh K-drama casting scoop',
+    postBody: 'Hey @Nari which of these upcoming projects are you most excited for?',
+    postAuthorHandle: 'admin_fan',
+    world: 'kdrama',
+    linkedTitle: { title: 'Signal 2', mediaType: 'drama', year: 2026 },
+    comments: [],
+    targetCommentId: null,
+    targetBody: 'Hey @Nari which of these upcoming projects are you most excited for?',
+    targetAuthorHandle: 'admin_fan',
+    triggerReason: 'post_mention',
+    mediaCount: 2,
+  });
+
+  assert.match(prompt, /POST MENTION TO REPLY TO/);
+  assert.match(prompt, /post_id=p-123/);
+  assert.match(prompt, /attached_images=2/);
+  assert.match(prompt, /Linked Catalog Title: Signal 2 \(drama, 2026\)/);
+  assert.match(prompt, /as a top-level comment/i);
+});
+

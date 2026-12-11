@@ -236,6 +236,13 @@ export default function Welcome() {
 
           <View style={styles.guestRow}>
             <Button
+              label="Watch app tour"
+              variant="ghost"
+              size="sm"
+              icon="play-circle-outline"
+              onPress={() => router.push('/tour')}
+            />
+            <Button
               label="Browse as a guest"
               variant="ghost"
               size="sm"
@@ -365,6 +372,13 @@ export default function Welcome() {
                 icon="logo-apple"
                 size="lg"
                 onPress={() => setIosGuideOpen(true)}
+              />
+              <Button
+                label="Watch Interactive Tour"
+                variant="secondary"
+                icon="play-circle-outline"
+                size="lg"
+                onPress={() => router.push('/tour')}
               />
               <Button
                 label="Launch Web App Now"

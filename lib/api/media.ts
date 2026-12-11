@@ -557,12 +557,13 @@ export async function refreshSignedUrl(
 export async function uploadDmImage(
   userId: string,
   fileUri: string,
+  onProgress?: (progress: UploadProgress) => void,
 ): Promise<{ storagePath: string; width: number | null; height: number | null }> {
   await requireUploadEnv();
   const prepared = await prepareLocalImage(fileUri, 1600);
   const storagePath = `u/${userId}/dm/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
   const local = await localBytes(prepared.uri);
-  await putObject(storagePath, prepared.uri, 'image/jpeg', undefined, local.blob);
+  await putObject(storagePath, prepared.uri, 'image/jpeg', onProgress, local.blob);
   return { storagePath, width: prepared.width, height: prepared.height };
 }
 

@@ -25,6 +25,7 @@ export interface ShareCardModalProps {
   post?: Post;
   author?: User;
   profileUser?: User;
+  onSaveImage?: () => void;
 }
 
 /**
@@ -38,6 +39,7 @@ export function ShareCardModal({
   post,
   author,
   profileUser,
+  onSaveImage,
 }: ShareCardModalProps) {
   const router = useRouter();
   const toast = useToast();
@@ -242,7 +244,20 @@ export function ShareCardModal({
 
         {/* External Share Actions */}
         <View style={styles.actionsRow}>
-          <Button label="Share card" icon="share-social-outline" onPress={handleSystemShare} style={{ flex: 1 }} />
+          <Button label="Share" icon="share-social-outline" onPress={handleSystemShare} style={{ flex: 1 }} />
+          {post && onSaveImage ? (
+            <Button
+              label="Save image"
+              variant="secondary"
+              icon="camera-outline"
+              onPress={() => {
+                haptic.select();
+                onClose();
+                onSaveImage();
+              }}
+              style={{ flex: 1 }}
+            />
+          ) : null}
           <Button label="Copy link" variant="secondary" icon="copy-outline" onPress={handleCopy} style={{ flex: 1 }} />
         </View>
       </View>

@@ -7,6 +7,7 @@ import { dramaLabel } from '../../lib/fandoms';
 import { compact, seasonEpisodeLabel, timeAgo } from '../../lib/format';
 import { haptic, useApp, useLayout, useRequireMember } from '../../lib/hooks';
 import { DiscussionKind, Post } from '../../lib/model';
+import { splitPostHashtags } from '../../lib/postTextFormat';
 import { Avatar } from '../ui/Avatar';
 import { Poster } from '../ui/Poster';
 import { Sheet, SheetRow } from '../ui/Sheet';
@@ -21,6 +22,8 @@ import { FeedVideo } from '../media/FeedVideo';
 import { ImageCarousel } from '../media/ImageCarousel';
 import { SpoilerBlock, SpoilerTag } from './SpoilerBlock';
 import { RichText } from './RichText';
+import { SoundtrackPill } from './SoundtrackPill';
+import { extractOstFromBody } from '../../lib/api/ost';
 import { VerificationSeal } from '../recognition/VerificationSeal';
 import * as Clipboard from 'expo-clipboard';
 import { localDone, saveImage, saveVideo, MediaError } from '../../lib/media';
@@ -124,6 +127,11 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
   };
 
   const actors = useMemo(() => (post.context.actorIds ?? []).map((a) => getActor(a)).filter(Boolean), [post.context.actorIds, getActor]);
+  const { cleanBody, tags: quietTags, ost } = useMemo(() => {
+    const { textWithoutOst, ost: parsedOst } = extractOstFromBody(post.body);
+    const split = splitPostHashtags(textWithoutOst);
+    return { ...split, ost: parsedOst };
+  }, [post.body]);
 
   if (post.state === 'deleted') {
     return (
@@ -155,7 +163,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
             </Text>
           </View>
           <Text variant={detail ? 'headline' : 'title'}>{post.title}</Text>
-          <RichText text={post.body} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} tone="secondary" />
+          <RichText text={cleanBody} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} tone="primary" />
         </OpenableText>
       ) : post.type === 'review' ? (
         <View style={{ gap: space.x3 }}>
@@ -187,9 +195,9 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
               </OpenableText>
             </View>
           </View>
-          {post.body ? (
+          {cleanBody ? (
             <OpenableText>
-              <RichText text={post.body} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} tone="secondary" />
+              <RichText text={cleanBody} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} tone="primary" />
             </OpenableText>
           ) : null}
         </View>
@@ -249,18 +257,41 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
             </Pressable>
           ) : null}
           <OpenableText>
-            <RichText text={post.body} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} />
+            <RichText text={cleanBody} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} />
           </OpenableText>
         </View>
       ) : post.type === 'reaction' ? (
         <OpenableText>
-          <RichText text={post.body} variant={detail ? 'headline' : 'titleLarge'} numberOfLines={detail ? undefined : 5} />
+          <RichText text={cleanBody} variant={detail ? 'headline' : 'titleLarge'} numberOfLines={detail ? undefined : 5} />
         </OpenableText>
       ) : (
         <OpenableText>
-          <RichText text={post.body} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} />
+          <RichText text={cleanBody} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} />
         </OpenableText>
       )}
+      {quietTags.length > 0 ? (
+        <View style={styles.quietTopicsRow}>
+          {quietTags.map((tag, idx) => (
+            <React.Fragment key={tag}>
+              {idx > 0 ? (
+                <Text variant="caption" tone="tertiary" accessibilityElementsHidden>
+                  ·
+                </Text>
+              ) : null}
+              <Pressable
+                onPress={() => router.push({ pathname: '/search', params: { q: `#${tag}` } })}
+                hitSlop={6}
+                accessibilityRole="link"
+                accessibilityLabel={`Topic ${tag}`}
+              >
+                <Text variant="caption" tone="tertiary">
+                  {tag}
+                </Text>
+              </Pressable>
+            </React.Fragment>
+          ))}
+        </View>
+      ) : null}
       {post.video ? (
         <FeedVideo
           post={post}
@@ -283,6 +314,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
           onPressImage={(i) => router.push({ pathname: '/media', params: { postId: post.id, index: String(i) } })}
         />
       ) : null}
+      {ost ? <SoundtrackPill track={ost} /> : null}
     </View>
   );
 
@@ -303,33 +335,29 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
           <Pressable onPress={() => author && router.push(`/user/${author.handle}`)} accessibilityRole="link" accessibilityLabel={`${author?.displayName ?? 'Unknown'} profile`} hitSlop={6}>
             <Avatar uri={author?.avatarUrl} avatarPath={author?.avatarPath} name={author?.displayName ?? '?'} size="md" />
           </Pressable>
-          <View style={{ flex: 1 }}>
+          <View style={{ flex: 1, gap: 2 }}>
             <View style={styles.nameRow}>
               <Text variant="titleSmall" numberOfLines={1} onPress={() => author && router.push(`/user/${author.handle}`)}>
                 {author?.displayName ?? 'Unknown'}
               </Text>
               <VerificationSeal tier={author?.verificationTier} verified={author?.verified} size={15} />
               {author?.awards?.some((a) => a.serialNumber != null && a.badgeId === 'founding_ten') ? (
-                <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 999, backgroundColor: 'rgba(245, 158, 11, 0.14)', borderWidth: 1, borderColor: 'rgba(245, 158, 11, 0.38)' }}>
-                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#FDE68A' }} numeric>
-                    #{author.awards.find((a) => a.badgeId === 'founding_ten')?.serialNumber}
-                  </Text>
-                </View>
+                <Text variant="caption" tone="warm" numeric style={{ fontWeight: '700' }}>
+                  #{author.awards.find((a) => a.badgeId === 'founding_ten')?.serialNumber}
+                </Text>
               ) : null}
-              <Text variant="caption" tone="tertiary">
-                @{author?.handle} · {timeAgo(post.createdAt)}
-                {post.editedAt ? ' · edited' : ''}
-              </Text>
             </View>
             <View style={styles.metaRow}>
-              <Text variant="caption" tone="secondary">
-                {TYPE_LABEL[post.type]}
+              <Text variant="caption" tone="tertiary" numberOfLines={1} style={{ flexShrink: 1 }}>
+                @{author?.handle} · {timeAgo(post.createdAt)}
+                {post.type !== 'post' ? ` · ${TYPE_LABEL[post.type]}` : ''}
+                {post.editedAt ? ' · edited' : ''}
               </Text>
               <SpoilerTag level={post.spoiler} compact />
             </View>
           </View>
           {showFollow && author ? <FollowButton kind="users" id={author.id} name={author.displayName} size="sm" /> : null}
-          <Pressable onPress={() => setMenu(true)} hitSlop={10} accessibilityRole="button" accessibilityLabel="More options" style={styles.more}>
+          <Pressable onPress={() => setMenu(true)} hitSlop={8} accessibilityRole="button" accessibilityLabel="More options" style={styles.more}>
             <Ionicons name="ellipsis-horizontal" size={20} color={colors.textSecondary} />
           </Pressable>
         </View>
@@ -412,29 +440,41 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
         <View style={styles.actions}>
           <ReactionButton targetId={post.id} counts={post.reactions} />
           <Pressable onPress={onOpenComments ?? open} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={`${post.commentCount} comments`}>
-            <Ionicons name="chatbubble-outline" size={20} color={colors.textSecondary} />
+            <Ionicons name="chatbubble-outline" size={19} color={colors.textSecondary} />
             {post.commentCount ? (
               <Text variant="label" tone="secondary" numeric>
                 {compact(post.commentCount)}
               </Text>
             ) : null}
           </Pressable>
-          <Pressable onPress={save} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={saved ? 'Unsave' : 'Save'}>
-            <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={20} color={saved ? colors.accentText : colors.textSecondary} />
+          <Pressable onPress={save} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={saved ? 'Remove bookmark' : 'Bookmark post'}>
+            <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={19} color={saved ? colors.accentText : colors.textSecondary} />
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              haptic.light();
+              setSnapshotOpen(true);
+            }}
+            hitSlop={6}
+            style={styles.action}
+            accessibilityRole="button"
+            accessibilityLabel="Save post as image"
+          >
+            <Ionicons name="camera-outline" size={20} color={colors.textSecondary} />
           </Pressable>
           {(post.video || post.images?.length) ? (
-            <Pressable onPress={download} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={toDevice ? 'Saved to device' : 'Download'} accessibilityState={{ busy: saving }}>
+            <Pressable onPress={download} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={toDevice ? 'Saved to device' : 'Download media'} accessibilityState={{ busy: saving }}>
               {saving ? (
                 <Text variant="label" tone="accent" numeric>
                   {savePct > 0 ? `${savePct}%` : '…'}
                 </Text>
               ) : (
-                <Ionicons name={toDevice ? 'download' : 'download-outline'} size={20} color={toDevice ? colors.accentText : colors.textSecondary} />
+                <Ionicons name={toDevice ? 'download' : 'download-outline'} size={19} color={toDevice ? colors.accentText : colors.textSecondary} />
               )}
             </Pressable>
           ) : null}
-          <Pressable onPress={share} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel="Share">
-            <Ionicons name="share-outline" size={20} color={colors.textSecondary} />
+          <Pressable onPress={share} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel="Share post">
+            <Ionicons name="share-outline" size={19} color={colors.textSecondary} />
           </Pressable>
         </View>
       </View>
@@ -572,7 +612,14 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
         )}
       </Sheet>
       <PostSnapshotSheet visible={snapshotOpen} onClose={() => setSnapshotOpen(false)} post={post} author={author} drama={drama} />
-      <ShareCardModal visible={shareOpen} onClose={() => setShareOpen(false)} post={post} drama={drama} author={author} />
+      <ShareCardModal
+        visible={shareOpen}
+        onClose={() => setShareOpen(false)}
+        post={post}
+        drama={drama}
+        author={author}
+        onSaveImage={() => setSnapshotOpen(true)}
+      />
     </>
   );
 }
@@ -584,7 +631,7 @@ const styles = StyleSheet.create({
   author: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 1 },
-  more: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', marginRight: -8 },
+  more: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', marginRight: -8 },
   context: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -592,11 +639,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface1,
     borderRadius: radius.sm,
     paddingVertical: 6,
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
     alignSelf: 'flex-start',
     maxWidth: '100%',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
   },
-  epChip: { backgroundColor: colors.accentSoft, paddingHorizontal: 6, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  epChip: { backgroundColor: colors.accentSoft, paddingHorizontal: 6, height: 20, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
   kindRow: { flexDirection: 'row' },
   ratingRow: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
   ratingBox: {
@@ -605,8 +654,8 @@ const styles = StyleSheet.create({
     gap: 4,
     backgroundColor: colors.warmSoft,
     paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radius.full,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
   },
   reviewShowcase: {
     flexDirection: 'row',
@@ -643,9 +692,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   recSaveBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: colors.surface3,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderStrong,
@@ -656,9 +705,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
     borderColor: colors.accent,
   },
+  quietTopicsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2 },
   tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, marginTop: -4 },
   reactionSummary: { alignSelf: 'flex-start', marginBottom: -4 },
-  actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.x1, marginTop: -4 },
+  actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.x1, marginTop: -2 },
   action: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 44, minWidth: 40, paddingHorizontal: 4 },
 });
 

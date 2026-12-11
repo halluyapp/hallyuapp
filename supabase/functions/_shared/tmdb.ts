@@ -319,13 +319,19 @@ export function statusFor(
 
   if (s === 'ended') return 'completed';
 
-  const recentFloor = addDaysIso(today, -45);
-  const activeCeiling = addDaysIso(today, 60);
+  const recentFloor = addDaysIso(today, -30);
+  const activeCeiling = addDaysIso(today, 45);
+  const legacyCutoff = addDaysIso(today, -365 * 4);
+  const isLegacyPremiere = Boolean(premiere && premiere < legacyCutoff);
+
+  if (nextAir && nextAir >= addDaysIso(today, -7) && nextAir <= activeCeiling) {
+    return 'airing';
+  }
 
   if (
-    (nextAir && nextAir >= addDaysIso(today, -7) && nextAir <= activeCeiling) ||
-    (s === 'returning series' &&
-      ((lastAir && lastAir >= recentFloor) || (!lastAir && premiere && premiere >= addDaysIso(today, -60))))
+    s === 'returning series' &&
+    !isLegacyPremiere &&
+    ((lastAir && lastAir >= recentFloor) || (!lastAir && premiere && premiere >= addDaysIso(today, -45)))
   ) {
     return 'airing';
   }
@@ -334,7 +340,7 @@ export function statusFor(
     return 'upcoming';
   }
 
-  if (!s && premiere && premiere >= addDaysIso(today, -45)) {
+  if (!s && premiere && premiere >= addDaysIso(today, -30)) {
     return 'airing';
   }
 

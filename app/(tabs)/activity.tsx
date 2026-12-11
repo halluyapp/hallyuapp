@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, SectionList, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, SectionList, StyleSheet, View } from 'react-native';
 import { FollowButton } from '../../components/drama/FollowButton';
 import { Avatar } from '../../components/ui/Avatar';
 import { useTabBarMotion } from '../../components/navigation/TabBarMotion';
@@ -24,6 +24,7 @@ import { useAuth } from '../../lib/auth';
 import { dayLabel, timeAgo } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
 import { Notification, NotificationGroup } from '../../lib/model';
+import { buildFullPostExcerpt, resolveNotificationFullBody } from '../../lib/notificationFormat';
 import { getState } from '../../lib/store';
 import { adoptLocal, adoptNotifications } from '../../lib/sync';
 
@@ -31,7 +32,7 @@ type Tab = 'all' | NotificationGroup;
 
 const GROUP_LABEL: Record<NotificationGroup, string> = { social: 'Social', drama: 'Dramas', mentions: 'Mentions', system: 'System' };
 
-/** Activity — grouped, calm, actionable. Not an unread-number graveyard. */
+/** Activity — grouped, calm, actionable. Full unclipped content & one-tap cleanup. */
 export default function Activity() {
   const router = useRouter();
   const tabBar = useTabBarMotion();
@@ -101,38 +102,81 @@ export default function Activity() {
     }
   };
 
-  const items = useMemo(() => state.notifications.filter((n) => tab === 'all' || n.group === tab).sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [state.notifications, tab]);
+  const items = useMemo(
+    () =>
+      state.notifications
+        .filter((n) => tab === 'all' || n.group === tab)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [state.notifications, tab],
+  );
   const sections = useMemo(() => {
     const map = new Map<string, Notification[]>();
     for (const n of items) {
       const k = dayLabel(n.createdAt);
-      const label = ['Today', 'Yesterday'].includes(k) ? k : new Date(n.createdAt) > new Date(Date.now() - 7 * 86_400_000) ? 'This week' : 'Earlier';
+      const label = ['Today', 'Yesterday'].includes(k)
+        ? k
+        : new Date(n.createdAt) > new Date(Date.now() - 7 * 86_400_000)
+          ? 'This week'
+          : 'Earlier';
       map.set(label, [...(map.get(label) ?? []), n]);
     }
     return [...map.entries()].map(([title, data]) => ({ title, data }));
   }, [items]);
-  const counts = useMemo(() => ({ all: state.notifications.filter((n) => !n.read).length, social: state.notifications.filter((n) => !n.read && n.group === 'social').length, drama: state.notifications.filter((n) => !n.read && n.group === 'drama').length, mentions: state.notifications.filter((n) => !n.read && n.group === 'mentions').length, system: state.notifications.filter((n) => !n.read && n.group === 'system').length }), [state.notifications]);
+  const counts = useMemo(
+    () => ({
+      all: state.notifications.filter((n) => !n.read).length,
+      social: state.notifications.filter((n) => !n.read && n.group === 'social').length,
+      drama: state.notifications.filter((n) => !n.read && n.group === 'drama').length,
+      mentions: state.notifications.filter((n) => !n.read && n.group === 'mentions').length,
+      system: state.notifications.filter((n) => !n.read && n.group === 'system').length,
+    }),
+    [state.notifications],
+  );
 
-  const describe = (n: Notification): { text: string; sub?: string; icon: keyof typeof Ionicons.glyphMap; go: () => void } => {
+  const describe = (
+    n: Notification,
+  ): { text: string; sub?: string; fullSub?: string; icon: keyof typeof Ionicons.glyphMap; go: () => void } => {
     const actors = (n.actorIds ?? []).map((a) => getUser(a)).filter(Boolean);
-    const names = actors.length > 2 ? `${actors[0]!.displayName}, ${actors[1]!.displayName} and ${actors.length - 2} others` : actors.map((a) => a!.displayName).join(' and ');
+    const names =
+      actors.length > 2
+        ? `${actors[0]!.displayName}, ${actors[1]!.displayName} and ${actors.length - 2} others`
+        : actors.map((a) => a!.displayName).join(' and ');
     const post = getPost(n.postId);
     const drama = getDrama(n.dramaId);
     const col = getCollection(n.collectionId);
-    const snippet = post ? (post.title ?? post.body).slice(0, 60) : undefined;
+    const { preview, full } = buildFullPostExcerpt(post);
     switch (n.kind) {
       case 'reaction':
-        return { text: `${names} reacted to your ${post?.type ?? 'post'}`, sub: snippet, icon: 'heart-outline', go: () => post && router.push(`/post/${post.id}`) };
+        return {
+          text: `${names} reacted to your ${post?.type ?? 'post'}`,
+          sub: preview ?? n.body,
+          fullSub: full ?? n.body,
+          icon: 'heart-outline',
+          go: () => post && router.push(`/post/${post.id}`),
+        };
       case 'comment':
-        return { text: `${names} commented on your ${post?.type ?? 'post'}`, sub: snippet, icon: 'chatbubble-outline', go: () => post && router.push(`/post/${post.id}`) };
+        return {
+          text: `${names} commented on your ${post?.type ?? 'post'}`,
+          sub: n.body ?? preview,
+          fullSub: n.body ?? full,
+          icon: 'chatbubble-outline',
+          go: () => post && router.push(`/post/${post.id}`),
+        };
       case 'reply':
-        return { text: `${names} replied to you`, sub: snippet, icon: 'arrow-undo-outline', go: () => post && router.push({ pathname: '/post/[id]', params: { id: post.id, commentId: n.commentId ?? '' } }) };
+        return {
+          text: `${names} replied to you`,
+          sub: n.body ?? preview,
+          fullSub: n.body ?? full,
+          icon: 'arrow-undo-outline',
+          go: () => post && router.push({ pathname: '/post/[id]', params: { id: post.id, commentId: n.commentId ?? '' } }),
+        };
       case 'mention': {
         const isDm = Boolean(n.deepLink?.startsWith('/messages'));
         if (n.title) {
           return {
             text: n.title,
-            sub: n.body ?? snippet,
+            sub: n.body ?? preview,
+            fullSub: n.body ?? full,
             icon: isDm ? 'chatbubble-ellipses-outline' : 'sparkles-outline',
             go: () => {
               if (n.deepLink) router.push(n.deepLink as never);
@@ -143,7 +187,8 @@ export default function Activity() {
         }
         return {
           text: `${names} mentioned you`,
-          sub: snippet ?? n.body,
+          sub: n.body ?? preview,
+          fullSub: n.body ?? full,
           icon: 'at-outline',
           go: () => {
             if (post) router.push(`/post/${post.id}`);
@@ -152,19 +197,50 @@ export default function Activity() {
         };
       }
       case 'follow':
-        return { text: `${names} started following you`, icon: 'person-add-outline', go: () => actors[0] && router.push(`/user/${actors[0]!.handle}`) };
+        return {
+          text: `${names} started following you`,
+          sub: actors[0]?.bio,
+          fullSub: actors[0]?.bio,
+          icon: 'person-add-outline',
+          go: () => actors[0] && router.push(`/user/${actors[0]!.handle}`),
+        };
       case 'episode_live':
-        return { text: `${drama?.title} · Episode ${n.episode} just aired`, sub: 'The room is live — join the conversation', icon: 'radio-outline', go: () => drama && router.push(`/episode/${drama.id}/${drama.seasons.at(-1)?.number ?? 1}/${n.episode}`) };
+        return {
+          text: `${drama?.title} · Episode ${n.episode} just aired`,
+          sub: 'The room is live — join the conversation',
+          fullSub: n.body ?? 'The room is live — join the conversation.',
+          icon: 'radio-outline',
+          go: () => drama && router.push(`/episode/${drama.id}/${drama.seasons.at(-1)?.number ?? 1}/${n.episode}`),
+        };
       case 'episode_aired':
-        return { text: `${drama?.title} · Episode ${n.episode} is out`, sub: 'Mark it watched when you’re done', icon: 'play-circle-outline', go: () => drama && router.push(`/episode/${drama.id}/${drama.seasons.at(-1)?.number ?? 1}/${n.episode}`) };
+        return {
+          text: `${drama?.title} · Episode ${n.episode} is out`,
+          sub: 'Mark it watched when you’re done',
+          fullSub: n.body ?? 'Mark it watched when you’re done.',
+          icon: 'play-circle-outline',
+          go: () => drama && router.push(`/episode/${drama.id}/${drama.seasons.at(-1)?.number ?? 1}/${n.episode}`),
+        };
       case 'drama_trending':
-        return { text: `${drama?.title} is trending`, sub: 'See what the fandom is saying', icon: 'trending-up-outline', go: () => drama && router.push(`/drama/${drama.id}`) };
+        return {
+          text: `${drama?.title} is trending`,
+          sub: 'See what the fandom is saying',
+          fullSub: n.body ?? 'See what the fandom is saying.',
+          icon: 'trending-up-outline',
+          go: () => drama && router.push(`/drama/${drama.id}`),
+        };
       case 'collection_saved':
-        return { text: `${names} followed your collection “${col?.title ?? ''}”`, icon: 'albums-outline', go: () => col && router.push(`/collection/${col.id}`) };
+        return {
+          text: `${names} followed your collection “${col?.title ?? ''}”`,
+          sub: col?.description,
+          fullSub: col?.description,
+          icon: 'albums-outline',
+          go: () => col && router.push(`/collection/${col.id}`),
+        };
       default:
         return {
           text: n.title ?? 'Hallyu',
           sub: n.body,
+          fullSub: n.body,
           icon: n.deepLink === '/events' ? 'flame-outline' : 'information-circle-outline',
           go: () => {
             if (n.deepLink) router.push(n.deepLink as never);
@@ -176,18 +252,49 @@ export default function Activity() {
 
   const opened = openId ? state.notifications.find((n) => n.id === openId) : undefined;
   const openedInfo = opened ? describe(opened) : undefined;
+  const openedFullBody = opened ? resolveNotificationFullBody(opened, openedInfo?.sub, openedInfo?.fullSub) : undefined;
 
   if (guest) {
     return (
       <Screen header={<TopBar mode="root" title="Activity" large />}>
-        <EmptyState icon="notifications-outline" title="Your activity lives here" body="Reactions, replies, episode nights and mentions — once you join." actionLabel="Join Hallyu" onAction={() => router.push('/(auth)/welcome')} />
+        <EmptyState
+          icon="notifications-outline"
+          title="Your activity lives here"
+          body="Reactions, replies, episode nights and mentions — once you join."
+          actionLabel="Join Hallyu"
+          onAction={() => router.push('/(auth)/welcome')}
+        />
       </Screen>
     );
   }
 
   return (
-    <Screen header={<TopBar mode="root" title="Activity" large right={state.notifications.length ? <IconButton icon="ellipsis-horizontal" label="Notification options" onPress={() => setMenuOpen(true)} /> : null} />}>
-      <Segmented scrollable items={[{ key: 'all', label: 'All', dot: counts.all > 0 }, { key: 'social', label: 'Social', dot: counts.social > 0 }, { key: 'drama', label: 'Dramas', dot: counts.drama > 0 }, { key: 'mentions', label: 'Mentions', dot: counts.mentions > 0 }, { key: 'system', label: 'System', dot: counts.system > 0 }]} value={tab} onChange={setTab} />
+    <Screen
+      header={
+        <TopBar
+          mode="root"
+          title="Activity"
+          large
+          right={
+            state.notifications.length ? (
+              <IconButton icon="ellipsis-horizontal" label="Notification options" onPress={() => setMenuOpen(true)} />
+            ) : null
+          }
+        />
+      }
+    >
+      <Segmented
+        scrollable
+        items={[
+          { key: 'all', label: 'All', dot: counts.all > 0 },
+          { key: 'social', label: 'Social', dot: counts.social > 0 },
+          { key: 'drama', label: 'Dramas', dot: counts.drama > 0 },
+          { key: 'mentions', label: 'Mentions', dot: counts.mentions > 0 },
+          { key: 'system', label: 'System', dot: counts.system > 0 },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
       <SectionList
         refreshControl={refresh.control}
         onScroll={tabBar.onScroll}
@@ -261,16 +368,52 @@ export default function Activity() {
             {section.title}
           </Text>
         )}
-        ListEmptyComponent={<EmptyState icon="notifications-off-outline" title={tab === 'mentions' ? 'No mentions yet' : tab === 'drama' ? 'No episode news yet' : 'All quiet'} body={tab === 'drama' ? 'Follow airing dramas with notifications on and episode nights will show up here.' : tab === 'mentions' ? 'When someone @mentions or replies to you, it lands here.' : 'New reactions, replies and episode nights will appear here.'} actionLabel={tab === 'drama' ? 'Find airing dramas' : undefined} onAction={() => router.push('/schedule')} />}
+        ListEmptyComponent={
+          <EmptyState
+            icon="notifications-off-outline"
+            title={tab === 'mentions' ? 'No mentions yet' : tab === 'drama' ? 'No episode news yet' : 'All quiet'}
+            body={
+              tab === 'drama'
+                ? 'Follow airing dramas with notifications on and episode nights will show up here.'
+                : tab === 'mentions'
+                  ? 'When someone @mentions or replies to you, it lands here.'
+                  : 'New reactions, replies and episode nights will appear here.'
+            }
+            actionLabel={tab === 'drama' ? 'Find airing dramas' : undefined}
+            onAction={() => router.push('/schedule')}
+          />
+        }
         renderItem={({ item: n }) => {
           const d = describe(n);
           const actor = n.actorIds?.[0] ? getUser(n.actorIds[0]) : undefined;
           const drama = getDrama(n.dramaId);
           return (
-            <Pressable onPress={() => { dispatch({ type: 'readNotifications', id: n.id }); d.go(); }} onLongPress={() => { haptic.select(); dispatch({ type: 'readNotifications', id: n.id }); setOpenId(n.id); }} delayLongPress={350} style={({ pressed }) => [styles.row, !n.read ? styles.unread : null, pressed ? { backgroundColor: colors.surface2 } : null]} accessibilityRole="button" accessibilityLabel={`${n.read ? '' : 'Unread. '}${d.text}${d.sub ? `. ${d.sub}` : ''}. ${timeAgo(n.createdAt)}`}>
-              {actor ? <Avatar uri={actor.avatarUrl} name={actor.displayName} size="md" /> : drama ? <Poster drama={drama} width={40} rounded={6} /> : <View style={styles.sysIcon}><Ionicons name={d.icon} size={20} color={colors.textPrimary} /></View>}
-              <View style={{ flex: 1 }}>
-                <Text variant="bodySmall" numberOfLines={3}>
+            <Pressable
+              onPress={() => {
+                dispatch({ type: 'readNotifications', id: n.id });
+                d.go();
+              }}
+              onLongPress={() => {
+                haptic.select();
+                dispatch({ type: 'readNotifications', id: n.id });
+                setOpenId(n.id);
+              }}
+              delayLongPress={320}
+              style={({ pressed }) => [styles.row, !n.read ? styles.unread : null, pressed ? { backgroundColor: colors.surface2 } : null]}
+              accessibilityRole="button"
+              accessibilityLabel={`${n.read ? '' : 'Unread. '}${d.text}${d.sub ? `. ${d.sub}` : ''}. ${timeAgo(n.createdAt)}`}
+            >
+              {actor ? (
+                <Avatar uri={actor.avatarUrl} name={actor.displayName} size="md" />
+              ) : drama ? (
+                <Poster drama={drama} width={40} rounded={6} />
+              ) : (
+                <View style={styles.sysIcon}>
+                  <Ionicons name={d.icon} size={20} color={colors.textPrimary} />
+                </View>
+              )}
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="bodySmall" numberOfLines={3} style={!n.read ? { color: colors.textPrimary } : undefined}>
                   {d.text}
                 </Text>
                 {d.sub ? (
@@ -282,40 +425,101 @@ export default function Activity() {
                   {timeAgo(n.createdAt)} · {GROUP_LABEL[n.group]}
                 </Text>
               </View>
-              {n.kind === 'follow' && actor && (n.actorIds?.length ?? 0) === 1 ? (
-                <FollowButton kind="users" id={actor.id} name={actor.displayName} size="sm" />
-              ) : (
+              <View style={styles.rowActions}>
+                {n.kind === 'follow' && actor && (n.actorIds?.length ?? 0) === 1 ? (
+                  <FollowButton kind="users" id={actor.id} name={actor.displayName} size="sm" />
+                ) : null}
                 <Pressable
-                  onPress={() => { dispatch({ type: 'readNotifications', id: n.id }); setOpenId(n.id); }}
-                  hitSlop={10}
+                  onPress={() => {
+                    haptic.select();
+                    dispatch({ type: 'readNotifications', id: n.id });
+                    setOpenId(n.id);
+                  }}
+                  hitSlop={6}
                   accessibilityRole="button"
-                  accessibilityLabel="Show full notification"
-                  style={styles.kindIcon}
+                  accessibilityLabel={`Read full notification or delete: ${d.text}`}
+                  style={({ pressed }) => [styles.rowMoreBtn, pressed ? { backgroundColor: colors.surface3 } : null]}
                 >
-                  <Ionicons name="ellipsis-horizontal" size={14} color={!n.read ? colors.accentText : colors.textTertiary} />
+                  <Ionicons name="ellipsis-horizontal" size={16} color={!n.read ? colors.accentText : colors.textTertiary} />
                 </Pressable>
-              )}
+              </View>
             </Pressable>
           );
         }}
       />
 
-      <Sheet visible={Boolean(opened)} onClose={() => setOpenId(null)} title={openedInfo?.text ?? 'Notification'} subtitle={opened ? `${timeAgo(opened.createdAt)} · ${GROUP_LABEL[opened.group]}` : undefined}>
-        {openedInfo?.sub || opened?.body ? (
-          <Text variant="body" tone="secondary" selectable style={{ paddingHorizontal: space.margin, paddingBottom: space.x3 }}>
-            {opened?.body && opened.body.length > (openedInfo?.sub?.length ?? 0) ? opened.body : openedInfo?.sub}
-          </Text>
-        ) : null}
-        <SheetRow icon="open-outline" label="Open" onPress={() => { const go = openedInfo?.go; setOpenId(null); go?.(); }} />
-        <SheetRow icon="trash-outline" label="Delete notification" tone="danger" onPress={() => { if (opened) dispatch({ type: 'deleteNotifications', ids: [opened.id] }); setOpenId(null); toast.show({ message: 'Notification deleted' }); }} />
+      <Sheet
+        visible={Boolean(opened)}
+        onClose={() => setOpenId(null)}
+        title="Notification"
+        subtitle={opened ? `${timeAgo(opened.createdAt)} · ${GROUP_LABEL[opened.group]}` : undefined}
+      >
+        <ScrollView style={styles.detailScroll} contentContainerStyle={styles.detailContent}>
+          {openedInfo?.text ? (
+            <Text variant="title" selectable style={{ marginBottom: space.x2 }}>
+              {openedInfo.text}
+            </Text>
+          ) : null}
+          {openedFullBody ? (
+            <Text variant="body" tone="secondary" selectable style={{ lineHeight: 24 }}>
+              {openedFullBody}
+            </Text>
+          ) : null}
+        </ScrollView>
+        <SheetRow
+          icon="open-outline"
+          label="Open"
+          onPress={() => {
+            const go = openedInfo?.go;
+            setOpenId(null);
+            go?.();
+          }}
+        />
+        <SheetRow
+          icon="trash-outline"
+          label="Delete notification"
+          tone="danger"
+          onPress={() => {
+            if (opened) dispatch({ type: 'deleteNotifications', ids: [opened.id] });
+            setOpenId(null);
+            haptic.light();
+            toast.show({ message: 'Notification deleted' });
+          }}
+        />
       </Sheet>
 
       <Sheet visible={menuOpen} onClose={() => setMenuOpen(false)} title="Notifications">
-        <SheetRow icon="checkmark-done-outline" label="Mark all as read" disabled={!counts.all} onPress={() => { dispatch({ type: 'readNotifications', group: 'all' }); setMenuOpen(false); }} />
+        <SheetRow
+          icon="checkmark-done-outline"
+          label="Mark all as read"
+          disabled={!counts.all}
+          onPress={() => {
+            dispatch({ type: 'readNotifications', group: 'all' });
+            setMenuOpen(false);
+          }}
+        />
         {tab !== 'all' ? (
-          <SheetRow icon="trash-outline" label={`Delete all ${GROUP_LABEL[tab]}`} tone="danger" onPress={() => { dispatch({ type: 'deleteNotifications', group: tab }); setMenuOpen(false); toast.show({ message: `${GROUP_LABEL[tab]} notifications deleted` }); }} />
+          <SheetRow
+            icon="trash-outline"
+            label={`Delete all ${GROUP_LABEL[tab]}`}
+            tone="danger"
+            onPress={() => {
+              dispatch({ type: 'deleteNotifications', group: tab });
+              setMenuOpen(false);
+              haptic.light();
+              toast.show({ message: `${GROUP_LABEL[tab]} notifications deleted` });
+            }}
+          />
         ) : null}
-        <SheetRow icon="trash-bin-outline" label="Delete all notifications" tone="danger" onPress={() => { setMenuOpen(false); setConfirmClear(true); }} />
+        <SheetRow
+          icon="trash-bin-outline"
+          label="Delete all notifications"
+          tone="danger"
+          onPress={() => {
+            setMenuOpen(false);
+            setConfirmClear(true);
+          }}
+        />
       </Sheet>
 
       <Dialog
@@ -325,7 +529,12 @@ export default function Activity() {
         confirmLabel="Delete all"
         confirmVariant="danger"
         onCancel={() => setConfirmClear(false)}
-        onConfirm={() => { dispatch({ type: 'deleteNotifications', group: 'all' }); setConfirmClear(false); haptic.success(); toast.show({ message: 'All notifications deleted' }); }}
+        onConfirm={() => {
+          dispatch({ type: 'deleteNotifications', group: 'all' });
+          setConfirmClear(false);
+          haptic.success();
+          toast.show({ message: 'All notifications deleted' });
+        }}
       />
     </Screen>
   );
@@ -333,8 +542,37 @@ export default function Activity() {
 
 const styles = StyleSheet.create({
   sectionTitle: { paddingHorizontal: space.margin, paddingTop: space.x5, paddingBottom: space.x2 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: space.x3, paddingHorizontal: space.margin, paddingVertical: space.x3 },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
+    paddingHorizontal: space.margin,
+    paddingVertical: space.x3 + 2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.borderSubtle,
+  },
   unread: { backgroundColor: colors.surface1 },
-  sysIcon: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' },
-  kindIcon: { width: 24, height: 24, borderRadius: 12, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' },
+  sysIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x1,
+  },
+  rowMoreBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface2,
+  },
+  detailScroll: { maxHeight: 320 },
+  detailContent: { paddingHorizontal: space.margin, paddingBottom: space.x4 },
 });

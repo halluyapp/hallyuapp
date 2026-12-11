@@ -5352,6 +5352,10 @@ export type Database = {
         Args: Record<never, never>;
         Returns: boolean;
       };
+      delete_my_notifications: {
+        Args: { p_group?: Database['public']['Enums']['notification_group'] | null; p_ids?: string[] | null };
+        Returns: number;
+      };
       mark_notifications_read: {
         Args: { p_group?: Database['public']['Enums']['notification_group']; p_ids?: string[] };
         Returns: number;
@@ -5643,6 +5647,16 @@ export type Database = {
       };
       rate_title: {
         Args: { p_score: number; p_title_id: string };
+        Returns: Json;
+      };
+      send_direct_image: {
+        Args: {
+          p_caption?: string | null;
+          p_height?: number | null;
+          p_image_path: string;
+          p_recipient_handle: string;
+          p_width?: number | null;
+        };
         Returns: Json;
       };
       send_direct_message: {

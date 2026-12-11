@@ -32,6 +32,10 @@ import { Text } from '../../components/ui/Text';
 import { useToast } from '../../components/ui/Toast';
 import { TopBar } from '../../components/ui/TopBar';
 import { VideoAccessSheet } from '../../components/video/VideoAccessSheet';
+import { PhotoStudioModal } from '../../components/studio/PhotoStudioModal';
+import { OstPickerSheet } from '../../components/studio/OstPickerSheet';
+import { SoundtrackPill } from '../../components/feed/SoundtrackPill';
+import { appendOstToBody, extractOstFromBody, type OstTrack, parseOstParam } from '../../lib/api/ost';
 import { fetchVideoAccessStatus, type VideoAccessStatus } from '../../lib/api/features';
 import { colors, fonts, radius, space } from '../../constants/theme';
 import { useAuth } from '../../lib/auth';
@@ -117,14 +121,18 @@ export default function Composer() {
   const toast = useToast();
   const auth = useAuth();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ type: PostType; dramaId?: string; season?: string; episode?: string; actorId?: string; communityId?: string; draftId?: string; tag?: string; editId?: string; poll?: string }>();
+  const params = useLocalSearchParams<{ type: PostType; dramaId?: string; season?: string; episode?: string; actorId?: string; communityId?: string; draftId?: string; tag?: string; editId?: string; poll?: string; ost?: string }>();
   const { state, dispatch, me, getDrama, getPost, watch } = useApp();
   const type: PostType = (CREATE_TYPES.some((t) => t.type === params.type) ? params.type : 'post') as PostType;
   const meta = CREATE_TYPES.find((t) => t.type === type)!;
   const draft = useMemo(() => state.drafts.find((d) => d.id === params.draftId), [state.drafts, params.draftId]);
   const editing = useMemo(() => getPost(params.editId), [getPost, params.editId]);
+  const initialParsed = useMemo(() => extractOstFromBody(draft?.body ?? editing?.body ?? ''), [draft?.body, editing?.body]);
 
-  const [body, setBody] = useState(draft?.body ?? editing?.body ?? (params.tag ? `#${params.tag} ` : ''));
+  const [body, setBody] = useState(initialParsed.textWithoutOst || (params.tag ? `#${params.tag} ` : ''));
+  const [ostTrack, setOstTrack] = useState<OstTrack | null>(() => parseOstParam(params.ost) ?? initialParsed.ost);
+  const [ostPickerOpen, setOstPickerOpen] = useState(false);
+  const [studioIndex, setStudioIndex] = useState<number | null>(null);
   const [title, setTitle] = useState(draft?.title ?? editing?.title ?? '');
   const [kind, setKind] = useState<DiscussionKind>(draft?.kind ?? editing?.kind ?? 'general');
   const [rating, setRating] = useState<number | undefined>(draft?.rating ?? editing?.rating);
@@ -232,7 +240,7 @@ export default function Composer() {
   if (type === 'review' && !verdict.trim()) problems.push('Write a one-line verdict.');
   if (type === 'recommendation' && !secondary) problems.push('Add the drama you’re comparing it to.');
   if (type === 'short' && !video) problems.push('Add a video.');
-  if (type !== 'review' && type !== 'short' && !body.trim() && !images.length && !video && !(pollOpen && pollQuestion.trim())) problems.push('Write something.');
+  if (type !== 'review' && type !== 'short' && !body.trim() && !images.length && !video && !ostTrack && !(pollOpen && pollQuestion.trim())) problems.push('Write something.');
   if (body.length > bodyLimit) problems.push(`Body is ${body.length - bodyLimit} over the limit.`);
   if (spoiler !== 'none' && !drama) problems.push('Spoiler levels need a drama attached.');
   const canPost = problems.length === 0 && !posting;
@@ -381,8 +389,10 @@ export default function Composer() {
             myVote: null,
           }
         : undefined;
+    const rawText = (body.trim() || pollQuestion.trim()).trim();
+    const finalBody = appendOstToBody(rawText, ostTrack);
     const common = {
-      body: (body.trim() || pollQuestion.trim()).trim(),
+      body: finalBody,
       title: type === 'discussion' ? title.trim() : undefined,
       kind: type === 'discussion' ? kind : undefined,
       rating: type === 'review' ? rating : undefined,
@@ -1001,15 +1011,33 @@ export default function Composer() {
 
           {images.length ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.margin, gap: space.x2, marginTop: space.x2 }}>
-              {images.map((uri) => (
-                <View key={uri} style={styles.thumbWrap}>
+              {images.map((uri, idx) => (
+                <View key={`${uri}-${idx}`} style={styles.thumbWrap}>
                   <Image source={{ uri }} style={styles.thumb} contentFit="cover" accessibilityLabel="Attached image" />
-                  <Pressable onPress={() => setImages((p) => p.filter((x) => x !== uri))} style={styles.thumbRemove} accessibilityRole="button" accessibilityLabel="Remove image">
+                  <Pressable onPress={() => setImages((p) => p.filter((_, i) => i !== idx))} style={styles.thumbRemove} accessibilityRole="button" accessibilityLabel="Remove image">
                     <Ionicons name="close" size={14} color={colors.onMedia} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      haptic.select();
+                      setStudioIndex(idx);
+                    }}
+                    style={styles.thumbStudioBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit image ${idx + 1} in Hallyu Studio`}
+                  >
+                    <Ionicons name="color-wand" size={11} color="#FFFFFF" />
+                    <Text style={styles.thumbStudioLabel}>Studio</Text>
                   </Pressable>
                 </View>
               ))}
             </ScrollView>
+          ) : null}
+
+          {ostTrack ? (
+            <View style={{ paddingHorizontal: space.margin, marginTop: space.x3 }}>
+              <SoundtrackPill track={ostTrack} onRemove={() => setOstTrack(null)} />
+            </View>
           ) : null}
 
           {video && type !== 'short' ? (
@@ -1115,6 +1143,32 @@ export default function Composer() {
                 <Ionicons name={pollOpen ? 'stats-chart' : 'stats-chart-outline'} size={21} color={pollOpen ? colors.accent : colors.textPrimary} />
               </Pressable>
             ) : null}
+            {!editing && type !== 'short' ? (
+              <Pressable
+                onPress={() => {
+                  haptic.select();
+                  setOstPickerOpen(true);
+                }}
+                style={styles.tool}
+                accessibilityRole="button"
+                accessibilityLabel={ostTrack ? 'Change attached OST' : 'Add OST sound'}
+              >
+                <Ionicons name={ostTrack ? 'musical-notes' : 'musical-notes-outline'} size={21} color={ostTrack ? colors.accent : colors.textPrimary} />
+              </Pressable>
+            ) : null}
+            {!editing && images.length > 0 ? (
+              <Pressable
+                onPress={() => {
+                  haptic.select();
+                  setStudioIndex(0);
+                }}
+                style={styles.tool}
+                accessibilityRole="button"
+                accessibilityLabel="Open Hallyu Photo Studio"
+              >
+                <Ionicons name="color-wand-outline" size={21} color={colors.warm} />
+              </Pressable>
+            ) : null}
             {editing ? (
               <Text variant="caption" tone="tertiary" style={{ paddingHorizontal: space.x2 }}>
                 Media &amp; polls stay fixed once published
@@ -1174,6 +1228,27 @@ export default function Composer() {
         onClose={() => setVideoAccessOpen(false)}
         initialStatus={videoAccess}
         onStatusChange={setVideoAccess}
+      />
+      <OstPickerSheet
+        visible={ostPickerOpen}
+        initialQuery={drama?.title}
+        selectedId={ostTrack?.id}
+        onClose={() => setOstPickerOpen(false)}
+        onSelect={(track) => {
+          setOstTrack(track);
+          toast.show({ message: `Attached OST: ${track.title}`, icon: 'musical-notes', tone: 'success' });
+        }}
+      />
+      <PhotoStudioModal
+        visible={studioIndex !== null}
+        imageUri={studioIndex !== null ? (images[studioIndex] ?? null) : null}
+        dramaStampLabel={drama ? `${drama.title}${ep?.episode ? ` · EP ${ep.episode}` : ''}` : undefined}
+        onClose={() => setStudioIndex(null)}
+        onSave={(editedUri) => {
+          if (studioIndex === null) return;
+          setImages((prev) => prev.map((uri, i) => (i === studioIndex ? editedUri : uri)));
+          toast.show({ message: 'Studio edit applied', icon: 'color-wand', tone: 'success' });
+        }}
       />
       <Dialog
         visible={leaveDialog}
@@ -1263,6 +1338,8 @@ const styles = StyleSheet.create({
   thumbWrap: { width: 96, height: 120, borderRadius: radius.sm, overflow: 'hidden' },
   thumb: { width: '100%', height: '100%' },
   thumbRemove: { position: 'absolute', top: 4, right: 4, width: 22, height: 22, borderRadius: 11, backgroundColor: 'rgba(10,10,10,0.7)', alignItems: 'center', justifyContent: 'center' },
+  thumbStudioBtn: { position: 'absolute', bottom: 4, left: 4, right: 4, height: 24, borderRadius: 6, backgroundColor: 'rgba(0,0,0,0.74)', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
+  thumbStudioLabel: { color: '#FFFFFF', fontFamily: fonts.bold, fontSize: 10.5 },
   actorChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 4, paddingRight: 10, height: 32, borderRadius: 16, backgroundColor: colors.surface2 },
   mentions: { backgroundColor: colors.surface2, borderRadius: radius.md, overflow: 'hidden', marginTop: space.x2 },
   mentionRow: { flexDirection: 'row', alignItems: 'center', gap: space.x2, paddingHorizontal: space.x3, height: 40 },

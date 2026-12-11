@@ -339,7 +339,8 @@ export interface PublicThreadPromptParams {
     body: string;
     createdAt?: string | null;
   }>;
-  targetCommentId: string;
+  targetCommentId?: string | null;
+  postId?: string | null;
   targetBody: string;
   targetAuthorHandle?: string | null;
   triggerReason?: string | null;
@@ -363,23 +364,34 @@ export function formatPublicThreadPrompt(params: PublicThreadPromptParams): stri
     parts.push(`Linked Catalog Title: ${params.linkedTitle.title}${meta ? ` (${meta})` : ''}`);
   }
 
+  const targetCommentId = (params.targetCommentId ?? '').trim();
   if (params.comments.length > 0) {
     const threadLines = params.comments.slice(-15).map((c) => {
       const who = c.isStaff ? '@hallyu.ai (Nari)' : `@${c.authorHandle || 'member'}`;
-      const marker = c.id === params.targetCommentId ? ' [TARGET]' : '';
+      const marker = targetCommentId && c.id === targetCommentId ? ' [TARGET]' : '';
       return `- ${who}${marker}: ${c.body.replace(/\s+/g, ' ').slice(0, 400)}`;
     });
     parts.push(`THREAD COMMENTS (chronological):\n${wrapUntrustedContent('thread_comments', threadLines.join('\n'), 3500)}`);
   }
 
   const targetAuthor = params.targetAuthorHandle ? `@${params.targetAuthorHandle}` : 'a member';
-  parts.push(
-    `COMMENT TO REPLY TO (id=${params.targetCommentId}, by ${targetAuthor}, trigger=${params.triggerReason || 'mention'}):\n` +
-      wrapUntrustedContent('target_comment', params.targetBody, 1500),
-  );
-  parts.push(
-    `Reply directly to comment ${params.targetCommentId} using comment.reply (or inspect/research tools first if factual verification is needed). Address the user's exact question naturally with zero hashtag stuffing.`,
-  );
+  if (targetCommentId) {
+    parts.push(
+      `COMMENT TO REPLY TO (id=${targetCommentId}, by ${targetAuthor}, trigger=${params.triggerReason || 'mention'}):\n` +
+        wrapUntrustedContent('target_comment', params.targetBody, 1500),
+    );
+    parts.push(
+      `Reply directly to comment ${targetCommentId} using comment.reply (or inspect/research tools first if factual verification is needed). Address the user's exact question naturally with zero hashtag stuffing.`,
+    );
+  } else {
+    parts.push(
+      `POST MENTION TO REPLY TO (${params.postId ? `post_id=${params.postId}, ` : ''}by ${targetAuthor}, trigger=${params.triggerReason || 'post_mention'}):\n` +
+        wrapUntrustedContent('target_post', params.targetBody, 1500),
+    );
+    parts.push(
+      `Reply directly under this post as a top-level comment using comment.reply (or inspect/research tools first if factual verification is needed). Address the author's exact question naturally with zero hashtag stuffing.`,
+    );
+  }
   return parts.join('\n\n');
 }
 
