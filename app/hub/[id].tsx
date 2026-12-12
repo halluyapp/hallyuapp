@@ -1,13 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Chip, ChipRow } from '../../components/ui/Chip';
 import { Screen } from '../../components/ui/Screen';
 import { Text } from '../../components/ui/Text';
 import { TopBar } from '../../components/ui/TopBar';
 import { colors, radius, space } from '../../constants/theme';
+import { DramaRail } from '../../components/drama/DramaCard';
+import { tropeCatalogTitles } from '../../lib/api/features';
 import { FANDOMS, HUBS, TROPES, hubById } from '../../lib/fandoms';
+import type { Drama } from '../../lib/model';
 
 /**
  * A hub is a shelf that crosses worlds: Boys Love holds Thai, Korean and Japanese BL side by side.
@@ -29,11 +32,47 @@ const HUB_TROPES: Record<string, string[]> = {
   comedy: ['Comedy', 'Slice of life', 'Found family', 'Family'],
 };
 
+// Which tagger trope feeds each hub shelf. Only shelves with a real tag appear here.
+const HUB_TROPE_ID: Record<string, string> = {
+  bl: 'bl',
+  gl: 'gl',
+  fantasy: 'fantasy',
+  historical: 'historical',
+  revenge: 'revenge',
+  isekai: 'isekai',
+  school: 'school-life',
+  thriller: 'revenge',
+  romance: 'friends-to-lovers',
+  crime: 'revenge',
+  comedy: 'found-family',
+  medical: 'second-chance',
+};
+
 export default function HubScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const hub = hubById(id ?? '');
   const tropes = (hub ? HUB_TROPES[hub.id] ?? [] : []).filter((t) => (TROPES as readonly string[]).includes(t));
+  const tropeId = hub ? HUB_TROPE_ID[hub.id] : undefined;
+  const [tagged, setTagged] = useState<Drama[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    if (!tropeId) {
+      setTagged([]);
+      return;
+    }
+    void tropeCatalogTitles(tropeId, 12)
+      .then((rows) => {
+        if (alive) setTagged(rows);
+      })
+      .catch(() => {
+        if (alive) setTagged([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tropeId]);
 
   if (!hub) {
     return (
@@ -76,6 +115,22 @@ export default function HubScreen() {
             </Text>
           </Pressable>
         </View>
+
+        {tagged.length ? (
+          <View style={styles.section}>
+            <View style={styles.rowHead}>
+              <Text variant="caption" tone="tertiary" style={styles.label}>
+                Tagged titles
+              </Text>
+              <Pressable onPress={() => search(hub.query)} accessibilityRole="button">
+                <Text variant="caption" style={{ color: hub.tint }}>
+                  See all
+                </Text>
+              </Pressable>
+            </View>
+            <DramaRail dramas={tagged} size="m" />
+          </View>
+        ) : null}
 
         {tropes.length ? (
           <View style={styles.section}>
@@ -153,5 +208,6 @@ const styles = StyleSheet.create({
     marginTop: space.x1,
   },
   section: { gap: space.x2 },
+  rowHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   label: { textTransform: 'uppercase', letterSpacing: 0.6 },
 });

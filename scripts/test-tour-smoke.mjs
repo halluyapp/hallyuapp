@@ -413,7 +413,13 @@ async function main() {
 
   console.log('\n5) Skip lands on the finale; CTAs are live and wired');
   press(tour.root, 'Skip the introduction to the end');
-  ok(chapterOf(tour.root)?.startsWith('11'), `skip jumps to scene 11 (got ${chapterOf(tour.root)})`);
+  // The tier decides how many chapters play (lite 6, standard 8, full 11), so assert the last
+  // chapter on screen is the finale instead of a fixed scene number.
+  const skipChapter = chapterOf(tour.root);
+  ok(
+    /final/i.test(skipChapter ?? ''),
+    `skip jumps to the finale chapter (got ${skipChapter})`,
+  );
   await pump(40); // ≥8.2s of scene-local time → CTA cue
   sample();
   press(tour.root, 'Join Hallyu — create your account');
