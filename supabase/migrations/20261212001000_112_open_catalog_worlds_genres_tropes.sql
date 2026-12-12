@@ -35,9 +35,14 @@ create table if not exists public.tropes (
   tint        text        not null default '#E11D48',
   sort_order  smallint    not null default 0,
   created_at  timestamptz not null default now(),
-  constraint tropes_id_format check (id ~ '^[a-z][a-z0-9_]{1,40}$'),
+  constraint tropes_id_format check (id ~ '^[a-z][a-z0-9_-]{1,40}$'),
   constraint tropes_sort_order_non_negative check (sort_order >= 0)
 );
+
+-- Hyphens are legal in trope ids (enemies-to-lovers), so the check allows them.
+alter table public.tropes drop constraint if exists tropes_id_format;
+alter table public.tropes
+  add constraint tropes_id_format check (id ~ '^[a-z][a-z0-9_-]{1,40}$');
 
 comment on table public.tropes is
   'Cross-world tropes (BL, GL, enemies to lovers, …). lib/fandoms.ts HUBS is the client mirror.';
