@@ -340,7 +340,7 @@ export default function Explore() {
               <Chip
                 label={h.label}
                 tone={h.primary ? 'accent' : 'default'}
-                onPress={() => router.push({ pathname: '/search', params: { q: h.query } })}
+                onPress={() => router.push(`/hub/${h.id}`)}
               />
             )}
           />

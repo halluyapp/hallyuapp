@@ -183,6 +183,7 @@ export default function RootLayout() {
                 <Stack.Screen name="diary" />
                 <Stack.Screen name="tracker" />
                 <Stack.Screen name="shelf" />
+                <Stack.Screen name="library" />
                 <Stack.Screen name="import" />
                 <Stack.Screen name="admin" />
                 <Stack.Screen name="operator" />

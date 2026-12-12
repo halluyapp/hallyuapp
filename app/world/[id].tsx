@@ -99,7 +99,7 @@ export default function WorldScreen() {
         <View style={{ padding: space.margin }}>
           <Text variant="title">That isn’t a Hallyu world.</Text>
           <Text variant="body" tone="secondary" style={{ marginTop: space.x2 }}>
-            Hallyu has four: {FANDOMS.map((f) => f.label).join(', ')}.
+            Hallyu has {FANDOMS.length} worlds: {FANDOMS.map((f) => f.label).join(', ')}.
           </Text>
         </View>
       </Screen>
