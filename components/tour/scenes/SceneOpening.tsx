@@ -152,7 +152,8 @@ export function SceneOpening() {
         </Animated.View>
 
         <View style={styles.worlds}>
-          {FANDOMS.slice(0, 5).map((f, i) => (
+          {/* Exactly four pills: the cue list supplies four opacity/rise drivers. */}
+          {FANDOMS.slice(0, 4).map((f, i) => (
             <Animated.View
               key={f.id}
               style={[
