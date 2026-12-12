@@ -33,6 +33,7 @@ import { SeasonalHero } from '../../components/seasonal/SeasonalHero';
 import { Snowfall } from '../../components/seasonal/Snowfall';
 import { colors, fonts, radius, sizes, space } from '../../constants/theme';
 import { reportError } from '../../lib/analytics';
+import { feedPageSize, listWindow } from '../../lib/deviceTier';
 import { fetchConversations, fetchHallyuEvents, type HallyuLiveEvent, subscribeDirectMessages } from '../../lib/api/features';
 import { fetchHomeDiscovery } from '../../lib/api/homeDiscovery';
 import { useAuth } from '../../lib/auth';
@@ -54,7 +55,7 @@ import {
 } from '../../lib/selectors';
 import { getState } from '../../lib/store';
 import { onTabReTap } from '../../lib/tabEvents';
-import { adoptLocal, refreshSocialFeed } from '../../lib/sync';
+import { adoptLocal, loadMoreSocialFeed, refreshSocialFeed } from '../../lib/sync';
 
 type Row =
   | { key: string; kind: 'post'; post: Post; reason?: string }
@@ -106,8 +107,12 @@ function Home() {
   const viewport = useViewabilityTracker<Row>((r) =>
     r.kind === 'post' && r.post.video ? r.post.id : null,
   );
+  // Server cursor for the timeline. When the backend is reachable, "load more" asks for the next
+  // page instead of re-slicing what is already on the device.
+  const cursorRef = useRef<string | null>(null);
+  const [serverHasMore, setServerHasMore] = useState(false);
   const refreshFeed = useCallback(async () => {
-    await refreshSocialFeed(
+    const page = await refreshSocialFeed(
       {
         getState,
         apply: (patch) => adoptLocal({ type: 'hydrate', state: patch }),
@@ -117,6 +122,8 @@ function Home() {
       },
       tab === 'following' ? 'following' : 'latest',
     );
+    cursorRef.current = page.nextCursor;
+    setServerHasMore(page.hasMore);
   }, [tab]);
   const { control: refreshControl, error: refreshError, onRefresh: pull } = useRefresh('home', refreshFeed);
   const reduceMotion = useReduceMotion(state.prefs.reduceMotion);
@@ -145,8 +152,10 @@ function Home() {
     if (guest || backend.status !== 'connected') return;
     const controller = new AbortController();
     void fetchHomeDiscovery(controller.signal).catch(() => {});
+    // Pull the first server page once so the timeline has a real cursor to continue from.
+    void refreshFeed().catch((err) => reportError('home.refreshFeed', err));
     return () => controller.abort();
-  }, [guest, backend.status]);
+  }, [guest, backend.status, refreshFeed]);
 
   const tonightCount = useMemo(
     () =>
@@ -238,18 +247,41 @@ function Home() {
     };
   }, [guest, state.profile.id]);
 
-  const PAGE = 12;
+  // Page size follows the device: a weak phone mounts fewer rows and fetches fewer posts.
+  const PAGE = useMemo(() => feedPageSize(), []);
+  const windowing = useMemo(() => listWindow(), []);
   const [page, setPage] = useState(1);
   const [paging, setPaging] = useState(false);
-  const hasMore = feed.length > page * PAGE;
-  const loadMore = useCallback(() => {
-    if (!hasMore || paging) return;
+  const localHasMore = feed.length > page * PAGE;
+  const hasMore = localHasMore || serverHasMore;
+  const loadMore = useCallback(async () => {
+    if (paging || !hasMore) return;
     setPaging(true);
-    setTimeout(() => {
+    try {
+      const cursor = cursorRef.current;
+      if (cursor && !localHasMore) {
+        const next = await loadMoreSocialFeed(
+          {
+            getState,
+            apply: (patch) => adoptLocal({ type: 'hydrate', state: patch }),
+            addPosts: (posts) => {
+              for (const post of posts) adoptLocal({ type: 'addPost', post });
+            },
+          },
+          tab === 'following' ? 'following' : 'latest',
+          cursor,
+        );
+        cursorRef.current = next.nextCursor;
+        setServerHasMore(next.hasMore);
+      }
       setPage((p) => p + 1);
+    } catch (err) {
+      reportError('home.loadMore', err);
+      setServerHasMore(false);
+    } finally {
       setPaging(false);
-    }, 350);
-  }, [hasMore, paging]);
+    }
+  }, [hasMore, paging, localHasMore, tab]);
 
   const pillY = useRef(new Animated.Value(-60)).current;
   useEffect(() => {
@@ -595,8 +627,8 @@ function Home() {
         refreshControl={React.cloneElement(refreshControl, { onRefresh })}
         onEndReached={loadMore}
         onEndReachedThreshold={0.6}
-        initialNumToRender={6}
-        windowSize={7}
+        initialNumToRender={windowing.initialNumToRender}
+        windowSize={windowing.windowSize}
         removeClippedSubviews
         ListFooterComponent={
           hasMore || paging ? (

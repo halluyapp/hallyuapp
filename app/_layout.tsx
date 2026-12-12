@@ -196,11 +196,21 @@ export default function RootLayout() {
                     animation: 'slide_from_bottom',
                   }}
                 />
-                <Stack.Screen
-                  name="shorts"
+                                <Stack.Screen name="shorts"
                   options={{
                     presentation: 'fullScreenModal',
                     animation: 'fade',
+                  }}
+                />
+                {/* The tour is a full-screen film. It MUST be registered: an unregistered
+                    route still resolves, but it inherits the default push animation and no
+                    presentation policy, which made the route feel like a broken screen. */}
+                <Stack.Screen
+                  name="tour"
+                  options={{
+                    presentation: 'fullScreenModal',
+                    animation: 'fade',
+                    gestureEnabled: false,
                   }}
                 />
                 <Stack.Screen

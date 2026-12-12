@@ -29,7 +29,13 @@ export interface TourScene {
   readonly id: string;
   /** Human label used by the progress bar's accessibility labels. */
   readonly label: string;
+  /** Script length. Playback may run this faster (see `speed`), never slower. */
   readonly durationMs: number;
+  /**
+   * Playback speed for the current quality tier. All cue times below stay in script time, so a
+   * scene played at 1.35 shows exactly the same moments, just sooner. 1 = the full film.
+   */
+  readonly speed?: number;
   readonly narration?: TourNarration;
   readonly cues: readonly TourCue[];
   /** Local ms from which the stage allows pointer events (the finale CTA). */
@@ -45,13 +51,23 @@ const cap = (text: string, at: number, msPerChar = 70, pad = 600): TourNarration
   end: at + text.length * msPerChar + pad,
 });
 
+export type TourQuality = 'lite' | 'standard' | 'full';
+
+/**
+ * The film, in script time. Quality tiers pick a subset and a playback speed, so a weak phone
+ * gets a short film without any scene losing its choreography.
+ *
+ *   lite     6 scenes · ~76 s · low-end phones
+ *   standard 8 scenes · ~1 min 45 s · most phones, web
+ *   full     11 scenes · ~3 min · tablets, desktop, "Watch full film"
+ */
 export const TOUR_SCENES: readonly TourScene[] = [
   {
     id: 'opening',
     label: 'The Hallyu Opening',
     durationMs: 16_000,
     narration: cap(
-      'Every story creates a connection. Every episode gives us something to talk about. Welcome to Hallyu, one community bringing four entertainment worlds together.',
+      'Every story creates a connection. Every episode gives us something to talk about. Welcome to Hallyu — one community for every drama you love.',
       900,
     ),
     camera: { from: 1, to: 1.04, fromMs: 0, toMs: 16_000 },
@@ -275,7 +291,7 @@ export const TOUR_SCENES: readonly TourScene[] = [
     id: 'finale',
     label: 'The final Hallyu experience',
     durationMs: 20_000,
-    narration: cap('Four worlds. One community. Your stories, your people, your Hallyu.', 1_000),
+    narration: cap('Every genre. Every story. One community. Your stories, your people, your Hallyu.', 1_000),
     camera: { from: 1, to: 1.02, fromMs: 0, toMs: 20_000 },
     interactiveFrom: 8_200,
     cues: [
@@ -300,12 +316,49 @@ export const SCENE_STARTS: readonly number[] = TOUR_SCENES.reduce<number[]>((acc
 
 export const TOTAL_DURATION_MS: number = SCENE_STARTS[SCENE_STARTS.length - 1]! + TOUR_SCENES[TOUR_SCENES.length - 1]!.durationMs;
 
+/** Which chapters each quality tier plays, in order. */
+export const TOUR_QUALITY_SCENES: Record<TourQuality, readonly string[]> = {
+  lite: ['opening', 'feed', 'create', 'comments', 'explore', 'finale'],
+  standard: ['opening', 'onboarding', 'feed', 'create', 'comments', 'explore', 'profile', 'finale'],
+  full: TOUR_SCENES.map((s) => s.id),
+};
+
+/** Playback speed per tier. Cue times stay in script time, so nothing is skipped. */
+export const TOUR_QUALITY_SPEED: Record<TourQuality, number> = { lite: 1.35, standard: 1.2, full: 1 };
+
+/** The chapters for a tier, each carrying its tier speed. */
+export function tourScenesFor(quality: TourQuality): TourScene[] {
+  const keep = TOUR_QUALITY_SCENES[quality];
+  const speed = TOUR_QUALITY_SPEED[quality];
+  return TOUR_SCENES.filter((s) => keep.includes(s.id)).map((s) => ({ ...s, speed }));
+}
+
+/** Real time a scene takes on screen. */
+export function realDurationMs(scene: TourScene): number {
+  return scene.durationMs / (scene.speed ?? 1);
+}
+
 export function sceneIndexAt(elapsedMs: number): number {
   const t = Math.max(0, elapsedMs);
   for (let i = TOUR_SCENES.length - 1; i >= 0; i--) {
     if (t >= SCENE_STARTS[i]!) return i;
   }
   return 0;
+}
+
+/** Real start offsets for a chosen set of chapters (quality tiers play a subset). */
+export function realStartsFor(scenes: readonly TourScene[]): number[] {
+  let acc = 0;
+  return scenes.map((s) => {
+    const start = acc;
+    acc += realDurationMs(s);
+    return start;
+  });
+}
+
+/** Total real length of a chosen set of chapters. */
+export function realTotalMs(scenes: readonly TourScene[]): number {
+  return scenes.reduce((sum, s) => sum + realDurationMs(s), 0);
 }
 
 /** How many cues of a scene are active at its local time (cues are written in ascending order). */

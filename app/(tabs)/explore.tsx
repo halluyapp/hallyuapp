@@ -45,8 +45,8 @@ function useDramas(run: (signal: AbortSignal) => Promise<Drama[]>, deps: unknown
 }
 
 /**
- * Explore — authoritative discovery across all four Hallyu worlds:
- * K-Dramas, C-Dramas, Anime, and Hollywood.
+ * Explore — authoritative discovery across every Hallyu world, from K-Dramas and Anime to
+ * Thai, Japanese, Taiwanese, Pinoy, Indian, Turkish, Latin, European and Global titles.
  */
 export default function Explore() {
   const router = useRouter();
@@ -344,9 +344,9 @@ export default function Explore() {
 
         <View style={styles.section}>
           <SectionHeader
-            eyebrow="Fandoms"
-            title="Four worlds, one community"
-            subtitle="Hallyu shows you all four at once. Step into one when that is what you want."
+            eyebrow="Worlds"
+            title="Every world, one community"
+            subtitle="Every drama industry in one feed. Step into a world when that is what you want."
             actionLabel="Fandom rooms"
             onAction={() => router.push('/communities')}
           />
@@ -649,7 +649,9 @@ export default function Explore() {
 
         {rails.wall.length > 0 ? (
           <View style={styles.section}>
-            <SectionHeader eyebrow="Discover" title="The wall" subtitle="More standouts across all four worlds" />
+            <SectionHeader             eyebrow="Discover"
+            title="The wall"
+            subtitle="More standouts from every world" />
             <FlatList
               data={rails.wall}
               keyExtractor={(d) => d.id}

@@ -18,7 +18,8 @@ import { easeOutCubic, progress } from '../tourScript';
 import { useTourClock, useTourFrame } from '../tourClock';
 import { CueRing, cueWindow, useTypedText } from '../ui/bits';
 
-const MODEL_LABEL = NARI_MODELS[0]!.label;
+/** Guarded: an empty model list must not crash the scene (module-scope access used to). */
+const MODEL_LABEL = NARI_MODELS[0]?.label ?? 'Hallyu AI';
 
 const FILTERS = [
   { id: 'original', label: 'Original', swatch: '#2E2E36' },

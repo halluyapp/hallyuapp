@@ -46,14 +46,15 @@ export function SceneFeed() {
     contentOpacity.setValue(1 - push * 0.35);
   });
 
-  // Reaction pop when the simulated tap lands.
+  // Reaction pop when the simulated tap lands. This value is JS-driven end to end
+  // (setValue + spring on the same driver) so it never mixes drivers — that mix crashed Android.
   React.useEffect(() => {
     if (!reacted || reduceMotion) {
       reactPop.setValue(1);
       return;
     }
     reactPop.setValue(0.72);
-    Animated.spring(reactPop, { toValue: 1, useNativeDriver: true, friction: 5, tension: 260 }).start();
+    Animated.spring(reactPop, { toValue: 1, useNativeDriver: false, friction: 5, tension: 260 }).start();
   }, [reacted, reactPop, reduceMotion]);
 
   return (
@@ -77,7 +78,7 @@ export function SceneFeed() {
 
       <View style={styles.chips}>
         <Chip label="All" size="sm" selected />
-        {FANDOMS.map((f) => (
+        {FANDOMS.slice(0, 4).map((f) => (
           <Chip key={f.id} label={f.short} size="sm" />
         ))}
       </View>

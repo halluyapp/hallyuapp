@@ -164,6 +164,26 @@ export function worldOf(drama: Pick<Drama, 'format'>): FandomId | null {
     case 'hollywood-series':
     case 'hollywood-movie':
       return 'hollywood';
+    case 'thai-drama':
+      return 'thai';
+    case 'japanese-drama':
+      return 'japanese';
+    case 'taiwanese-drama':
+      return 'taiwanese';
+    case 'philippine-drama':
+      return 'philippine';
+    case 'indian-series':
+      return 'indian';
+    case 'turkish-drama':
+      return 'turkish';
+    case 'latin-drama':
+      return 'latin';
+    case 'european-series':
+    case 'european-movie':
+      return 'european';
+    case 'intl-series':
+    case 'intl-movie':
+      return 'international';
     default:
       return null;
   }
@@ -174,6 +194,15 @@ const WORLD_LABEL: Record<FandomId, string> = {
   cdrama: 'C-Drama',
   anime: 'Anime',
   hollywood: 'Hollywood',
+  thai: 'Thai',
+  japanese: 'J-Drama',
+  taiwanese: 'Taiwanese',
+  philippine: 'Pinoy',
+  indian: 'Indian',
+  turkish: 'Turkish',
+  latin: 'Latin',
+  european: 'European',
+  international: 'Global',
 };
 
 export interface VibeContext {

@@ -152,7 +152,7 @@ export function SceneOpening() {
         </Animated.View>
 
         <View style={styles.worlds}>
-          {FANDOMS.map((f, i) => (
+          {FANDOMS.slice(0, 5).map((f, i) => (
             <Animated.View
               key={f.id}
               style={[
@@ -169,9 +169,9 @@ export function SceneOpening() {
         </View>
 
         <Animated.View style={{ opacity: tagOpacity, transform: [{ translateY: tagRise.interpolate({ inputRange: [0, 1], outputRange: [0, 16] }) }], marginTop: space.x6 }}>
-          <Text style={styles.tagline}>One Community. Four Worlds.</Text>
+          <Text style={styles.tagline}>One Community. Every World.</Text>
           <Text variant="caption" tone="tertiary" align="center" style={{ marginTop: space.x2 }}>
-            K-Drama · C-Drama · Anime · Hollywood
+            Every drama · every genre · every language
           </Text>
         </Animated.View>
       </View>
