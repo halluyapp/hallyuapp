@@ -28,7 +28,7 @@ import { formatDramaStatusLabel, getCatalogYears, isGenuinelyAiring } from '../.
 import { discoverCatalogTitles } from '../../lib/api/features';
 import { compact } from '../../lib/format';
 import { exploreWatchLinks } from '../../lib/whereToWatch';
-import { FANDOMS, fandomById } from '../../lib/fandoms';
+import { FANDOMS, HUBS, fandomById } from '../../lib/fandoms';
 import { haptic, Loadable, useApp, useCatalogHealth, useLayout, useLoad, useNetwork } from '../../lib/hooks';
 import { useToast } from '../../components/ui/Toast';
 import { Actor, Drama, FandomId, GENRES } from '../../lib/model';
@@ -327,6 +327,22 @@ export default function Explore() {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
             renderItem={({ item: f }) => <Chip label={`${f.flag} ${f.short}`} onPress={() => router.push(`/world/${f.id}`)} />}
+          />
+          {/* Hubs cross worlds. BL is the flagship: a Thai BL and a Korean BL both appear here,
+              and search carries the world label on every result. */}
+          <FlatList
+            horizontal
+            data={HUBS}
+            keyExtractor={(h) => h.id}
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
+            renderItem={({ item: h }) => (
+              <Chip
+                label={h.label}
+                tone={h.primary ? 'accent' : 'default'}
+                onPress={() => router.push({ pathname: '/search', params: { q: h.query } })}
+              />
+            )}
           />
           {quickTags.length > 0 ? (
             <FlatList
