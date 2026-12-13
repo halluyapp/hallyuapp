@@ -80,9 +80,13 @@ export interface ClipModel {
   chromaKey?: { on: boolean; color: string; tolerance: number } | null;
 }
 
+export type KeyframeEase = 'linear' | 'smooth' | 'snap';
+
 export interface OverlayKeyframe {
   /** Absolute ms from project start. */
   atMs: number;
+  /** Interpolation INTO this keyframe. */
+  ease?: KeyframeEase;
   x?: number;
   y?: number;
   scale?: number;
@@ -97,6 +101,7 @@ export interface OverlayStyle {
   stroke?: string;
   strokeWidth?: number;
   shadow?: boolean;
+  italic?: boolean;
   boxColor?: string | null;
   align: 'left' | 'center' | 'right';
 }
@@ -140,6 +145,8 @@ export interface AudioTrackModel {
 
 export interface StudioProject {
   v: 1;
+  /** Cut name shown in the editor header ("Untitled Cut" by default). */
+  name?: string;
   ratio: StudioRatio;
   quality: '720p' | '1080p';
   fps: 30;

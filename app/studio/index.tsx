@@ -1,28 +1,49 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { CreateSheet, CREATE_TYPES } from '../../components/create/CreateSheet';
-import { Poster } from '../../components/ui/Poster';
 import { Screen } from '../../components/ui/Screen';
 import { Text } from '../../components/ui/Text';
-import { TopBar } from '../../components/ui/TopBar';
 import { colors, radius, space } from '../../constants/theme';
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
+import { loadStudioDraft, type StudioDraft } from '../../lib/studio/drafts';
+import { updateStudioProject } from '../../lib/studio/session';
+
+/** Emoji per classic post type, as shown in the locked hub mockup. */
+const CHIP_EMOJI: Record<string, string> = {
+  reaction: '😍',
+  post: '📝',
+  discussion: '💬',
+  review: '⭐',
+  recommendation: '👍',
+  short: '🎬',
+};
 
 /**
- * Hallyu Cut — the studio hub the Create tab opens.
- *
- * One hero door into the cut flow (Record / Gallery), the six classic post types as
- * secondary doors (the existing CreateSheet), and device-local drafts — video drafts
- * first, because a cut in progress is the most expensive thing to lose.
+ * Hallyu Cut — the studio hub the Create tab opens, rebuilt to the locked mockup:
+ * clapper header + Drafts pill, the red-glow New Cut hero with Record/Gallery doors,
+ * emoji "Start a post" chips, and a horizontal Drafts rail where a saved cut comes
+ * back first (thumb, duration badge, red play).
  */
 export default function StudioHub() {
   const router = useRouter();
   const { state, getDrama } = useApp();
   const [classic, setClassic] = useState(false);
+  const [cutDraft, setCutDraft] = useState<StudioDraft | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    loadStudioDraft().then((d) => {
+      if (alive) setCutDraft(d);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const drafts = [...state.drafts].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
 
@@ -31,35 +52,102 @@ export default function StudioHub() {
     router.push({ pathname: '/studio/capture', params: { mode } });
   };
 
+  const resumeCut = () => {
+    if (!cutDraft) return;
+    haptic.light();
+    updateStudioProject(() => cutDraft.project);
+    router.push('/studio/edit');
+  };
+
+  const draftDuration = (d: StudioDraft) => {
+    const total = d.project.clips.reduce((sum, c) => sum + (c.outMs - c.inMs) / c.speed, 0);
+    const t = Math.max(0, Math.round(total / 1000));
+    return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+  };
+
   return (
-    <Screen header={<TopBar mode="stack" title="Hallyu Cut" right={<Pressable onPress={() => { haptic.light(); router.push('/drafts'); }} style={styles.draftsBtn} accessibilityRole="button" accessibilityLabel="Drafts" hitSlop={8}><Ionicons name="document-text-outline" size={16} color={colors.textSecondary} /><Text variant="label" tone="secondary">Drafts</Text></Pressable>} />}>
+    <Screen
+      header={
+        <View style={styles.header}>
+          <View style={styles.brand}>
+            <View style={styles.brandMark}>
+              <Ionicons name="film-outline" size={18} color={colors.accent} />
+            </View>
+            <Text variant="titleLarge" style={styles.brandTitle}>
+              Hallyu Cut
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => {
+              haptic.light();
+              router.push('/drafts');
+            }}
+            style={styles.draftsBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Drafts"
+            hitSlop={8}
+          >
+            <Ionicons name="document-text-outline" size={16} color={colors.textSecondary} />
+            <Text variant="label" tone="secondary">
+              Drafts
+            </Text>
+          </Pressable>
+        </View>
+      }
+    >
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        {/* Hero — one clear door into the studio */}
-        <Pressable onPress={() => openCut('record')} accessibilityRole="button" accessibilityLabel="New Cut — record or import clips" style={({ pressed }) => [styles.hero, pressed && styles.heroPressed]}>
-          <LinearGradient colors={['rgba(225,29,72,0.28)', 'rgba(225,29,72,0.06)']} start={{ x: 0.1, y: 0 }} end={{ x: 0.9, y: 1 }} style={StyleSheet.absoluteFill} />
-          <View style={styles.heroCircle}>
-            <Ionicons name="add" size={30} color={colors.onAccent} />
-          </View>
-          <Text variant="titleLarge" style={styles.heroTitle}>
-            New Cut
-          </Text>
-          <Text variant="body" tone="secondary" style={styles.heroSub}>
-            Record a take or import from your gallery — then cut it on a real timeline.
-          </Text>
-          <View style={styles.heroActions}>
-            <View style={styles.heroBtn}>
-              <Ionicons name="videocam-outline" size={18} color={colors.textPrimary} />
-              <Text variant="label">Record</Text>
+        {/* Hero — red glow behind, record circle straddling the card edge */}
+        <View style={styles.heroWrap}>
+          <LinearGradient
+            colors={['rgba(225,29,72,0.55)', 'rgba(225,29,72,0.12)', 'transparent']}
+            locations={[0, 0.55, 1]}
+            style={styles.heroGlow}
+            pointerEvents="none"
+          />
+          <Pressable
+            onPress={() => openCut('record')}
+            accessibilityRole="button"
+            accessibilityLabel="New Cut — record or import clips"
+            style={({ pressed }) => [styles.hero, pressed && styles.heroPressed]}
+          >
+            <Text variant="titleLarge" style={styles.heroTitle}>
+              New Cut
+            </Text>
+            <Text variant="bodySmall" tone="secondary" style={styles.heroSub}>
+              Record a take or import from your gallery
+            </Text>
+            <View style={styles.heroActions}>
+              <Pressable
+                onPress={() => openCut('record')}
+                style={({ pressed }) => [styles.heroBtn, pressed && { backgroundColor: 'rgba(255,255,255,0.14)' }]}
+                accessibilityRole="button"
+                accessibilityLabel="Record"
+              >
+                <Ionicons name="videocam" size={17} color="#fff" />
+                <Text variant="label" style={styles.heroBtnText}>
+                  Record
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => openCut('gallery')}
+                style={({ pressed }) => [styles.heroBtn, pressed && { backgroundColor: 'rgba(255,255,255,0.14)' }]}
+                accessibilityRole="button"
+                accessibilityLabel="Gallery"
+              >
+                <Ionicons name="images" size={17} color="#fff" />
+                <Text variant="label" style={styles.heroBtnText}>
+                  Gallery
+                </Text>
+              </Pressable>
             </View>
-            <View style={styles.heroBtn}>
-              <Ionicons name="images-outline" size={18} color={colors.textPrimary} />
-              <Text variant="label">Gallery</Text>
-            </View>
+          </Pressable>
+          <View style={styles.heroCircle} pointerEvents="none">
+            <Ionicons name="color-filter-outline" size={26} color="#fff" />
           </View>
-        </Pressable>
+        </View>
 
         {/* Classic doors — every existing post type stays one tap away */}
-        <Text variant="label" tone="tertiary" style={styles.section}>
+        <Text variant="titleSmall" style={styles.section}>
           Start a post
         </Text>
         <View style={styles.chips}>
@@ -75,7 +163,7 @@ export default function StudioHub() {
               accessibilityLabel={t.label}
               accessibilityHint={t.hint}
             >
-              <Ionicons name={t.icon} size={15} color={colors.textSecondary} />
+              <Text style={styles.chipEmoji}>{CHIP_EMOJI[t.type] ?? '✨'}</Text>
               <Text variant="caption" tone="secondary">
                 {t.label}
               </Text>
@@ -83,60 +171,83 @@ export default function StudioHub() {
           ))}
         </View>
 
-        {/* Drafts — cuts and posts waiting on this device */}
-        {drafts.length ? (
+        {/* Drafts — a saved cut first, then post drafts, as a horizontal rail */}
+        {cutDraft || drafts.length ? (
           <>
-            <View style={styles.sectionRow}>
-              <Text variant="label" tone="tertiary" style={styles.section}>
-                Drafts
-              </Text>
-              <Pressable onPress={() => router.push('/drafts')} hitSlop={8} accessibilityRole="button" accessibilityLabel="See all drafts">
-                <Text variant="caption" tone="tertiary">
-                  See all
-                </Text>
-              </Pressable>
-            </View>
-            {drafts.slice(0, 3).map((d) => {
-              const meta = CREATE_TYPES.find((t) => t.type === d.type) ?? CREATE_TYPES[0]!;
-              const drama = getDrama(d.context.dramaId);
-              const preview = d.title || d.verdict || d.body || (d.images.length ? `${d.images.length} image${d.images.length > 1 ? 's' : ''}` : 'Empty draft');
-              return (
+            <Text variant="titleSmall" style={styles.section}>
+              Drafts
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.draftRail}>
+              {cutDraft ? (
                 <Pressable
-                  key={d.id}
-                  onPress={() => {
-                    haptic.light();
-                    router.push({ pathname: '/create/[type]', params: { type: d.type, draftId: d.id } });
-                  }}
-                  style={({ pressed }) => [styles.draftRow, pressed && { backgroundColor: colors.surface2 }]}
+                  onPress={resumeCut}
+                  style={({ pressed }) => [styles.cutCard, pressed && { opacity: 0.9 }]}
                   accessibilityRole="button"
-                  accessibilityLabel={`${meta.label} draft: ${preview}`}
+                  accessibilityLabel={`Continue cut ${cutDraft.project.name ?? 'Untitled Cut'}, ${draftDuration(cutDraft)}`}
                 >
-                  {drama ? (
-                    <Poster drama={drama} width={40} rounded={4} />
-                  ) : (
-                    <View style={styles.draftIcon}>
-                      <Ionicons name={meta.icon} size={18} color={colors.textSecondary} />
+                  <View style={styles.cutThumb}>
+                    {cutDraft.thumb ? (
+                      <Image source={{ uri: cutDraft.thumb }} style={StyleSheet.absoluteFill} contentFit="cover" />
+                    ) : (
+                      <View style={styles.cutThumbFallback}>
+                        <Ionicons name="film-outline" size={26} color={colors.textTertiary} />
+                      </View>
+                    )}
+                    <View style={styles.durationBadge}>
+                      <Text variant="caption" style={styles.durationText}>
+                        {draftDuration(cutDraft)}
+                      </Text>
                     </View>
-                  )}
-                  <View style={{ flex: 1 }}>
-                    <Text variant="caption" tone="secondary" numberOfLines={1}>
-                      {meta.label}
-                      {drama ? ` · ${drama.title}` : ''} · {timeAgo(d.updatedAt)}
-                    </Text>
-                    <Text variant="body" numberOfLines={1}>
-                      {preview}
-                    </Text>
                   </View>
-                  <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+                  <View style={styles.cutMeta}>
+                    <Text variant="bodySmall" numberOfLines={1} style={styles.cutName}>
+                      {cutDraft.project.name ?? 'Untitled Cut'}
+                    </Text>
+                    <Ionicons name="play" size={15} color={colors.accent} />
+                  </View>
+                  <Text variant="caption" tone="tertiary">
+                    Cut · {timeAgo(new Date(cutDraft.savedAt).toISOString())}
+                  </Text>
                 </Pressable>
-              );
-            })}
+              ) : null}
+
+              {drafts.slice(0, 4).map((d) => {
+                const preview = d.title || d.verdict || d.body || (d.images.length ? `${d.images.length} image${d.images.length > 1 ? 's' : ''}` : 'Empty draft');
+                return (
+                  <Pressable
+                    key={d.id}
+                    onPress={() => {
+                      haptic.light();
+                      router.push({ pathname: '/create/[type]', params: { type: d.type, draftId: d.id } });
+                    }}
+                    style={({ pressed }) => [styles.cutCard, pressed && { opacity: 0.9 }]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${d.type} draft: ${preview}`}
+                  >
+                    <View style={styles.cutThumb}>
+                      {d.images[0] ? (
+                        <Image source={{ uri: d.images[0] }} style={StyleSheet.absoluteFill} contentFit="cover" />
+                      ) : (
+                        <View style={styles.cutThumbFallback}>
+                          <Ionicons name="create-outline" size={24} color={colors.textTertiary} />
+                        </View>
+                      )}
+                    </View>
+                    <View style={styles.cutMeta}>
+                      <Text variant="bodySmall" numberOfLines={1} style={styles.cutName}>
+                        {preview}
+                      </Text>
+                      <Ionicons name="play" size={15} color={colors.accent} />
+                    </View>
+                    <Text variant="caption" tone="tertiary">
+                      {d.type} · {timeAgo(d.updatedAt)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
           </>
         ) : null}
-
-        <Text variant="caption" tone="tertiary" style={styles.footnote}>
-          Cuts publish through the same video pipeline as Shorts — your creator access and monthly budget apply.
-        </Text>
       </ScrollView>
 
       <CreateSheet visible={classic} onClose={() => setClassic(false)} />
@@ -145,11 +256,25 @@ export default function StudioHub() {
 }
 
 const styles = StyleSheet.create({
-  content: {
-    padding: space.x4,
-    paddingBottom: space.x8,
-    gap: space.x3,
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: space.x4,
+    paddingVertical: space.x2,
   },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: space.x2 },
+  brandMark: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.sm,
+    backgroundColor: 'rgba(225,29,72,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(225,29,72,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandTitle: { fontWeight: '800' },
   draftsBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -161,99 +286,106 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.glassBorder,
   },
+  content: { paddingHorizontal: space.x4, paddingBottom: space.x8, gap: space.x2 },
+  heroWrap: { marginTop: space.x4, marginBottom: space.x2 },
+  heroGlow: {
+    position: 'absolute',
+    left: -space.x4,
+    right: -space.x4,
+    top: -space.x6,
+    height: 190,
+    borderRadius: radius.xl,
+  },
   hero: {
+    marginTop: space.x5,
     borderRadius: radius.xl,
     backgroundColor: colors.surface1,
     borderWidth: 1,
     borderColor: 'rgba(225,29,72,0.35)',
-    padding: space.x5,
+    paddingVertical: space.x6,
+    paddingHorizontal: space.x5,
     alignItems: 'center',
-    overflow: 'hidden',
+    gap: space.x2,
   },
-  heroPressed: {
-    opacity: 0.92,
-    transform: [{ scale: 0.99 }],
-  },
+  heroPressed: { opacity: 0.94, transform: [{ scale: 0.995 }] },
   heroCircle: {
+    position: 'absolute',
+    top: 0,
+    alignSelf: 'center',
     width: 56,
     height: 56,
     borderRadius: 28,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: space.x3,
+    borderWidth: 4,
+    borderColor: '#0A0A0C',
+    shadowColor: colors.accent,
+    shadowOpacity: 0.6,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 8,
   },
-  heroTitle: {
-    fontWeight: '700',
-    marginBottom: space.x1,
-  },
-  heroSub: {
-    textAlign: 'center',
-    maxWidth: 320,
-    marginBottom: space.x4,
-  },
-  heroActions: {
-    flexDirection: 'row',
-    gap: space.x3,
-  },
+  heroTitle: { fontWeight: '800', marginTop: space.x3 },
+  heroSub: { textAlign: 'center', maxWidth: 300 },
+  heroActions: { flexDirection: 'row', gap: space.x3, marginTop: space.x4 },
   heroBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: space.x2,
-    paddingHorizontal: space.x4,
+    minWidth: 128,
+    paddingHorizontal: space.x5,
     paddingVertical: space.x3,
     borderRadius: radius.full,
-    backgroundColor: 'rgba(0,0,0,0.35)',
+    backgroundColor: 'rgba(255,255,255,0.08)',
     borderWidth: 1,
     borderColor: colors.glassBorder,
   },
-  section: {
-    marginTop: space.x3,
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    fontSize: 11,
-  },
-  sectionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  chips: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: space.x2,
-  },
+  heroBtnText: { color: '#fff' },
+  section: { marginTop: space.x5, fontWeight: '700' },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2 },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.x2,
     paddingHorizontal: space.x3,
-    paddingVertical: space.x3,
+    paddingVertical: space.x2,
     borderRadius: radius.full,
     backgroundColor: colors.surface2,
     borderWidth: 1,
     borderColor: colors.borderSubtle,
   },
-  draftRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.x3,
-    padding: space.x3,
-    borderRadius: radius.lg,
+  chipEmoji: { fontSize: 14 },
+  draftRail: { gap: space.x3, paddingVertical: space.x2, paddingRight: space.x4 },
+  cutCard: {
+    width: 168,
     backgroundColor: colors.surface1,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.borderSubtle,
+    padding: space.x2,
+    gap: space.x1,
   },
-  draftIcon: {
-    width: 40,
-    height: 40,
+  cutThumb: {
+    width: '100%',
+    height: 104,
     borderRadius: radius.sm,
-    backgroundColor: colors.surface3,
-    alignItems: 'center',
-    justifyContent: 'center',
+    overflow: 'hidden',
+    backgroundColor: colors.surface2,
+    justifyContent: 'flex-end',
   },
-  footnote: {
-    marginTop: space.x4,
-    textAlign: 'center',
+  cutThumbFallback: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  durationBadge: {
+    position: 'absolute',
+    right: 6,
+    bottom: 6,
+    backgroundColor: 'rgba(10,10,12,0.8)',
+    borderRadius: radius.xs,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
   },
+  durationText: { color: '#fff', fontSize: 11, fontWeight: '700' },
+  cutMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.x2, marginTop: 2 },
+  cutName: { flex: 1, fontWeight: '600' },
 });

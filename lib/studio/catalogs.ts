@@ -152,8 +152,9 @@ export interface TextPreset {
 
 export const TEXT_PRESETS: TextPreset[] = [
   { id: 'drama-sub', label: 'Drama Sub', color: '#FFFFFF', fontSize: 30, weight: '600', shadow: true, y: 0.86 },
-  { id: 'variety-pop', label: 'Variety Pop', color: '#FFD84D', fontSize: 34, weight: '800', stroke: '#000000', strokeWidth: 4, y: 0.24 },
+  { id: 'variety-pop', label: 'Bold Pop', color: '#FFD84D', fontSize: 34, weight: '800', stroke: '#000000', strokeWidth: 4, y: 0.24 },
   { id: 'caption-bold', label: 'Caption', color: '#FFFFFF', fontSize: 26, weight: '700', boxColor: 'rgba(0,0,0,0.55)', y: 0.78 },
+  { id: 'title', label: 'Title', color: '#FFFFFF', fontSize: 44, weight: '800', shadow: true, y: 0.42 },
   { id: 'credit', label: 'Credit', color: '#FFFFFF', fontSize: 20, weight: '500', y: 0.08 },
   { id: 'neon', label: 'Neon Sign', color: '#FF4D8D', fontSize: 32, weight: '700', shadow: true, y: 0.5 },
   { id: 'stamp', label: 'Stamp', color: '#E11D48', fontSize: 30, weight: '800', stroke: '#FFFFFF', strokeWidth: 2, y: 0.35 },
