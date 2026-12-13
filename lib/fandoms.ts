@@ -411,10 +411,45 @@ export function classifyWorldFormat(input: {
   return null;
 }
 
-/** True when a catalog record belongs to Hallyu at all. Everything does now. */
+/**
+ * True when a record's stored world label contradicts its own facts — a live-action Japanese show
+ * filed under Anime, or a Tamil/Spanish title filed under Hollywood. These were real live-DB bugs.
+ */
+export function isMislabelledWorld(d: Pick<Drama, 'mediaType' | 'format' | 'originalLanguage' | 'region' | 'genres'>): boolean {
+  if (!d.format) return false;
+  const lang = (d.originalLanguage ?? '').toLowerCase();
+  const region = (d.region ?? '').toUpperCase();
+  if (d.format === 'anime') {
+    return !d.genres.some((g) => g.toLowerCase() === 'animation');
+  }
+  if (d.format === 'hollywood-movie' || d.format === 'hollywood-series') {
+    const western = new Set(['US', 'GB', 'CA', 'AU', 'NZ', 'IE']);
+    return Boolean(lang) && lang !== 'en' && !western.has(region);
+  }
+  return false;
+}
+
+/** A record with its world label corrected from its own facts (language, country, genres). */
+export function reconcileWorldFormat<T extends Pick<Drama, 'mediaType' | 'format' | 'originalLanguage' | 'region' | 'genres'>>(d: T): T {
+  if (!isMislabelledWorld(d)) return d;
+  return {
+    ...d,
+    format: inferFormat({
+      media: d.mediaType ?? 'tv',
+      language: d.originalLanguage,
+      countries: d.region ? [d.region] : undefined,
+      genres: d.genres,
+    }),
+  };
+}
+
+/**
+ * True when a catalog record belongs to Hallyu. Open catalog: every world is welcome — only
+ * records whose world label contradicts their facts are held back (call reconcileWorldFormat
+ * first to re-file them instead of dropping them).
+ */
 export function isValidWorldDrama(d: Pick<Drama, 'mediaType' | 'format' | 'originalLanguage' | 'region' | 'genres'>): boolean {
-  // Open catalog: every record is welcome. Kept as a named check so call sites stay honest
-  // about what used to be a filter.
+  if (isMislabelledWorld(d)) return false;
   return Boolean(d.format) || Boolean(d.originalLanguage) || Boolean(d.region) || d.genres.length > 0;
 }
 

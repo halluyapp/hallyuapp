@@ -2688,6 +2688,7 @@ export type Database = {
           streaming_on: string[];
           synopsis: string | null;
           tags: string[];
+          tropes: string[];
           title: string;
           tone: string | null;
           trailer_url: string | null;
@@ -2731,6 +2732,7 @@ export type Database = {
           streaming_on?: string[];
           synopsis?: string | null;
           tags?: string[];
+          tropes?: string[];
           title: string;
           tone?: string | null;
           trailer_url?: string | null;
@@ -2774,6 +2776,7 @@ export type Database = {
           streaming_on?: string[];
           synopsis?: string | null;
           tags?: string[];
+          tropes?: string[];
           title?: string;
           tone?: string | null;
           trailer_url?: string | null;
@@ -2799,6 +2802,33 @@ export type Database = {
             referencedColumns: ['id'];
           },
         ];
+      };
+      tropes: {
+        Row: {
+          blurb: string | null;
+          created_at: string;
+          id: string;
+          label: string;
+          sort_order: number;
+          tint: string;
+        };
+        Insert: {
+          blurb?: string | null;
+          created_at?: string;
+          id: string;
+          label: string;
+          sort_order?: number;
+          tint?: string;
+        };
+        Update: {
+          blurb?: string | null;
+          created_at?: string;
+          id?: string;
+          label?: string;
+          sort_order?: number;
+          tint?: string;
+        };
+        Relationships: [];
       };
       user_preferences: {
         Row: {

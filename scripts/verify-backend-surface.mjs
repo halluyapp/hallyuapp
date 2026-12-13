@@ -72,11 +72,14 @@ function sliceFunctionBody(sql, name) {
   const start = sql.search(new RegExp(`create\\s+(or\\s+replace\\s+)?function\\s+(?:[a-z_][a-z0-9_]*\\.)?${name}\\s*\\(`, 'i'));
   if (start === -1) return '';
 
-  const bodyStart = sql.indexOf('$$', start);
-  if (bodyStart === -1) return '';
+  // Any dollar-quote tag: $$ … $$ or $fn$ … $fn$.
+  const tagMatch = /\$([a-z_][a-z0-9_]*)?\$/i.exec(sql.slice(start));
+  if (!tagMatch) return '';
+  const tag = tagMatch[0];
+  const bodyStart = start + tagMatch.index;
 
-  const bodyEnd = sql.indexOf('$$;', bodyStart + 2);
-  return sql.slice(start, bodyEnd === -1 ? Math.min(sql.length, bodyStart + 2000) : bodyEnd + 2);
+  const bodyEnd = sql.indexOf(tag, bodyStart + tag.length);
+  return sql.slice(start, bodyEnd === -1 ? Math.min(sql.length, bodyStart + 2000) : bodyEnd + tag.length);
 }
 
 const allSql = [...migrationText.values()].join('\n');

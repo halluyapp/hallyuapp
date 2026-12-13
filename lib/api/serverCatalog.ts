@@ -18,7 +18,7 @@
  */
 import { CatalogError, setHealth, type CatalogProvider } from '../catalog';
 import { getBackendAccessToken, supabase, isBackendConfigured } from './client';
-import { FANDOMS, fandomById, isValidWorldDrama } from '../fandoms';
+import { FANDOMS, fandomById, isValidWorldDrama, reconcileWorldFormat } from '../fandoms';
 import type { Actor, Drama, Episode, FandomId, MediaType } from '../model';
 
 // ── Row shapes (as returned by the backend surface) ─────────────────────────────────────────────
@@ -148,6 +148,10 @@ const statusOf = (
 };
 
 function toDrama(row: TitleRow): Drama {
+  return reconcileWorldFormat(toDramaRaw(row));
+}
+
+function toDramaRaw(row: TitleRow): Drama {
   seedTitleMeta([row]);
   const mediaType = row.media_type ?? 'tv';
   const nextOrPremiere =

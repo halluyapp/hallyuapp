@@ -71,14 +71,20 @@ test('World classification rejects Japanese live-action from Anime and non-Weste
   // US/JP English live-action co-production (e.g. Street Fighter) -> Hollywood film, NOT Anime
   assert.equal(classifyWorldFormat({ media: 'movie', language: 'en', countries: ['US', 'JP'], genres: ['Action'] }), 'hollywood-movie');
 
-  // Real production bugs previously seen in live DB:
+  // Real production bugs previously seen in live DB — open catalog: each lands in its own world,
+  // never in Anime or Hollywood.
   // 1) Japanese live-action series (Merry Berry Love) & live-action film (Look Back)
-  assert.equal(classifyWorldFormat({ media: 'tv', language: 'ja', countries: ['JP'], genres: ['Comedy', 'Romance'] }), null);
-  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Melodrama'] }), null);
+  assert.equal(classifyWorldFormat({ media: 'tv', language: 'ja', countries: ['JP'], genres: ['Comedy', 'Romance'] }), 'japanese-drama');
+  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Melodrama'] }), 'japanese-drama');
   // 2) Foreign non-Western titles previously dumped into Hollywood (Tamil, Spanish, Portuguese)
-  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }), null);
-  assert.equal(classifyWorldFormat({ media: 'tv', language: 'es', countries: ['ES'], genres: ['Thriller'] }), null);
-  assert.equal(classifyWorldFormat({ media: 'tv', language: 'pt', countries: ['BR'], genres: ['Comedy'] }), null);
+  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }), 'indian-series');
+  assert.equal(classifyWorldFormat({ media: 'tv', language: 'es', countries: ['ES'], genres: ['Thriller'] }), 'latin-drama');
+  assert.equal(classifyWorldFormat({ media: 'tv', language: 'pt', countries: ['BR'], genres: ['Comedy'] }), 'latin-drama');
+
+  // Stored labels that contradict the facts are re-filed, not dropped.
+  const { reconcileWorldFormat } = fandomMod;
+  assert.equal(reconcileWorldFormat(sampleDrama({ format: 'anime', originalLanguage: 'ja', region: 'JP', genres: ['Comedy', 'Romance'] })).format, 'japanese-drama');
+  assert.equal(reconcileWorldFormat(sampleDrama({ format: 'hollywood-movie', mediaType: 'movie', originalLanguage: 'ta', region: 'IN', genres: ['Action'] })).format, 'indian-series');
 
   assert.equal(
     isValidWorldDrama(sampleDrama({ format: 'anime', originalLanguage: 'ja', region: 'JP', genres: ['Comedy', 'Romance'] })),
