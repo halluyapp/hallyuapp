@@ -9,10 +9,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts, motion, radius, shadows, sizes, space } from '../../constants/theme';
 import { haptic, useApp, useLayout, useReduceMotion, useRequireMember } from '../../lib/hooks';
 import { springs } from '../../lib/motion';
-import { emitTabReTap, getActiveComposerContext, type TabRouteName } from '../../lib/tabEvents';
+import { emitTabReTap, type TabRouteName } from '../../lib/tabEvents';
 import { Avatar } from '../ui/Avatar';
 import { Text } from '../ui/Text';
-import { CreateSheet } from '../create/CreateSheet';
 import { useTabBarMotion } from './TabBarMotion';
 
 type TabKey = 'index' | 'explore' | 'create' | 'activity' | 'you';
@@ -27,15 +26,14 @@ const TABS: { key: TabKey; label: string; icon: keyof typeof Ionicons.glyphMap; 
 
 /**
  * Floating frosted pill (spec 3.1): hovering 16px above the safe area, frosted dark glass fill + border,
- * shadow-2. Single-tap on Create opens the contextual CreateSheet immediately; long-press jumps straight
- * to quick post. Re-tapping an active tab smooth-scrolls its screen back to the top.
+ * shadow-2. Single-tap on Create opens the Hallyu Cut studio; long-press jumps straight
+ * to the classic quick post composer. Re-tapping an active tab smooth-scrolls its screen back to the top.
  */
 export function TabBar({ state, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const { unread, me } = useApp();
   const { wc } = useLayout();
   const require = useRequireMember();
-  const [create, setCreate] = useState(false);
   const [flash, setFlash] = useState<TabKey | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const router = useRouter();
@@ -51,7 +49,7 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
     flashTimer.current = setTimeout(() => setFlash(null), 1500);
     if (key === 'create') {
       haptic.light();
-      require('create a post', () => setCreate(true));
+      require('create a post', () => router.push('/studio'));
       return;
     }
     const route = state.routes.find((r) => r.name === key);
@@ -116,7 +114,6 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
           {items}
         </Animated.View>
       )}
-      <CreateSheet visible={create} onClose={() => setCreate(false)} context={getActiveComposerContext()} />
     </>
   );
 }
