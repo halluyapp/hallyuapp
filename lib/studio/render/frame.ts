@@ -580,7 +580,7 @@ export function overlayStateAt(o: OverlayModel, t: number): OverlayState | null 
 
   // Keyframe fold: base → each keyframe in order → hold to the end.
   let cur: OverlayState = { ...base };
-  const points: { at: number; v: OverlayState }[] = [{ at: o.startMs, v: { ...cur } }];
+  const points: { at: number; v: OverlayState; ease?: string }[] = [{ at: o.startMs, v: { ...cur } }];
   const kfs = [...(o.keyframes ?? [])].sort((a, b) => a.atMs - b.atMs);
   for (const k of kfs) {
     cur = {
@@ -591,7 +591,7 @@ export function overlayStateAt(o: OverlayModel, t: number): OverlayState | null 
       opacity: k.opacity ?? cur.opacity,
       reveal: null,
     };
-    points.push({ at: Math.min(o.endMs, Math.max(o.startMs, k.atMs)), v: { ...cur } });
+    points.push({ at: Math.min(o.endMs, Math.max(o.startMs, k.atMs)), v: { ...cur }, ease: k.ease ?? 'smooth' });
   }
   points.push({ at: o.endMs, v: { ...cur } });
 
@@ -600,7 +600,8 @@ export function overlayStateAt(o: OverlayModel, t: number): OverlayState | null 
     const a = points[i]!;
     const b = points[i + 1]!;
     if (t >= a.at && t <= b.at) {
-      const p = b.at === a.at ? 1 : (t - a.at) / (b.at - a.at);
+      const raw = b.at === a.at ? 1 : (t - a.at) / (b.at - a.at);
+      const p = b.ease === 'linear' ? raw : b.ease === 'snap' ? (raw < 1 ? 0 : 1) : easeInOut(raw);
       state = {
         x: lerp(a.v.x, b.v.x, p),
         y: lerp(a.v.y, b.v.y, p),
@@ -695,7 +696,7 @@ function drawOverlay(ctx: CanvasRenderingContext2D, W: number, H: number, o: Ove
     const text = o.text ?? '';
     const shown = st.reveal !== null ? text.slice(0, st.reveal) : text;
     const weight = o.style?.weight ?? '600';
-    ctx.font = `${weight} ${size}px "Pretendard", "Pretendard-SemiBold", "Helvetica Neue", sans-serif`;
+    ctx.font = `${o.style?.italic ? 'italic ' : ''}${weight} ${size}px "Pretendard", "Pretendard-SemiBold", "Helvetica Neue", sans-serif`;
     ctx.textAlign = o.style?.align ?? 'center';
     ctx.textBaseline = 'middle';
     const ax = o.style?.align === 'left' ? -W * 0.4 : o.style?.align === 'right' ? W * 0.4 : 0;
