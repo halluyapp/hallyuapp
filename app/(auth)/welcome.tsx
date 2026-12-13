@@ -69,6 +69,7 @@ export default function Welcome() {
 
   const importedDramas = useSlice((s) => s.importedDramas);
   const cols = width >= 840 ? 6 : width >= 600 ? 5 : 4;
+  const heroNarrow = width < 600;
   const posterW = Math.max(88, Math.floor((width - space.margin * 2 - space.x2 * (cols - 1)) / cols));
 
   const live = useLoad(
@@ -297,127 +298,137 @@ export default function Welcome() {
             />
           </View>
 
-          {/* Top Navigation Bar */}
+          {/* Top Navigation Bar — phones get the wordmark and one Sign in; wider screens add the rest. */}
           <View style={[styles.webNav, { paddingTop: Math.max(insets.top, 18) }]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <Wordmark size={34} />
-              <View style={styles.webBetaBadge}>
-                <Text variant="overline" style={{ color: colors.accent }}>
-                  ANDROID · iOS · WEB
-                </Text>
-              </View>
+              <Wordmark size={heroNarrow ? 30 : 34} />
+              {!heroNarrow ? (
+                <View style={[styles.webBetaBadge, { backgroundColor: colors.accentSoft, borderColor: colors.accentSoft }]}>
+                  <Text variant="overline" style={{ color: colors.accentText }}>
+                    ANDROID · iOS · WEB
+                  </Text>
+                </View>
+              ) : null}
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <Button
-                label="Watch Parties"
-                variant="ghost"
-                size="sm"
-                icon="flame-outline"
-                onPress={() => {
-                  auth.continueAsGuest();
-                  router.push('/events');
-                }}
-              />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              {!heroNarrow ? (
+                <Button
+                  label="Watch Parties"
+                  variant="ghost"
+                  size="sm"
+                  icon="flame-outline"
+                  onPress={() => {
+                    auth.continueAsGuest();
+                    router.push('/events');
+                  }}
+                />
+              ) : null}
               <Button
                 label="Sign in"
                 variant="secondary"
                 size="sm"
                 onPress={() => router.push('/(auth)/sign-in')}
               />
-              <Button
-                label="Open Web App"
-                size="sm"
-                iconRight="arrow-forward"
-                onPress={() => {
-                  auth.continueAsGuest();
-                  router.replace('/(tabs)');
-                }}
-              />
+              {!heroNarrow ? (
+                <Button
+                  label="Open Web App"
+                  size="sm"
+                  iconRight="arrow-forward"
+                  onPress={() => {
+                    auth.continueAsGuest();
+                    router.replace('/(tabs)');
+                  }}
+                />
+              ) : null}
             </View>
           </View>
 
           {/* Hero Centerpiece */}
           <View style={styles.webHeroBody}>
             <View style={styles.heroLiveBadge}>
-              <View style={[styles.liveDot, { backgroundColor: colors.accent }]} />
+              <View style={[styles.liveDot, { backgroundColor: colors.accentGlow }]} />
               <Text variant="overline" style={{ color: '#FFFFFF' }}>
-                LIVE WATCH ROOMS · ZERO SPOILERS · K-DRAMA · C-DRAMA · ANIME · CINEMA
+                {heroNarrow ? 'LIVE ROOMS · ZERO SPOILERS' : 'LIVE WATCH ROOMS · ZERO SPOILERS · K-DRAMA · C-DRAMA · ANIME · CINEMA'}
               </Text>
             </View>
 
-            <Text variant="displayLarge" align="center" style={{ marginTop: space.x4, maxWidth: 780 }}>
-              Every episode night. Together.
+            <Text
+              variant="displayLarge"
+              align="center"
+              style={[{ marginTop: space.x5, maxWidth: 780 }, heroNarrow ? { fontSize: 36, lineHeight: 40, letterSpacing: -1.1 } : { fontSize: 56, lineHeight: 60, letterSpacing: -1.8 }]}
+            >
+              Every episode night.{'\n'}Together.
             </Text>
             <Text
               variant="bodyLarge"
-              tone="secondary"
               align="center"
-              style={{ marginTop: space.x3, maxWidth: 650 }}
+              style={{ marginTop: space.x4, maxWidth: 560, color: 'rgba(255,255,255,0.78)' }}
             >
-              React in real time with friends, join synchronized finale Watch Parties, lock in
-              predictions before plot twists drop, and track every show with automatic spoiler shields.
+              Live reactions, synchronized finale Watch Parties and predictions, with spoiler shields on every show you track.
             </Text>
 
-            {/* Primary Multi-Platform Install & Launch Buttons */}
-            <View style={styles.webCtaRow}>
+            {/* One clear primary action per platform, then quiet text links. */}
+            <View style={[styles.webCtaRow, heroNarrow ? styles.webCtaStack : null]}>
               <Button
-                label="Download Android APK"
+                label="Download for Android"
                 icon="logo-android"
                 size="lg"
+                block={heroNarrow}
                 onPress={() => void Linking.openURL(LATEST_UNIVERSAL_APK_CDN_URL)}
               />
               <Button
-                label="Install on iPhone / iPad"
+                label="Install on iPhone"
                 variant="secondary"
                 icon="logo-apple"
                 size="lg"
+                block={heroNarrow}
                 onPress={() => setIosGuideOpen(true)}
               />
-              <Button
-                label="Watch Interactive Tour"
-                variant="secondary"
-                icon="play-circle-outline"
-                size="lg"
-                onPress={() => router.push('/tour')}
-              />
-              <Button
-                label="Launch Web App Now"
-                variant="ghost"
-                icon="globe-outline"
-                size="lg"
+            </View>
+
+            <View style={styles.webLinkRow}>
+              <Pressable onPress={() => router.push('/tour')} hitSlop={8} accessibilityRole="link" style={styles.webLink}>
+                <Ionicons name="play-circle-outline" size={18} color={colors.textPrimary} />
+                <Text variant="label">Take the tour</Text>
+              </Pressable>
+              <View style={styles.webLinkDivider} />
+              <Pressable
                 onPress={() => {
                   auth.continueAsGuest();
                   router.replace('/(tabs)');
                 }}
-              />
+                hitSlop={8}
+                accessibilityRole="link"
+                style={styles.webLink}
+              >
+                <Ionicons name="globe-outline" size={18} color={colors.textPrimary} />
+                <Text variant="label">Use on the web</Text>
+              </Pressable>
             </View>
 
             <View style={styles.webAuthInline}>
-              <Button
-                label="Create an account"
-                variant="ghost"
-                size="sm"
-                icon="sparkles"
-                onPress={() => router.push('/(auth)/sign-up')}
-              />
-              <Text variant="caption" tone="tertiary">
-                •
+              <Text variant="caption" style={{ color: 'rgba(255,255,255,0.62)' }}>
+                New here?
               </Text>
-              <Button
-                label="I already have an account"
-                variant="ghost"
-                size="sm"
-                onPress={() => router.push('/(auth)/sign-in')}
-              />
-              <Text variant="caption" tone="tertiary">
-                •
+              <Pressable onPress={() => router.push('/(auth)/sign-up')} hitSlop={8} accessibilityRole="link">
+                <Text variant="caption" style={{ color: colors.accentText, fontFamily: fonts.semibold }}>
+                  Create an account
+                </Text>
+              </Pressable>
+              <Text variant="caption" style={{ color: 'rgba(255,255,255,0.35)' }} accessibilityElementsHidden>
+                ·
               </Text>
-              <Pressable onPress={() => void Linking.openURL(LATEST_UNIVERSAL_APK_CDN_URL)}>
-                <Text variant="caption" tone="secondary" style={{ textDecorationLine: 'underline' }}>
-                  32-bit Legacy Android APK
+              <Pressable onPress={() => router.push('/(auth)/sign-in')} hitSlop={8} accessibilityRole="link">
+                <Text variant="caption" style={{ color: 'rgba(255,255,255,0.86)', fontFamily: fonts.semibold }}>
+                  I already have an account
                 </Text>
               </Pressable>
             </View>
+            <Pressable onPress={() => void Linking.openURL(LATEST_UNIVERSAL_APK_CDN_URL)} hitSlop={6} style={{ marginTop: space.x3 }}>
+              <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)', textDecorationLine: 'underline' }}>
+                Older 32-bit Android phone? Get the legacy APK
+              </Text>
+            </Pressable>
           </View>
         </View>
 
@@ -883,9 +894,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: radius.full,
-    backgroundColor: 'rgba(15,15,18,0.8)',
+    backgroundColor: 'rgba(15,15,18,0.72)',
     borderWidth: 1,
-    borderColor: 'rgba(225,29,72,0.4)',
+    borderColor: 'rgba(255,255,255,0.12)',
   },
   webCtaRow: {
     flexDirection: 'row',
@@ -894,6 +905,10 @@ const styles = StyleSheet.create({
     gap: space.x3,
     marginTop: space.x6,
   },
+  webCtaStack: { flexDirection: 'column', alignSelf: 'center', maxWidth: 420, width: '100%' },
+  webLinkRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.x4, marginTop: space.x5 },
+  webLink: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },
+  webLinkDivider: { width: 1, height: 16, backgroundColor: 'rgba(255,255,255,0.18)' },
   webAuthInline: {
     flexDirection: 'row',
     flexWrap: 'wrap',

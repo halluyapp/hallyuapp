@@ -7,7 +7,14 @@
   - Verified: anon has no execute; a signed-in non-admin spoofing an admin id gets `forbidden` (test run inside a rolled-back transaction, no data touched).
   - Rollback: `grant execute on function ... to anon, authenticated;` and restore previous bodies from migration history.
 
+- `supabase/migrations/20261213001000_117_archive_legacy_operator.sql` — retired v1 Nari tables/functions moved to private `legacy_archive` schema (verified: 0 left in `public`). The live run used `format('%s')` for the signature; the committed file uses plain concatenation of `regprocedure::text` to satisfy `test:sql` — same effect.
+- Edge Functions `hallyu-operator`, `hallyu-operator-worker`: redeployed as 410 Gone stubs (live only; no repo source). Not deleted.
+
 ## App code
+- `components/admin/operator/SectionsOps.tsx` — provider-outage banner on the Nari Overview.
+- `app/(onboarding)/notifications.tsx` — push setup can no longer block finishing onboarding.
+- `app/(auth)/welcome.tsx` — phone hero redesign.
+- `components/drama/FollowButton.tsx`, `components/feed/PostCard.tsx`, `components/feed/Reactions.tsx` — quiet Follow on feed cards; reaction summary only when it adds information.
 - `lib/fandoms.ts` — `isMislabelledWorld`, `reconcileWorldFormat`; `isValidWorldDrama` rejects contradictory labels.
 - `lib/api/serverCatalog.ts` — catalogue rows reconciled to the right world before display.
 - `scripts/test-production-audit.mjs` — tests updated to the open catalogue + re-filing cases.

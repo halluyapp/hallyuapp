@@ -143,10 +143,12 @@ function Stagger({ index, visible, children }: { index: number; visible: boolean
 }
 
 /** Stacked glyphs + total: "♥ 💧 ⚡ 412" — the summary shown on cards. */
-export function ReactionSummary({ counts, style }: { counts: ReactionCounts; style?: StyleProp<ViewStyle> }) {
+export function ReactionSummary({ counts, style, minKinds = 1 }: { counts: ReactionCounts; style?: StyleProp<ViewStyle>; minKinds?: number }) {
   const total = reactionTotal({ reactions: counts });
   if (!total) return null;
   const top = topReactions({ reactions: counts }, 3);
+  // With a single reaction type the Like count on the action row already says everything.
+  if (top.length < minKinds) return null;
   return (
     <View style={[styles.summary, style]} accessibilityLabel={`${total} reactions, mostly ${top.join(', ')}`}>
       <View style={{ flexDirection: 'row' }}>

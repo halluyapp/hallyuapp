@@ -58,26 +58,30 @@ export default function NotificationsStep() {
         },
       },
     });
-    if (enable) {
-      if (Platform.OS === 'web') {
-        await Promise.race([
-          registerDevicePushToken(true),
-          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4500)),
-        ]);
-      } else {
-        const status = await ensureNotificationPermission();
-        if (status === 'granted') {
-          const registered = await Promise.race([
+    try {
+      if (enable) {
+        if (Platform.OS === 'web') {
+          await Promise.race([
             registerDevicePushToken(true),
             new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4500)),
           ]);
-          if (!registered) {
-            setTimeout(() => {
-              void registerDevicePushToken(true);
-            }, 3000);
+        } else {
+          const status = await ensureNotificationPermission();
+          if (status === 'granted') {
+            const registered = await Promise.race([
+              registerDevicePushToken(true),
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4500)),
+            ]);
+            if (!registered) {
+              setTimeout(() => {
+                void registerDevicePushToken(true);
+              }, 3000);
+            }
           }
         }
       }
+    } catch {
+      // Push setup must never trap someone on the last onboarding step; they can enable it later in Settings.
     }
     dispatch({ type: 'onboarding', patch: { done: true, step: 5 } });
     track('onboarding.done');

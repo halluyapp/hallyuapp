@@ -356,7 +356,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
               <SpoilerTag level={post.spoiler} compact />
             </View>
           </View>
-          {showFollow && author ? <FollowButton kind="users" id={author.id} name={author.displayName} size="sm" /> : null}
+          {showFollow && author ? <FollowButton kind="users" id={author.id} name={author.displayName} size="sm" tone="quiet" /> : null}
           <Pressable onPress={() => setMenu(true)} hitSlop={8} accessibilityRole="button" accessibilityLabel="More options" style={styles.more}>
             <Ionicons name="ellipsis-horizontal" size={20} color={colors.textSecondary} />
           </Pressable>
@@ -436,7 +436,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
 
         {/* Reaction breakdown gets its own row; keeping it beside every action clipped Like and
             Comment on narrow phones. The primary controls always remain on one reachable row. */}
-        <ReactionSummary counts={post.reactions} style={styles.reactionSummary} />
+        <ReactionSummary counts={post.reactions} style={styles.reactionSummary} minKinds={2} />
         <View style={styles.actions}>
           <ReactionButton targetId={post.id} counts={post.reactions} />
           <Pressable onPress={onOpenComments ?? open} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={`${post.commentCount} comments`}>

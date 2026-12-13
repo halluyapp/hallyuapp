@@ -64,6 +64,30 @@ export function OverviewSection({
         </Card>
       ) : null}
 
+      {(() => {
+        // A reply sweep that "completes" with no provider sends nothing, so the task counts alone
+        // can look healthy during a full AI outage. Call it out plainly.
+        const providers = overview?.providers ?? [];
+        const usable = providers.filter((p) => p.enabled && !['unavailable', 'auth_error', 'billing_error'].includes(p.health));
+        if (providers.length === 0 || usable.length > 0) return null;
+        return (
+          <Card danger>
+            <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
+              <Ionicons name="alert-circle" size={22} color={colors.danger} />
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text variant="label">Nari can't reply right now</Text>
+                <Text variant="caption" tone="secondary">
+                  No AI provider is usable ({providers
+                    .map((p) => `${p.label}: ${p.enabled ? p.health : 'disabled'}`)
+                    .join(' · ')}). Tags, comments and DMs are queued but will fail until one is restored.
+                </Text>
+              </View>
+              <ActionBtn label="Providers" tone="danger" onPress={() => onNavigate('providers')} />
+            </View>
+          </Card>
+        );
+      })()}
+
       <Card>
         <SectionTitle
           title="Operator Snapshot"

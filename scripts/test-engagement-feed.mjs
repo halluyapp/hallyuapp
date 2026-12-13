@@ -28,7 +28,7 @@ test('feed snapshots adopt engagement changes even when rank and membership stay
 
 test('post-card reaction breakdown cannot squeeze the primary action row', () => {
   const source = fs.readFileSync('components/feed/PostCard.tsx', 'utf8');
-  const summary = source.indexOf('<ReactionSummary counts={post.reactions} style={styles.reactionSummary} />');
+  const summary = source.indexOf('<ReactionSummary counts={post.reactions} style={styles.reactionSummary} minKinds={2} />');
   const actions = source.indexOf('<View style={styles.actions}>');
   assert.ok(summary >= 0 && summary < actions, 'reaction summary must be above, not inside, the action row');
   assert.equal(source.indexOf('<ReactionSummary counts={post.reactions} />'), -1);

@@ -17,10 +17,12 @@ interface FollowButtonProps {
   style?: StyleProp<ViewStyle>;
   /** Called after a follow (e.g. to offer notifications) */
   onFollowed?: () => void;
+  /** `quiet` keeps a repeated Follow (one per feed card) from shouting over the content. */
+  tone?: 'solid' | 'quiet';
 }
 
 /** One verb everywhere: Follow / Following / Requested (for private member accounts). */
-export function FollowButton({ kind, id, name, size = 'sm', block, style, onFollowed }: FollowButtonProps) {
+export function FollowButton({ kind, id, name, size = 'sm', block, style, onFollowed, tone = 'solid' }: FollowButtonProps) {
   const { isFollowing, getUser, dispatch } = useApp();
   const require = useRequireMember();
   const toast = useToast();
@@ -42,7 +44,7 @@ export function FollowButton({ kind, id, name, size = 'sm', block, style, onFoll
     <Animated.View style={[block ? { alignSelf: 'stretch' } : null, { transform: [{ scale: pulse }] }]}>
       <Button
         label={label}
-        variant={active ? 'secondary' : 'primary'}
+        variant={active ? 'secondary' : tone === 'quiet' ? 'accentSoft' : 'primary'}
         size={size}
         block={block}
         style={style}

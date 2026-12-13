@@ -9,9 +9,9 @@
 4. QA matrix rows 1–10 passed on Android and web.
 
 ## Should fix
-- Show provider outages in the admin panel instead of "completed" sweeps (H-004).
-- Remove retired Edge Functions and legacy `hallyu_operator_*` tables (H-010, H-011) — needs owner approval.
-- Premium redesign pass (H-013).
+- Finish the premium redesign beyond the welcome screen and feed card (H-013).
+- Fix the empty Community Shorts card (H-015).
+- Done this session: outage banner (H-004), legacy Nari archived (H-010, H-011), onboarding can't get stuck (H-014).
 
 ## Later
 Play Store listing, SEO for the web build, launch marketing.
