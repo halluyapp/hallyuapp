@@ -552,13 +552,13 @@ export function CaptionsSheet({ visible, onClose, project, update, currentMs = 0
         onStage: (label) => setSttStage(label),
       });
       if (ac.signal.aborted) return;
-      if (res.overlays.length === 0) {
+      if (res.captions.length === 0) {
         setSttError({ message: 'No clear speech was detected in the active audio tracks.', isAuth: false });
         return;
       }
-      update((d) => ({ ...d, overlays: [...d.overlays, ...res.overlays] }));
+      update((d) => ({ ...d, overlays: [...d.overlays, ...res.captions] }));
       toast.show({
-        message: `Generated ${res.overlays.length} auto-caption${res.overlays.length === 1 ? '' : 's'}`,
+        message: `Generated ${res.captions.length} auto-caption${res.captions.length === 1 ? '' : 's'}`,
         tone: 'success',
       });
     } catch (err) {
@@ -1009,7 +1009,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.x2,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surface2,
     paddingHorizontal: space.x3,
     paddingVertical: space.x2,
     borderRadius: radius.sm,

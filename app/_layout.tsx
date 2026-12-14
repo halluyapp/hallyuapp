@@ -15,6 +15,7 @@ import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useRef, useState } from 'react';
 import { AppState as RNAppState, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { MilestoneWatcher } from '../components/moments/MilestoneWatcher';
@@ -134,6 +135,7 @@ export default function RootLayout() {
   // now only a splash-hiding policy: Index (the branded splash screen) renders behind the native
   // splash and takes over visually, so nothing regresses while fonts finish loading.
   return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
     <SafeAreaProvider>
       <StoreProvider>
         <AuthProvider>
@@ -250,6 +252,7 @@ export default function RootLayout() {
         </AuthProvider>
       </StoreProvider>
     </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
 

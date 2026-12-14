@@ -279,8 +279,9 @@ test('ffmpegGraph and compatibility audit report procedural and PiP operations h
   assert.ok(graph.unsupported.includes('clip-crop'));
 
   const compat = auditProjectFeatures(proj);
-  assert.ok(compat.previewOnlyIds.includes('transition:heart-iris'));
-  assert.ok(compat.nativeWarnings.length > 0);
+  // Phones render through the same engine as web now — no native-only downgrades.
+  assert.deepEqual(compat.previewOnlyIds, []);
+  assert.deepEqual(compat.nativeWarnings, compat.webWarnings);
 });
 
 test('validateNariProposal rejects hallucinated clipIds, out-of-range trims, and unknown effects while preserving partial apply', () => {

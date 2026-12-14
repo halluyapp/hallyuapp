@@ -419,14 +419,18 @@ export function auditProjectCompatibility(input: {
   }
 
   if (input.hasMask) nativeWarnings.push('Shapes/radial masks export with full fidelity on Web.');
-  if (input.hasChroma) webWarnings.push('Chroma key uses canvas color keying on Web and FFmpeg colorkey on native.');
+  if (input.hasChroma) webWarnings.push('Chroma key uses canvas colour keying — check the edges in preview.');
   if (input.hasSpeedRamp) nativeWarnings.push('Custom velocity curves export accurately on Web; native uses average clip speed.');
   if (input.hasStill) nativeWarnings.push('Ken Burns motion on still images exports cleanly on Web.');
 
+  // Phones now render through the same engine as web (render-host WebView), so the
+  // old native-only downgrades no longer apply.
+  void nativeWarnings;
+  const shared = Array.from(new Set(webWarnings));
   return {
-    webWarnings: Array.from(new Set(webWarnings)),
-    nativeWarnings: Array.from(new Set(nativeWarnings)),
-    previewOnlyIds: Array.from(new Set(previewOnlyIds)),
+    webWarnings: shared,
+    nativeWarnings: shared,
+    previewOnlyIds: [],
   };
 }
 

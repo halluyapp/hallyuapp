@@ -52,6 +52,7 @@ import {
   type StudioRatio,
 } from '../../lib/studio/project';
 import { OUTRO_MS } from '../../lib/studio/render/frame';
+import { playback, usePlaying, useTimeMs } from '../../lib/studio/playback';
 import { getStudioProject, updateStudioProject, useStudioProject } from '../../lib/studio/session';
 import { clipThumb } from '../../lib/studio/thumbs';
 
@@ -109,8 +110,9 @@ export default function StudioEdit() {
   const toast = useToast();
   const project = useStudioProject();
 
-  const [timeMs, setTimeMs] = useState(0);
-  const [playing, setPlaying] = useState(false);
+  // Clock lives in the render engine; React only sees a throttled copy.
+  const timeMs = useTimeMs(30);
+  const playing = usePlaying();
   const [mutedPreview, setMutedPreview] = useState(true);
   const [splitCompare, setSplitCompare] = useState(false);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
@@ -163,32 +165,22 @@ export default function StudioEdit() {
     };
   }, []);
 
-  // Playback clock
   useEffect(() => {
-    if (!playing) return;
-    let raf = 0;
-    let last = performance.now();
-    const tick = () => {
-      const now = performance.now();
-      const dt = now - last;
-      last = now;
-      setTimeMs((t) => {
-        const nt = t + dt;
-        if (nt >= maxMs) {
-          setPlaying(false);
-          return maxMs;
-        }
-        return nt;
-      });
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [playing, maxMs]);
+    playback.setDuration(maxMs);
+  }, [maxMs]);
 
   useEffect(() => {
-    setTimeMs((t) => Math.min(t, maxMs));
-  }, [maxMs]);
+    playback.setMuted(mutedPreview);
+  }, [mutedPreview]);
+
+  useEffect(() => {
+    playback.setSplitCompare(splitCompare);
+  }, [splitCompare]);
+
+  useEffect(() => {
+    playback.reset();
+    return () => playback.pause();
+  }, []);
 
   const pushUndo = useCallback(() => {
     const cur = getStudioProject();
@@ -248,7 +240,7 @@ export default function StudioEdit() {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
       if (e.code === 'Space') {
         e.preventDefault();
-        setPlaying((p) => !p);
+        playback.toggle();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
@@ -268,15 +260,9 @@ export default function StudioEdit() {
   const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
   const selectedOverlay = project.overlays.find((o) => o.id === selectedOverlayId) ?? null;
 
-  const seek = (ms: number) => {
-    setPlaying(false);
-    setTimeMs(Math.max(0, Math.min(maxMs, ms)));
-  };
+  const seek = (ms: number) => playback.seek(Math.max(0, Math.min(maxMs, ms)));
 
-  const togglePlay = () => {
-    if (timeMs >= maxMs - 1) setTimeMs(0);
-    setPlaying((p) => !p);
-  };
+  const togglePlay = () => playback.toggle();
 
   const handleSaveDraft = async () => {
     try {

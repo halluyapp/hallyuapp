@@ -29,6 +29,7 @@ import { SPOILER_LABEL } from '../../lib/spoiler';
 import { newPost } from '../../lib/store';
 import { clearAutosaveSnapshot, deleteStudioDraft, saveStudioDraft } from '../../lib/studio/drafts';
 import { ExportError, type ExportResult } from '../../lib/studio/export/engine';
+import { RenderSurface } from '../../components/studio/stage/RenderSurface';
 import { nativeEngine } from '../../lib/studio/export/nativeEngine';
 import { checkWebStorageEstimate, validateExportedVideo, type ExportValidationResult } from '../../lib/studio/export/validateExport';
 import { webEngine } from '../../lib/studio/export/webEngine';
@@ -385,6 +386,12 @@ export default function StudioPublish() {
 
   return (
     <Screen>
+      {Platform.OS !== 'web' && project ? (
+        // Off-screen render host: phones export with the same renderer as the preview.
+        <View pointerEvents="none" style={styles.renderHost}>
+          <RenderSurface project={project} role="export" />
+        </View>
+      ) : null}
       <View style={styles.header}>
         <Pressable onPress={() => router.back()} style={styles.iconCircle} accessibilityRole="button" accessibilityLabel="Back to editor">
           <Ionicons name="chevron-back" size={22} color={colors.textPrimary} />
@@ -645,6 +652,8 @@ function Thumb({ src }: { src: string }) {
 }
 
 const styles = StyleSheet.create({
+  // Kept on-screen (tiny, near-invisible) so Android doesn't pause its animation frames.
+  renderHost: { position: 'absolute', right: 0, bottom: 0, width: 4, height: 4, opacity: 0.02, overflow: 'hidden' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
