@@ -4,9 +4,25 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PanResponder, Pressable, ScrollView, StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
 import { useSeasonal } from '../../lib/seasonal';
+import { EFFECTS } from '../../lib/studio/catalogs';
+import {
+  collectSnapTargets,
+  moveTimedWindow,
+  packTimelineLanes,
+  trimTimedWindow,
+  type SnapKind,
+  type SnapTargets,
+} from '../../lib/studio/operations';
 import { clipThumb, clipThumbPlan } from '../../lib/studio/thumbs';
 import { syntheticPeaks, waveformPeaks } from '../../lib/studio/waveform';
-import { formatDuration, type AudioTrackModel, type OverlayModel, type StudioProject, type Timeline as TimelineModel } from '../../lib/studio/project';
+import {
+  formatDuration,
+  type AudioTrackModel,
+  type OverlayModel,
+  type StudioProject,
+  type Timeline as TimelineModel,
+  type TimelineEffectModel,
+} from '../../lib/studio/project';
 import { Text } from '../ui/Text';
 
 interface Props {
@@ -15,35 +31,47 @@ interface Props {
   timeMs: number;
   selectedClipId?: string | null;
   selectedOverlayId?: string | null;
+  selectedEffectId?: string | null;
+  selectedAudioId?: string | null;
   onSelectClip: (id: string | null) => void;
   onSelectOverlay?: (id: string | null) => void;
+  onSelectEffect?: (id: string | null) => void;
+  onSelectAudio?: (id: string | null) => void;
   onSelectTransition?: (clipId: string) => void;
+  onOpenEffectsTrack?: () => void;
   onSeek: (ms: number) => void;
   onTrimStart?: () => void;
   onTrim?: (clipId: string, edge: 'in' | 'out', valueMs: number) => void;
+  onUpdateTimelineEffect?: (id: string, patch: { startMs: number; endMs: number }) => void;
+  onUpdateOverlayWindow?: (id: string, patch: { startMs: number; endMs: number }) => void;
+  onUpdateAudioWindow?: (id: string, patch: { startMs: number; durationMs: number; inMs?: number }) => void;
   onReorderClip?: (clipId: string, dir: -1 | 1) => void;
   onDuplicateClip?: (clipId: string) => void;
   onRippleDeleteClip?: (clipId: string) => void;
-  onToggleTrack?: (track: 'video' | 'overlay' | 'audio', mode: 'lock' | 'mute' | 'hide') => void;
+  onExtractClipAudio?: (clipId: string) => void;
+  onToggleTrack?: (track: 'video' | 'fx' | 'overlay' | 'audio', mode: 'lock' | 'mute' | 'hide') => void;
   style?: StyleProp<ViewStyle>;
 }
 
 const RULER_H = 22;
 const LANE_H = 74;
+const FX_ROW_H = 24;
 const OST_LANE_H = 30;
-const OVERLAY_LANE_H = 26;
+const OVERLAY_ROW_H = 24;
 const HANDLE_W = 12;
 
 const RULER_STEPS = [100, 250, 500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000];
 
+const fxNameMap = new Map(EFFECTS.map((e) => [e.id, e.label]));
+
 /**
  * Multi-track Studio Timeline:
- * - Zoom controls (0.5×–4× + Fit)
- * - Track Lock / Mute / Hide controls
- * - Ruler + Playhead
- * - Windowed filmstrip clips with trim handles, reverse/ramp/missing indicators, transition joins & quick clip bar
- * - Audio waveform lanes (Music with beat markers, Voice, SFX)
- * - Interactive Overlay / Caption / PiP / Shape lane
+ * - Zoom controls (0.5×–4× + Fit) & Track Lock / Mute / Hide controls (Video, FX, Overlays, Audio)
+ * - Ruler + Playhead + live magnetic snap vertical guide (0:00 / Cut / Playhead)
+ * - Windowed filmstrip clips with trim handles, transition joins & quick clip bar (Reorder, Duplicate, Extract Audio, Delete)
+ * - Dedicated CapCut-style Timed FX Track directly below video frames (auto-stacked rows, drag/trim, 0:00 snap)
+ * - Interactive Audio waveform lanes (Music with beat markers, Voice, SFX)
+ * - Auto-stacked interactive Overlay / Caption / PiP / Shape lanes
  */
 export function Timeline({
   project,
@@ -51,15 +79,24 @@ export function Timeline({
   timeMs,
   selectedClipId,
   selectedOverlayId,
+  selectedEffectId,
+  selectedAudioId,
   onSelectClip,
   onSelectOverlay,
+  onSelectEffect,
+  onSelectAudio,
   onSelectTransition,
+  onOpenEffectsTrack,
   onSeek,
   onTrimStart,
   onTrim,
+  onUpdateTimelineEffect,
+  onUpdateOverlayWindow,
+  onUpdateAudioWindow,
   onReorderClip,
   onDuplicateClip,
   onRippleDeleteClip,
+  onExtractClipAudio,
   onToggleTrack,
   style,
 }: Props) {
@@ -67,23 +104,36 @@ export function Timeline({
   const [width, setWidth] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [scrollX, setScrollX] = useState(0);
+  const [snapGuide, setSnapGuide] = useState<{ ms: number; kind: SnapKind } | null>(null);
 
   const total = Math.max(1, timeline.totalMs);
   const basePx = useMemo(() => Math.max(0.015, Math.min(0.14, 58_000 / total)), [total]);
   const px = basePx * zoom;
   const contentW = Math.max(width, Math.ceil(total * px) + 40);
 
+  const snapTargets = useMemo(() => collectSnapTargets(project), [project]);
+
   const selected = project.clips.find((c) => c.id === selectedClipId) ?? null;
   const selectedIdx = selected ? project.clips.findIndex((c) => c.id === selected.id) : -1;
   const videoLocked = Boolean(project.tracks?.lockedTracks?.includes('video'));
   const videoMuted = Boolean(project.tracks?.mutedTracks?.includes('video'));
+  const fxLocked = Boolean(project.tracks?.lockedTracks?.includes('fx'));
+  const fxHidden = Boolean(project.tracks?.hiddenTracks?.includes('fx'));
   const overlayLocked = Boolean(project.tracks?.lockedTracks?.includes('overlay'));
   const overlayHidden = Boolean(project.tracks?.hiddenTracks?.includes('overlay'));
+  const audioLocked = Boolean(project.tracks?.lockedTracks?.includes('audio'));
   const audioMuted = Boolean(project.tracks?.mutedTracks?.includes('audio'));
 
+  const timedEffects = useMemo(() => project.timelineEffects ?? [], [project.timelineEffects]);
   const musicTracks = project.audio.filter((a) => a.kind === 'music');
   const voiceAndSfx = project.audio.filter((a) => a.kind !== 'music');
   const overlays = project.overlays;
+
+  const fxLayout = useMemo(() => packTimelineLanes(timedEffects), [timedEffects]);
+  const fxLaneH = timedEffects.length > 0 ? Math.max(28, fxLayout.rowCount * FX_ROW_H + 4) : 26;
+
+  const overlayLayout = useMemo(() => packTimelineLanes(overlays), [overlays]);
+  const overlayLaneH = Math.max(28, overlayLayout.rowCount * OVERLAY_ROW_H + 4);
 
   const onLayout = (e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width);
   const seekFrom = (x: number) => onSeek(Math.max(0, Math.min(total, x / px)));
@@ -104,6 +154,7 @@ export function Timeline({
     return PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: () => {
         const sel = selectedRef.current;
         if (!sel) return;
@@ -158,6 +209,14 @@ export function Timeline({
                 <Ionicons name={videoMuted ? 'volume-mute' : 'volume-medium-outline'} size={12} color={videoMuted ? colors.accent : colors.textSecondary} />
               </Pressable>
               <Pressable
+                onPress={() => onToggleTrack('fx', 'hide')}
+                style={[styles.miniBtn, fxHidden && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
+                accessibilityLabel={fxHidden ? 'Show FX track' : 'Hide FX track'}
+              >
+                <Ionicons name={fxHidden ? 'eye-off' : 'sparkles-outline'} size={12} color={fxHidden ? colors.accent : colors.textSecondary} />
+                <Text variant="caption" style={styles.miniTxt}>FX</Text>
+              </Pressable>
+              <Pressable
                 onPress={() => onToggleTrack('overlay', 'hide')}
                 style={[styles.miniBtn, overlayHidden && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
                 accessibilityLabel={overlayHidden ? 'Show overlays' : 'Hide overlays'}
@@ -203,6 +262,17 @@ export function Timeline({
             Clip {selectedIdx + 1} · {formatDuration(selected.outMs - selected.inMs)}
           </Text>
           <View style={styles.barGroup}>
+            {onExtractClipAudio && !selected.still ? (
+              <Pressable
+                disabled={videoLocked}
+                onPress={() => onExtractClipAudio(selected.id)}
+                style={[styles.miniBtn, videoLocked && { opacity: 0.35 }]}
+                accessibilityLabel="Extract audio from clip"
+              >
+                <Ionicons name="musical-note-outline" size={12} color={colors.textPrimary} />
+                <Text variant="caption" style={styles.miniTxt}>Extract Audio</Text>
+              </Pressable>
+            ) : null}
             {onReorderClip ? (
               <>
                 <Pressable
@@ -385,56 +455,362 @@ export function Timeline({
             })}
           </View>
 
+          {/* CapCut-style Timed FX Track directly under video frames */}
+          {!fxHidden ? (
+            <View style={[styles.subLane, styles.fxLaneBg, { height: fxLaneH }]}>
+              {timedEffects.length === 0 ? (
+                <Pressable
+                  onPress={() => onOpenEffectsTrack?.()}
+                  style={styles.fxEmptyHint}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add timed FX strip to 0:00 intro or playhead"
+                >
+                  <Ionicons name="sparkles-outline" size={12} color="#C4B5FD" />
+                  <Text style={styles.fxEmptyTxt}>+ FX Track · Tap to add 0:00 Intro or timed FX</Text>
+                </Pressable>
+              ) : (
+                timedEffects.map((fx: TimelineEffectModel) => {
+                  const row = fxLayout.rowById[fx.id] ?? 0;
+                  const isSel = fx.id === selectedEffectId;
+                  const label = fxNameMap.get(fx.effectId) ?? fx.effectId;
+                  return (
+                    <DraggableTimelineStrip
+                      key={fx.id}
+                      id={fx.id}
+                      startMs={fx.startMs}
+                      endMs={fx.endMs}
+                      maxMs={total}
+                      minSpanMs={350}
+                      px={px}
+                      locked={fxLocked}
+                      selected={isSel}
+                      top={2 + row * FX_ROW_H}
+                      height={FX_ROW_H - 3}
+                      snapTargets={snapTargets}
+                      playheadMs={timeMs}
+                      accessibilityLabel={`FX ${label} ${(fx.startMs / 1000).toFixed(1)}s to ${(fx.endMs / 1000).toFixed(1)}s`}
+                      stripStyle={[styles.fxChip, fx.hidden && { opacity: 0.4 }]}
+                      onSelect={() => {
+                        if (fxLocked) return;
+                        onSelectEffect?.(fx.id);
+                        onSeek(fx.startMs);
+                      }}
+                      onDragStart={() => onTrimStart?.()}
+                      onChange={(s, e) => onUpdateTimelineEffect?.(fx.id, { startMs: s, endMs: e })}
+                      onSnapFeedback={(ms, kind) => setSnapGuide(kind && ms !== null ? { ms, kind } : null)}
+                    >
+                      <Ionicons name="sparkles" size={11} color="#F5F3FF" />
+                      <Text numberOfLines={1} style={styles.fxTxt}>{label}</Text>
+                      {fx.startMs === 0 ? (
+                        <View style={styles.zeroBadge}>
+                          <Text style={styles.zeroBadgeTxt}>0:00</Text>
+                        </View>
+                      ) : null}
+                    </DraggableTimelineStrip>
+                  );
+                })
+              )}
+            </View>
+          ) : null}
+
           {/* OST music lanes */}
           {musicTracks.map((m) => (
-            <AudioLane key={m.id} track={m} px={px} total={total} tone="ost" muted={audioMuted || Boolean(m.muted)} />
+            <AudioLane
+              key={m.id}
+              track={m}
+              px={px}
+              total={total}
+              tone="ost"
+              muted={audioMuted || Boolean(m.muted)}
+              locked={audioLocked}
+              selected={m.id === selectedAudioId}
+              snapTargets={snapTargets}
+              playheadMs={timeMs}
+              onSelect={() => {
+                onSelectAudio?.(m.id);
+                onSeek(m.startMs);
+              }}
+              onDragStart={() => onTrimStart?.()}
+              onUpdateWindow={(patch) => onUpdateAudioWindow?.(m.id, patch)}
+              onSnapFeedback={(ms, kind) => setSnapGuide(kind && ms !== null ? { ms, kind } : null)}
+            />
           ))}
 
           {/* Voice & SFX lanes */}
           {voiceAndSfx.map((v) => (
-            <AudioLane key={v.id} track={v} px={px} total={total} tone={v.kind === 'sfx' ? 'sfx' : 'voice'} muted={audioMuted || Boolean(v.muted)} />
+            <AudioLane
+              key={v.id}
+              track={v}
+              px={px}
+              total={total}
+              tone={v.kind === 'sfx' ? 'sfx' : 'voice'}
+              muted={audioMuted || Boolean(v.muted)}
+              locked={audioLocked}
+              selected={v.id === selectedAudioId}
+              snapTargets={snapTargets}
+              playheadMs={timeMs}
+              onSelect={() => {
+                onSelectAudio?.(v.id);
+                onSeek(v.startMs);
+              }}
+              onDragStart={() => onTrimStart?.()}
+              onUpdateWindow={(patch) => onUpdateAudioWindow?.(v.id, patch)}
+              onSnapFeedback={(ms, kind) => setSnapGuide(kind && ms !== null ? { ms, kind } : null)}
+            />
           ))}
 
-          {/* Interactive overlay / caption / shape / PiP lane */}
+          {/* Auto-stacked interactive overlay / caption / shape / PiP lanes */}
           {overlays.length && !overlayHidden ? (
-            <View style={[styles.subLane, { height: OVERLAY_LANE_H }]}>
+            <View style={[styles.subLane, { height: overlayLaneH }]}>
               {overlays.map((o) => {
+                const row = overlayLayout.rowById[o.id] ?? 0;
                 const isSel = o.id === selectedOverlayId;
                 return (
-                  <Pressable
+                  <DraggableTimelineStrip
                     key={o.id}
-                    onPress={() => {
+                    id={o.id}
+                    startMs={o.startMs}
+                    endMs={o.endMs}
+                    maxMs={total}
+                    minSpanMs={350}
+                    px={px}
+                    locked={overlayLocked}
+                    selected={isSel}
+                    top={2 + row * OVERLAY_ROW_H}
+                    height={OVERLAY_ROW_H - 3}
+                    snapTargets={snapTargets}
+                    playheadMs={timeMs}
+                    accessibilityLabel={`Select ${o.kind} overlay ${o.text ?? o.emoji ?? ''}`}
+                    stripStyle={[styles.overlayChip, { backgroundColor: overlayBg(o) }, o.hidden && { opacity: 0.45 }]}
+                    onSelect={() => {
                       if (overlayLocked) return;
                       onSelectOverlay?.(o.id);
                       onSeek(o.startMs);
                     }}
-                    style={[
-                      styles.overlayChip,
-                      {
-                        left: o.startMs * px,
-                        width: Math.max(26, (o.endMs - o.startMs) * px),
-                        backgroundColor: overlayBg(o),
-                      },
-                      isSel && { borderWidth: 2, borderColor: colors.accent },
-                      o.hidden && { opacity: 0.45 },
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Select ${o.kind} overlay ${o.text ?? o.emoji ?? ''}`}
+                    onDragStart={() => onTrimStart?.()}
+                    onChange={(s, e) => onUpdateOverlayWindow?.(o.id, { startMs: s, endMs: e })}
+                    onSnapFeedback={(ms, kind) => setSnapGuide(kind && ms !== null ? { ms, kind } : null)}
                   >
                     <Ionicons name={overlayIcon(o)} size={11} color="#1A1208" />
                     <Text numberOfLines={1} style={styles.overlayTxt}>
                       {o.text || o.emoji || o.kind}
                     </Text>
-                  </Pressable>
+                  </DraggableTimelineStrip>
                 );
               })}
             </View>
           ) : null}
 
+          {/* Magnetic Snap Guide Line */}
+          {snapGuide && snapGuide.kind ? (
+            <View
+              pointerEvents="none"
+              style={[styles.snapLine, { left: Math.max(0, snapGuide.ms * px) + space.x3 }]}
+            >
+              <View style={styles.snapBadge}>
+                <Text style={styles.snapBadgeTxt}>
+                  {snapGuide.kind === 'zero' ? '0:00 ⚡' : 'SNAP'}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
           {/* Playhead */}
-          <View pointerEvents="none" style={[styles.playhead, { left: timeMs * px, backgroundColor: colors.accent, shadowColor: colors.accent }]} />
+          <View pointerEvents="none" style={[styles.playhead, { left: timeMs * px + space.x3, backgroundColor: colors.accent, shadowColor: colors.accent }]} />
         </View>
       </ScrollView>
+    </View>
+  );
+}
+
+/* ── Draggable & Trimmable Strip Component ───────────────────────────────── */
+
+function DraggableTimelineStrip({
+  id,
+  startMs,
+  endMs,
+  maxMs,
+  minSpanMs,
+  px,
+  locked,
+  selected,
+  top,
+  height,
+  snapTargets,
+  playheadMs,
+  accessibilityLabel,
+  stripStyle,
+  onSelect,
+  onDragStart,
+  onChange,
+  onSnapFeedback,
+  children,
+}: {
+  id: string;
+  startMs: number;
+  endMs: number;
+  maxMs: number;
+  minSpanMs: number;
+  px: number;
+  locked: boolean;
+  selected: boolean;
+  top: number;
+  height: number;
+  snapTargets: SnapTargets;
+  playheadMs: number;
+  accessibilityLabel: string;
+  stripStyle: StyleProp<ViewStyle>;
+  onSelect: () => void;
+  onDragStart: () => void;
+  onChange: (nextStartMs: number, nextEndMs: number) => void;
+  onSnapFeedback: (ms: number | null, kind: SnapKind) => void;
+  children: React.ReactNode;
+}) {
+  const latestRef = useRef({
+    id,
+    startMs,
+    endMs,
+    maxMs,
+    minSpanMs,
+    px,
+    locked,
+    snapTargets,
+    playheadMs,
+    onSelect,
+    onDragStart,
+    onChange,
+    onSnapFeedback,
+  });
+  latestRef.current = {
+    id,
+    startMs,
+    endMs,
+    maxMs,
+    minSpanMs,
+    px,
+    locked,
+    snapTargets,
+    playheadMs,
+    onSelect,
+    onDragStart,
+    onChange,
+    onSnapFeedback,
+  };
+
+  const movedRef = useRef(false);
+
+  const bodyPan = useMemo(() => {
+    let originStart = 0;
+    let originEnd = 0;
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_, g) => !latestRef.current.locked && Math.abs(g.dx) > 3,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => {
+        movedRef.current = false;
+        originStart = latestRef.current.startMs;
+        originEnd = latestRef.current.endMs;
+      },
+      onPanResponderMove: (_, g) => {
+        const cur = latestRef.current;
+        if (cur.locked) return;
+        if (!movedRef.current && Math.abs(g.dx) > 4) {
+          movedRef.current = true;
+          cur.onDragStart();
+        }
+        if (!movedRef.current) return;
+        const deltaMs = g.dx / cur.px;
+        const moved = moveTimedWindow(originStart, originEnd, deltaMs, cur.maxMs, {
+          targets: cur.snapTargets,
+          playheadMs: cur.playheadMs,
+          thresholdMs: Math.max(90, Math.round(14 / Math.max(0.015, cur.px))),
+        });
+        cur.onChange(moved.startMs, moved.endMs);
+        cur.onSnapFeedback(
+          moved.snappedTo === 'zero' ? 0 : moved.snappedTo ? moved.startMs : null,
+          moved.snappedTo,
+        );
+      },
+      onPanResponderRelease: () => {
+        const cur = latestRef.current;
+        cur.onSnapFeedback(null, null);
+        if (!movedRef.current) {
+          cur.onSelect();
+        }
+      },
+      onPanResponderTerminate: () => {
+        latestRef.current.onSnapFeedback(null, null);
+      },
+    });
+  }, []);
+
+  const makeEdgePan = (edge: 'start' | 'end') => {
+    let originStart = 0;
+    let originEnd = 0;
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => !latestRef.current.locked,
+      onMoveShouldSetPanResponder: () => !latestRef.current.locked,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => {
+        const cur = latestRef.current;
+        if (cur.locked) return;
+        originStart = cur.startMs;
+        originEnd = cur.endMs;
+        cur.onDragStart();
+      },
+      onPanResponderMove: (_, g) => {
+        const cur = latestRef.current;
+        if (cur.locked) return;
+        const deltaMs = g.dx / cur.px;
+        const trimmed = trimTimedWindow(originStart, originEnd, edge, deltaMs, cur.minSpanMs, cur.maxMs, {
+          targets: cur.snapTargets,
+          playheadMs: cur.playheadMs,
+          thresholdMs: Math.max(90, Math.round(14 / Math.max(0.015, cur.px))),
+        });
+        cur.onChange(trimmed.startMs, trimmed.endMs);
+        cur.onSnapFeedback(
+          trimmed.snappedTo ? (edge === 'start' ? trimmed.startMs : trimmed.endMs) : null,
+          trimmed.snappedTo,
+        );
+      },
+      onPanResponderRelease: () => latestRef.current.onSnapFeedback(null, null),
+      onPanResponderTerminate: () => latestRef.current.onSnapFeedback(null, null),
+    });
+  };
+
+  const leftEdgePan = useMemo(() => makeEdgePan('start'), []);
+  const rightEdgePan = useMemo(() => makeEdgePan('end'), []);
+
+  const left = Math.max(0, startMs * px);
+  const stripWidth = Math.max(28, (endMs - startMs) * px);
+
+  return (
+    <View
+      {...bodyPan.panHandlers}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      style={[
+        styles.stripBase,
+        stripStyle,
+        { left, width: stripWidth, top, height },
+        selected && styles.stripSelected,
+      ]}
+    >
+      {!locked ? (
+        <View
+          {...leftEdgePan.panHandlers}
+          accessibilityLabel={`Trim start of ${accessibilityLabel}`}
+          style={[styles.edgeGrab, styles.edgeGrabLeft, selected && styles.edgeGrabSelected]}
+        />
+      ) : null}
+      <View style={styles.stripInner}>{children}</View>
+      {!locked ? (
+        <View
+          {...rightEdgePan.panHandlers}
+          accessibilityLabel={`Trim end of ${accessibilityLabel}`}
+          style={[styles.edgeGrab, styles.edgeGrabRight, selected && styles.edgeGrabSelected]}
+        />
+      ) : null}
     </View>
   );
 }
@@ -480,12 +856,28 @@ function AudioLane({
   total,
   tone,
   muted,
+  locked,
+  selected,
+  snapTargets,
+  playheadMs,
+  onSelect,
+  onDragStart,
+  onUpdateWindow,
+  onSnapFeedback,
 }: {
   track: AudioTrackModel;
   px: number;
   total: number;
   tone: 'ost' | 'voice' | 'sfx';
   muted: boolean;
+  locked: boolean;
+  selected: boolean;
+  snapTargets: SnapTargets;
+  playheadMs: number;
+  onSelect: () => void;
+  onDragStart: () => void;
+  onUpdateWindow: (patch: { startMs: number; durationMs: number; inMs?: number }) => void;
+  onSnapFeedback: (ms: number | null, kind: SnapKind) => void;
 }) {
   const [peaks, setPeaks] = useState<number[] | null>(null);
   useEffect(() => {
@@ -498,16 +890,46 @@ function AudioLane({
     };
   }, [track.uri]);
   const bars = peaks ?? syntheticPeaks(track.uri, 140);
-  const left = track.startMs * px;
-  const width = Math.max(56, Math.min(track.durationMs, total - track.startMs) * px);
+  const endMs = Math.min(Math.max(total, track.startMs + track.durationMs), track.startMs + track.durationMs);
+  const widthPx = Math.max(56, (endMs - track.startMs) * px);
   const stripStyle = tone === 'ost' ? styles.ostStrip : tone === 'sfx' ? styles.sfxStrip : styles.voiceStrip;
   const pillStyle = tone === 'ost' ? styles.ostPill : tone === 'sfx' ? styles.sfxPill : styles.voicePill;
   const icon = tone === 'ost' ? 'musical-notes' : tone === 'sfx' ? 'flash' : 'mic';
   const tag = tone === 'ost' ? 'OST' : tone === 'sfx' ? 'SFX' : 'VO';
 
   return (
-    <View style={[styles.subLane, { height: OST_LANE_H }]} pointerEvents="none">
-      <View style={[styles.audioStrip, stripStyle, { left, width }, muted && { opacity: 0.4 }]}>
+    <View style={[styles.subLane, { height: OST_LANE_H }]}>
+      <DraggableTimelineStrip
+        id={track.id}
+        startMs={track.startMs}
+        endMs={track.startMs + track.durationMs}
+        maxMs={Math.max(total, track.startMs + track.durationMs)}
+        minSpanMs={400}
+        px={px}
+        locked={locked}
+        selected={selected}
+        top={0}
+        height={OST_LANE_H}
+        snapTargets={snapTargets}
+        playheadMs={playheadMs}
+        accessibilityLabel={`${tag} ${track.label || 'audio'} ${(track.startMs / 1000).toFixed(1)}s`}
+        stripStyle={[styles.audioStrip, stripStyle, muted && { opacity: 0.4 }]}
+        onSelect={onSelect}
+        onDragStart={onDragStart}
+        onChange={(nextStart, nextEnd) => {
+          const origStart = track.startMs;
+          const origEnd = track.startMs + track.durationMs;
+          // If only start edge moved while end stayed fixed, advance source inMs cleanly
+          const trimmedStart = nextStart !== origStart && nextEnd === origEnd;
+          const deltaIn = trimmedStart ? Math.max(0, nextStart - origStart) : 0;
+          onUpdateWindow({
+            startMs: nextStart,
+            durationMs: Math.max(400, nextEnd - nextStart),
+            ...(trimmedStart ? { inMs: Math.max(0, (track.inMs ?? 0) + deltaIn) } : {}),
+          });
+        }}
+        onSnapFeedback={onSnapFeedback}
+      >
         <View style={[styles.audioPill, pillStyle]}>
           <Ionicons name={icon} size={11} color="#fff" />
           <Text style={styles.audioPillText}>{tag}</Text>
@@ -526,13 +948,12 @@ function AudioLane({
             />
           ))}
         </View>
-        {/* Beat markers */}
         {track.beatMarkersMs?.map((b, idx) => {
           const bx = b * px;
-          if (bx < 0 || bx > width) return null;
+          if (bx < 0 || bx > widthPx) return null;
           return <View key={`${b}-${idx}`} style={[styles.beatDot, { left: bx }]} />;
         })}
-      </View>
+      </DraggableTimelineStrip>
     </View>
   );
 }
@@ -639,16 +1060,62 @@ const styles = StyleSheet.create({
   handleRight: { right: -HANDLE_W + 2 },
   grip: { width: 6, height: 1.5, borderRadius: 1, backgroundColor: 'rgba(255,255,255,0.9)' },
   subLane: { position: 'relative', marginHorizontal: space.x3, marginTop: 4 },
-  audioStrip: {
+  fxLaneBg: {
+    backgroundColor: 'rgba(124, 58, 237, 0.08)',
+    borderRadius: radius.xs,
+    borderWidth: 1,
+    borderColor: 'rgba(139, 92, 246, 0.22)',
+  },
+  fxEmptyHint: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+  },
+  fxEmptyTxt: { color: '#C4B5FD', fontSize: 10, fontWeight: '600' },
+  fxChip: {
+    backgroundColor: 'rgba(124, 58, 237, 0.92)',
+    borderRadius: radius.xs,
+  },
+  fxTxt: { color: '#F5F3FF', fontSize: 10, fontWeight: '700', flexShrink: 1 },
+  zeroBadge: {
+    backgroundColor: '#FDE047',
+    borderRadius: 3,
+    paddingHorizontal: 3,
+    paddingVertical: 0.5,
+  },
+  zeroBadgeTxt: { color: '#18181B', fontSize: 8, fontWeight: '800' },
+  stripBase: {
     position: 'absolute',
-    top: 0,
-    bottom: 0,
-    borderRadius: radius.full,
+    borderRadius: radius.xs,
     flexDirection: 'row',
     alignItems: 'center',
     overflow: 'hidden',
-    paddingLeft: 4,
-    gap: 6,
+  },
+  stripSelected: {
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    zIndex: 7,
+  },
+  stripInner: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 5,
+    overflow: 'hidden',
+  },
+  edgeGrab: {
+    width: 8,
+    height: '100%',
+    backgroundColor: 'rgba(255,255,255,0.22)',
+  },
+  edgeGrabLeft: { borderRightWidth: 1, borderRightColor: 'rgba(255,255,255,0.35)' },
+  edgeGrabRight: { borderLeftWidth: 1, borderLeftColor: 'rgba(255,255,255,0.35)' },
+  edgeGrabSelected: { backgroundColor: 'rgba(255,255,255,0.65)' },
+  audioStrip: {
+    borderRadius: radius.full,
   },
   ostStrip: { backgroundColor: 'rgba(225,29,72,0.85)' },
   voiceStrip: { backgroundColor: 'rgba(80,110,160,0.85)' },
@@ -676,17 +1143,31 @@ const styles = StyleSheet.create({
     backgroundColor: '#FDE047',
   },
   overlayChip: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
     borderRadius: radius.xs,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 5,
-    gap: 4,
-    overflow: 'hidden',
   },
   overlayTxt: { color: '#1A1208', fontSize: 10, fontWeight: '700', flexShrink: 1 },
+  snapLine: {
+    position: 'absolute',
+    top: 2,
+    bottom: 2,
+    width: 2,
+    backgroundColor: '#FDE047',
+    zIndex: 12,
+  },
+  snapBadge: {
+    position: 'absolute',
+    top: 0,
+    left: 4,
+    backgroundColor: '#FDE047',
+    borderRadius: 3,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+  },
+  snapBadgeTxt: {
+    color: '#18181B',
+    fontSize: 9,
+    fontWeight: '800',
+  },
   playhead: {
     position: 'absolute',
     top: 2,
@@ -697,5 +1178,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.9,
     shadowRadius: 4,
     elevation: 6,
+    zIndex: 11,
   },
 });

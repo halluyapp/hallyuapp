@@ -1,7 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import React, { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
+import { GatewayError } from '../../lib/api/aiGateway';
 import { useSeasonal } from '../../lib/seasonal';
 import {
   applyNariProposal,
@@ -48,14 +50,17 @@ const FOLLOWUP_CHIPS = [
  */
 export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) {
   useSeasonal();
+  const router = useRouter();
   const [prompt, setPrompt] = useState('');
   const [inspectFootage, setInspectFootage] = useState(true);
   const [autopilot, setAutopilot] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState('Sampling frames…');
   const [error, setError] = useState<string | null>(null);
+  const [authNeeded, setAuthNeeded] = useState(false);
   const [proposal, setProposal] = useState<NariEditProposal | null>(null);
   const [approvedClips, setApprovedClips] = useState<Set<string>>(new Set());
+  const [approvedFx, setApprovedFx] = useState<Set<number>>(new Set());
   const [approvedOverlays, setApprovedOverlays] = useState<Set<number>>(new Set());
   const [applyRatio, setApplyRatio] = useState(true);
   const [turns, setTurns] = useState<NariTurnMessage[]>([]);
@@ -74,6 +79,7 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
     if (!pText || busy) return;
     setBusy(true);
     setError(null);
+    setAuthNeeded(false);
     setStage(inspectFootage ? 'Sampling frames from your clips…' : 'Reading timeline metadata…');
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -89,6 +95,7 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
       });
 
       const nextClips = new Set(plan.clipDecisions.map((c) => c.clipId));
+      const nextFx = new Set(plan.timelineEffects.map((_, idx) => idx));
       const nextOverlays = new Set(plan.overlayDecisions.map((_, idx) => idx));
       setTurns((prev) => [
         ...prev.slice(-4),
@@ -100,7 +107,7 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
         const next = applyNariProposal(
           project,
           plan,
-          { clips: nextClips, overlays: nextOverlays, applyRatio: true },
+          { clips: nextClips, timelineEffects: nextFx, overlays: nextOverlays, applyRatio: true },
           'autopilot',
           pText,
         );
@@ -112,13 +119,19 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
 
       setProposal(plan);
       setApprovedClips(nextClips);
+      setApprovedFx(nextFx);
       setApprovedOverlays(nextOverlays);
       setApplyRatio(true);
     } catch (e) {
       if ((e as { name?: string })?.name === 'AbortError' || String(e).includes('Cancelled')) {
         setError('Nari request cancelled.');
       } else {
-        setError(e instanceof Error ? e.message : 'Nari could not build an edit plan.');
+        const msg = e instanceof Error ? e.message : 'Nari could not build an edit plan.';
+        const needsAuth =
+          (e instanceof GatewayError && (e.status === 401 || e.status === 403)) ||
+          /sign in|authorization required|authenticated profile/i.test(msg);
+        setAuthNeeded(needsAuth);
+        setError(msg);
       }
     } finally {
       setBusy(false);
@@ -131,7 +144,7 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
     const next = applyNariProposal(
       project,
       proposal,
-      { clips: approvedClips, overlays: approvedOverlays, applyRatio },
+      { clips: approvedClips, timelineEffects: approvedFx, overlays: approvedOverlays, applyRatio },
       'review',
       prompt || proposal.title,
     );
@@ -146,6 +159,15 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
       const next = new Set(prev);
       if (next.has(clipId)) next.delete(clipId);
       else next.add(clipId);
+      return next;
+    });
+  };
+
+  const toggleFxApproval = (idx: number) => {
+    setApprovedFx((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
       return next;
     });
   };
@@ -255,6 +277,35 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
             );
           })}
 
+          {proposal.timelineEffects.length > 0 ? (
+            <>
+              <Text variant="label" style={styles.secTitle}>
+                Timed FX Track Strips ({approvedFx.size}/{proposal.timelineEffects.length})
+              </Text>
+              {proposal.timelineEffects.map((fx, idx) => {
+                const on = approvedFx.has(idx);
+                return (
+                  <Pressable
+                    key={`${fx.effectId}-${idx}`}
+                    onPress={() => toggleFxApproval(idx)}
+                    style={[styles.decCard, on && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
+                  >
+                    <View style={styles.decHead}>
+                      <Ionicons name={on ? 'checkbox' : 'square-outline'} size={18} color={on ? colors.accent : colors.textTertiary} />
+                      <Text variant="label" numberOfLines={1} style={{ flex: 1 }}>
+                        FX: {fx.effectId}
+                      </Text>
+                      <Text variant="caption" tone="tertiary">
+                        {fx.startMs === 0 ? '0:00 Intro' : formatDuration(fx.startMs)} – {formatDuration(fx.endMs)}
+                      </Text>
+                    </View>
+                    <Text variant="caption" tone="secondary">{fx.reason}</Text>
+                  </Pressable>
+                );
+              })}
+            </>
+          ) : null}
+
           {proposal.overlayDecisions.length > 0 ? (
             <>
               <Text variant="label" style={styles.secTitle}>
@@ -293,7 +344,7 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
           <View style={styles.actionRow}>
             <Button label="Discard" variant="ghost" onPress={() => setProposal(null)} style={{ flex: 1 }} />
             <Button
-              label={`Apply Selected (${approvedClips.size + approvedOverlays.size})`}
+              label={`Apply Selected (${approvedClips.size + approvedFx.size + approvedOverlays.size})`}
               icon="checkmark"
               onPress={applySelected}
               style={{ flex: 2 }}
@@ -345,9 +396,27 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
           ) : null}
 
           {error ? (
-            <Text variant="caption" tone="danger" style={{ marginTop: space.x2 }}>
-              {error}
-            </Text>
+            <View style={styles.warnBox}>
+              <Text variant="caption" tone="danger">
+                {error}
+              </Text>
+              <View style={styles.actionRow}>
+                {authNeeded ? (
+                  <Button
+                    label="Sign in to unlock Nari Cut"
+                    icon="person-circle-outline"
+                    size="sm"
+                    onPress={() => {
+                      onClose();
+                      router.push({ pathname: '/(auth)/gate', params: { reason: 'create' } });
+                    }}
+                    style={{ flex: 1 }}
+                  />
+                ) : (
+                  <Button label="Retry" variant="secondary" size="sm" onPress={() => void runPlan()} style={{ flex: 1 }} />
+                )}
+              </View>
+            </View>
           ) : null}
 
           <Button

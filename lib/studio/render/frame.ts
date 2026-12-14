@@ -14,7 +14,7 @@
  */
 
 import { effectiveGrade, gradeToFilter } from '../catalogs';
-import type { ClipModel, OverlayModel, StudioProject, Timeline } from '../project';
+import type { ClipModel, OverlayModel, StudioProject, Timeline, TimelineEffectModel } from '../project';
 import { drawVideoEffect, getNoisePattern, hashNoise, resolveEffectTransform } from './effects';
 import { drawTransitionFrame, IDENTITY_TRANSITION_STYLE, type TransitionStyle } from './transitions';
 
@@ -557,46 +557,98 @@ function drawOverlay(
       if (current) lines.push(current);
     }
     const lineH = size * (o.style?.lineHeight ?? 1.24);
-    const totalTextH = lines.length * lineH;
-    const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), size);
+    const hasKaraokeWords = o.kind === 'caption' && Boolean(o.words?.length) && st.reveal === null;
 
-    if (o.style?.boxColor) {
-      const padX = (o.style.padding ?? 12) * scaleUnit * st.scale;
-      const padY = (o.style.padding ?? 8) * scaleUnit * st.scale;
-      const bw = maxLineW + padX * 2;
-      const bh = totalTextH + padY * 1.4;
-      const bx = o.style.align === 'left' ? ax - padX : o.style.align === 'right' ? ax - bw + padX : -bw / 2;
-      ctx.fillStyle = o.style.boxColor;
-      roundRect(ctx, bx, -bh / 2, bw, bh, size * 0.25);
-      ctx.fill();
-    }
-
-    if (o.style?.shadow) {
-      ctx.shadowColor = 'rgba(0,0,0,0.78)';
-      ctx.shadowBlur = size * 0.28;
-      ctx.shadowOffsetY = size * 0.06;
-    }
-
-    // Karaoke word highlight pass when caption has timed words
-    if (o.kind === 'caption' && o.words?.length && lines.length === 1 && !o.speaker) {
-      const fullW = ctx.measureText(shown).width;
-      let cursorX = ax - (o.style?.align === 'center' ? fullW / 2 : o.style?.align === 'right' ? fullW : 0);
-      ctx.textAlign = 'left';
-      for (const wordItem of o.words) {
-        const piece = `${wordItem.word} `;
-        const pw = ctx.measureText(piece).width;
-        const active = t >= wordItem.startMs && t <= wordItem.endMs;
-        if (o.style?.stroke && (o.style.strokeWidth ?? 0) > 0) {
-          ctx.lineWidth = o.style.strokeWidth! * scaleUnit * st.scale;
-          ctx.strokeStyle = o.style.stroke;
-          ctx.lineJoin = 'round';
-          ctx.strokeText(piece, cursorX, 0);
-        }
-        ctx.fillStyle = active ? '#FFE24D' : (o.style?.color ?? '#FFFFFF');
-        ctx.fillText(piece, cursorX, 0);
-        cursorX += pw;
+    if (hasKaraokeWords && o.words) {
+      type KaraokePiece = { text: string; startMs: number; endMs: number; isSpeaker?: boolean };
+      const allPieces: KaraokePiece[] = [];
+      if (o.speaker) {
+        allPieces.push({ text: `${o.speaker}:`, startMs: -1, endMs: -1, isSpeaker: true });
       }
+      for (const w of o.words) {
+        allPieces.push({ text: w.word, startMs: w.startMs, endMs: w.endMs });
+      }
+      const spaceW = ctx.measureText(' ').width;
+      const wrappedLines: { pieces: (KaraokePiece & { w: number })[]; width: number }[] = [];
+      let curPieces: (KaraokePiece & { w: number })[] = [];
+      let curW = 0;
+
+      for (const piece of allPieces) {
+        const pw = ctx.measureText(piece.text).width;
+        const needed = curPieces.length > 0 ? curW + spaceW + pw : pw;
+        if (curPieces.length > 0 && needed > maxAllowedW) {
+          wrappedLines.push({ pieces: curPieces, width: curW });
+          curPieces = [{ ...piece, w: pw }];
+          curW = pw;
+        } else {
+          curPieces.push({ ...piece, w: pw });
+          curW = needed;
+        }
+      }
+      if (curPieces.length > 0) wrappedLines.push({ pieces: curPieces, width: curW });
+
+      const totalTextH = wrappedLines.length * lineH;
+      const maxLineW = Math.max(...wrappedLines.map((l) => l.width), size);
+      if (o.style?.boxColor) {
+        const padX = (o.style.padding ?? 12) * scaleUnit * st.scale;
+        const padY = (o.style.padding ?? 8) * scaleUnit * st.scale;
+        const bw = maxLineW + padX * 2;
+        const bh = totalTextH + padY * 1.4;
+        const bx = o.style.align === 'left' ? ax - padX : o.style.align === 'right' ? ax - bw + padX : -bw / 2;
+        ctx.fillStyle = o.style.boxColor;
+        roundRect(ctx, bx, -bh / 2, bw, bh, size * 0.25);
+        ctx.fill();
+      }
+      if (o.style?.shadow) {
+        ctx.shadowColor = 'rgba(0,0,0,0.78)';
+        ctx.shadowBlur = size * 0.28;
+        ctx.shadowOffsetY = size * 0.06;
+      }
+
+      ctx.textAlign = 'left';
+      const startY = -((wrappedLines.length - 1) * lineH) / 2;
+      wrappedLines.forEach((line, lIdx) => {
+        const ly = startY + lIdx * lineH;
+        let cursorX =
+          o.style?.align === 'left'
+            ? ax
+            : o.style?.align === 'right'
+              ? ax - line.width
+              : ax - line.width / 2;
+        for (const token of line.pieces) {
+          const active = !token.isSpeaker && t >= token.startMs && t <= token.endMs;
+          if (o.style?.stroke && (o.style.strokeWidth ?? 0) > 0) {
+            ctx.lineWidth = o.style.strokeWidth! * scaleUnit * st.scale;
+            ctx.strokeStyle = o.style.stroke;
+            ctx.lineJoin = 'round';
+            ctx.strokeText(token.text, cursorX, ly);
+          }
+          ctx.fillStyle = token.isSpeaker ? '#FDA4AF' : active ? '#FFE24D' : (o.style?.color ?? '#FFFFFF');
+          ctx.fillText(token.text, cursorX, ly);
+          cursorX += token.w + spaceW;
+        }
+      });
     } else {
+      const totalTextH = lines.length * lineH;
+      const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), size);
+
+      if (o.style?.boxColor) {
+        const padX = (o.style.padding ?? 12) * scaleUnit * st.scale;
+        const padY = (o.style.padding ?? 8) * scaleUnit * st.scale;
+        const bw = maxLineW + padX * 2;
+        const bh = totalTextH + padY * 1.4;
+        const bx = o.style.align === 'left' ? ax - padX : o.style.align === 'right' ? ax - bw + padX : -bw / 2;
+        ctx.fillStyle = o.style.boxColor;
+        roundRect(ctx, bx, -bh / 2, bw, bh, size * 0.25);
+        ctx.fill();
+      }
+
+      if (o.style?.shadow) {
+        ctx.shadowColor = 'rgba(0,0,0,0.78)';
+        ctx.shadowBlur = size * 0.28;
+        ctx.shadowOffsetY = size * 0.06;
+      }
+
       const startY = -((lines.length - 1) * lineH) / 2;
       lines.forEach((line, idx) => {
         const ly = startY + idx * lineH;
@@ -772,22 +824,36 @@ export function drawFrame(
 
   drawCanvasBackground(ctx, W, H, project, assets.get(win.clip.id));
 
+  const fxTrackHidden = !!project.tracks?.hiddenTracks?.includes('fx');
+  const activeTimedFx: TimelineEffectModel[] = fxTrackHidden
+    ? []
+    : (project.timelineEffects ?? []).filter((fx) => !fx.hidden && timeMs >= fx.startMs && timeMs <= fx.endMs);
+  const timedFxIds = activeTimedFx.map((f) => f.effectId);
+  const timedFxParamMap: Record<string, Record<string, number>> = {};
+  for (const f of activeTimedFx) {
+    if (f.params) timedFxParamMap[f.effectId] = f.params;
+  }
+
   const grade = effectiveGrade(win.clip.filterId, win.clip.grade);
   const filterCss = gradeToFilter(grade);
 
   const drawClip = (style: TransitionStyle, clip: ClipModel, elapsedMs: number) => {
     const asset = assets.get(clip.id);
     const clipWin = windows.find((w) => w.clip.id === clip.id);
-    const fxDelta = resolveEffectTransform(clip.effects, timeMs + elapsedMs, W, clip.id.length * 7, clip.effectParams);
+    const clipDelta = resolveEffectTransform(clip.effects, timeMs + elapsedMs, W, clip.id.length * 7, clip.effectParams);
+    const trackDelta =
+      timedFxIds.length > 0
+        ? resolveEffectTransform(timedFxIds, timeMs, W, 31, timedFxParamMap)
+        : { tx: 0, ty: 0, scaleX: 1, scaleY: 1, rotDeg: 0 };
 
     const transform: TransitionStyle = {
       ...style,
-      tx: style.tx + fxDelta.tx,
-      ty: style.ty + fxDelta.ty,
-      scale: style.scale * ((fxDelta.scaleX + fxDelta.scaleY) / 2),
-      rot: style.rot + fxDelta.rotDeg,
-      flipH: style.flipH !== (fxDelta.scaleX < 0),
-      flipV: style.flipV !== (fxDelta.scaleY < 0),
+      tx: style.tx + clipDelta.tx + trackDelta.tx,
+      ty: style.ty + clipDelta.ty + trackDelta.ty,
+      scale: style.scale * ((clipDelta.scaleX + clipDelta.scaleY) / 2) * ((trackDelta.scaleX + trackDelta.scaleY) / 2),
+      rot: style.rot + clipDelta.rotDeg + trackDelta.rotDeg,
+      flipH: style.flipH !== (clipDelta.scaleX < 0) !== (trackDelta.scaleX < 0),
+      flipV: style.flipV !== (clipDelta.scaleY < 0) !== (trackDelta.scaleY < 0),
     };
 
     drawSource(ctx, W, H, clip, elapsedMs, asset, transform, clipWin?.durationMs ?? 1000, opts.light);
@@ -864,9 +930,25 @@ export function drawFrame(
     }
   }
 
+  if (activeTimedFx.length > 0) {
+    ctx.save();
+    if (opts.splitCompare) {
+      ctx.beginPath();
+      ctx.rect(W / 2, 0, W / 2, H);
+      ctx.clip();
+    }
+    for (const tfx of activeTimedFx) {
+      drawVideoEffect(ctx, W, H, tfx.effectId, Math.max(0, timeMs - tfx.startMs), 31 + tfx.id.length * 5, {
+        light: opts.light,
+        params: tfx.params,
+      });
+    }
+    ctx.restore();
+  }
+
   ctx.restore();
 
-  // Overlays & optional watermark sit above video plane
+  // Overlays & optional watermark sit above video plane & timed FX
   const overlaysHidden = project.tracks?.hiddenTracks?.includes('overlay');
   if (!overlaysHidden) {
     const sorted = [...project.overlays].sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0));

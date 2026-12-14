@@ -439,9 +439,13 @@ export function auditProjectFeatures(project: {
     speedRamp?: unknown;
     still?: boolean;
   }[];
+  timelineEffects?: { effectId: string }[];
 }) {
   return auditProjectCompatibility({
-    effects: project.clips.flatMap((c) => c.effects),
+    effects: [
+      ...project.clips.flatMap((c) => c.effects),
+      ...(project.timelineEffects ?? []).map((fx) => fx.effectId),
+    ],
     transitions: project.clips.map((c) => c.transitionOut?.id ?? '').filter(Boolean),
     hasMask: project.clips.some((c) => Boolean(c.mask)),
     hasChroma: project.clips.some((c) => Boolean(c.chromaKey?.on)),

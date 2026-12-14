@@ -247,7 +247,7 @@ export function InspectorSheet({ visible, onClose, project, update, overlay, tim
                         accessibilityRole="button"
                         accessibilityLabel={`Align ${a}`}
                       >
-                        <Ionicons name={`align-${a}` as keyof typeof Ionicons.glyphMap} size={16} color={active ? '#fff' : colors.textSecondary} />
+                        <AlignGlyph align={a} color={active ? '#fff' : colors.textSecondary} />
                       </Pressable>
                     );
                   })}
@@ -449,3 +449,16 @@ const styles = StyleSheet.create({
   },
   deleteBtn: { marginTop: space.x3 },
 });
+
+function AlignGlyph({ align, color }: { align: 'left' | 'center' | 'right'; color: string }) {
+  const justify =
+    align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center';
+  return (
+    <View style={{ width: 15, height: 12, justifyContent: 'space-between', alignItems: justify }}>
+      <View style={{ width: 15, height: 2, borderRadius: 1, backgroundColor: color }} />
+      <View style={{ width: 10, height: 2, borderRadius: 1, backgroundColor: color }} />
+      <View style={{ width: 13, height: 2, borderRadius: 1, backgroundColor: color }} />
+    </View>
+  );
+}
+

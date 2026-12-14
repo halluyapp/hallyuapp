@@ -1173,10 +1173,11 @@ Deno.serve(async (request) => {
         const providerRaw = String(body.provider ?? "");
         if (!isValidProviderId(providerRaw)) return errorResponse("valid provider required", 400);
         const provLookup = await restSelect("operator_provider", `select=model_id&provider=eq.${providerRaw}&limit=1`);
-        const model = String(body.model ?? firstRow(provLookup.data)?.model_id ?? "anthropic/claude-haiku-4.5");
+        const defaultFallback = providerRaw === "coarena" ? "gpt-6-luna" : "gemini-3.5-flash-lite";
+        const model = String(body.model ?? firstRow(provLookup.data)?.model_id ?? defaultFallback);
         const probe = await probeProvider(providerRaw, model);
         await restPatch("operator_provider", `provider=eq.${providerRaw}`, {
-          health: probe.ok ? "healthy" : probe.status === 402 ? "billing_error" : probe.status === 401 ? "auth_error" : "degraded",
+          health: probe.ok ? "healthy" : probe.status === 402 ? "billing_error" : probe.status === 401 ? "auth_error" : probe.status === 403 ? "unavailable" : "degraded",
           ...probe.ok ? { last_ok_at: (/* @__PURE__ */ new Date()).toISOString(), last_error_code: null } : { last_error_at: (/* @__PURE__ */ new Date()).toISOString(), last_error_detail: probe.detail },
           updated_at: (/* @__PURE__ */ new Date()).toISOString()
         });

@@ -51,6 +51,7 @@ export interface ChatRequest {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  responseFormat?: 'json' | 'text';
 }
 
 export interface ChatUsage {
@@ -377,6 +378,9 @@ async function callGeminiProvider(
   const generationConfig: Record<string, unknown> = {
     maxOutputTokens: request.maxTokens ?? 1_600,
   };
+  if (request.responseFormat === 'json' && (!request.tools || request.tools.length === 0)) {
+    generationConfig.responseMimeType = 'application/json';
+  }
   if (!isGemini4 && typeof request.temperature === 'number') {
     generationConfig.temperature = request.temperature;
   }
@@ -654,6 +658,7 @@ export async function transcribeAudioWithProvider(params: {
             ],
           },
         ],
+        ...(params.prompt ? { generationConfig: { maxOutputTokens: 4096 } } : {}),
       }),
     });
     const raw = await res.text().catch(() => '');

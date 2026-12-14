@@ -520,6 +520,112 @@ async function runUnifiedAgent(params: {
   };
 }
 
+async function runStudioCutChat(params: {
+  messages: Array<{ role: string; content: unknown }>;
+  system: string;
+  images?: Array<{ mimeType: string; base64Data: string }>;
+  provider?: string;
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+}): Promise<{
+  ok: boolean;
+  content: string;
+  provider: string;
+  model: string;
+  error?: string;
+  status?: number;
+}> {
+  const { messages, images = [] } = params;
+  const bundle = await loadRoutingBundle();
+  const { decision, hasCredential } = await resolveRouteWithCredentials(bundle, {
+    policyKey: images.length > 0 ? 'vision' : 'primary_reasoning',
+    explicitProvider: params.provider,
+    explicitModel: params.model,
+    needsTools: false,
+    needsVision: images.length > 0,
+  });
+
+  if (!decision.ok || !hasCredential) {
+    return {
+      ok: false,
+      content: '',
+      provider: decision.servedProvider,
+      model: decision.servedModel,
+      error: 'No configured AI provider key found. Add a provider API key in Admin > Providers.',
+      status: 503,
+    };
+  }
+
+  const chatMessages: ChatMessage[] = [
+    { role: 'system', content: params.system.slice(0, 12_000) },
+  ];
+
+  const sanitized = messages.filter((m) => ['user', 'assistant'].includes(m.role)).slice(-12);
+  let lastUserIdx = -1;
+  for (let i = sanitized.length - 1; i >= 0; i -= 1) {
+    if (sanitized[i].role === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
+  for (let i = 0; i < sanitized.length; i += 1) {
+    const m = sanitized[i];
+    const contentText = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '');
+    if (i === lastUserIdx && images.length > 0) {
+      chatMessages.push({
+        role: 'user',
+        content: contentText.slice(0, 10_000),
+        attachments: images.slice(0, 4),
+      });
+    } else {
+      chatMessages.push({
+        role: m.role as 'user' | 'assistant',
+        content: contentText.slice(0, 8000),
+      });
+    }
+  }
+
+  const fallbackSpec = bundle.catalog.find(
+    (c) =>
+      (c.provider !== decision.servedProvider || c.model !== decision.servedModel) &&
+      c.enabled &&
+      !['billing_error', 'auth_error', 'unavailable'].includes(c.health) &&
+      (images.length === 0 || c.supportsVision),
+  );
+
+  try {
+    const routed = await callWithRouting(
+      {
+        messages: chatMessages,
+        temperature: params.temperature ?? 0.65,
+        maxTokens: params.maxTokens ?? 2048,
+        timeoutMs: 45_000,
+        responseFormat: 'json',
+      },
+      decision,
+      bundle.routingConfig.allowFallback,
+      fallbackSpec ? { provider: fallbackSpec.provider, model: fallbackSpec.model } : null,
+    );
+    return {
+      ok: true,
+      content: routed.result.content || '{}',
+      provider: routed.servedProvider || decision.servedProvider,
+      model: routed.servedModel || decision.servedModel,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      content: '',
+      provider: decision.servedProvider,
+      model: decision.servedModel,
+      error: redactSecrets((err as Error).message).slice(0, 260),
+      status: 502,
+    };
+  }
+}
+
 async function handleStreamingChat(
   admin: ReturnType<typeof adminClient>,
   caller: { profileId: string; role: string; handle: string; displayName: string },
@@ -536,9 +642,33 @@ async function handleStreamingChat(
 
   const requestedProvider = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : undefined;
   const requestedModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
+  const mode = typeof body.mode === 'string' ? body.mode.trim() : undefined;
   const wantStream = body.stream !== false;
   const temperature = typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? body.temperature : undefined;
   const maxTokens = typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens) ? Math.min(Math.max(body.maxTokens, 64), 4096) : 1800;
+
+  if (mode === 'studio_cut') {
+    const customSystem = typeof body.system === 'string' && body.system.trim()
+      ? body.system.trim()
+      : 'You are Nari Cut, a structured video editor returning strict JSON only.';
+    const out = await runStudioCutChat({
+      messages: rawMessages.map((m) => ({ role: String(m.role ?? 'user'), content: m.content })),
+      system: customSystem,
+      images: rawImages,
+      provider: requestedProvider,
+      model: requestedModel,
+      temperature,
+      maxTokens,
+    });
+    if (!out.ok) return errorResponse(out.error ?? 'AI request failed', out.status ?? 502);
+    return jsonResponse({
+      ok: true,
+      content: out.content,
+      provider: out.provider,
+      model: out.model,
+      tools_used: [],
+    });
+  }
 
   if (!wantStream) {
     const out = await runUnifiedAgent({
@@ -702,6 +832,7 @@ Deno.serve(async (request: Request) => {
   if (action === 'transcribe') {
     const audioBase64 = String(body.audio_base64 ?? '').trim();
     const mimeType = String(body.mime_type ?? 'audio/webm');
+    const customPrompt = typeof body.prompt === 'string' && body.prompt.trim() ? body.prompt.trim().slice(0, 2000) : undefined;
     if (!audioBase64) return errorResponse('audio_base64 required', 400);
     if (!sttRoute.hasCredential) return errorResponse('No speech-to-text provider credential configured.', 503);
 
@@ -711,6 +842,7 @@ Deno.serve(async (request: Request) => {
         model: sttRoute.decision.servedModel,
         base64Data: audioBase64,
         mimeType,
+        prompt: customPrompt,
       });
       if (!stt.text) throw new Error('Empty transcript returned by speech-to-text provider.');
       if (requestId) {

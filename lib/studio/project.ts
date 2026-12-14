@@ -252,10 +252,23 @@ export interface CanvasBackground {
   uri?: string;
 }
 
+export interface TimelineEffectModel {
+  id: string;
+  effectId: string;
+  /** Timeline placement start/end (ms from 0:00). */
+  startMs: number;
+  endMs: number;
+  /** Per-effect intensity / speed overrides. */
+  params?: Record<string, number>;
+  layer?: number;
+  hidden?: boolean;
+  locked?: boolean;
+}
+
 export interface TrackSettings {
-  lockedTracks?: ('video' | 'overlay' | 'audio')[];
+  lockedTracks?: ('video' | 'fx' | 'overlay' | 'audio')[];
   mutedTracks?: ('video' | 'audio')[];
-  hiddenTracks?: ('overlay')[];
+  hiddenTracks?: ('overlay' | 'fx')[];
 }
 
 export interface MediaAssetRef {
@@ -306,6 +319,7 @@ export interface StudioProject {
   hallyuMeta?: HallyuMeta | null;
   nariHistory?: NariActionLogEntry[];
   clips: ClipModel[];
+  timelineEffects?: TimelineEffectModel[];
   overlays: OverlayModel[];
   audio: AudioTrackModel[];
   createdAt: number;
@@ -335,6 +349,7 @@ export function emptyProject(): StudioProject {
     hallyuMeta: null,
     nariHistory: [],
     clips: [],
+    timelineEffects: [],
     overlays: [],
     audio: [],
     createdAt: now,
@@ -387,6 +402,25 @@ export function migrateProject(raw: unknown): StudioProject {
       }))
     : [];
 
+  const timelineEffects: TimelineEffectModel[] = Array.isArray(src.timelineEffects)
+    ? src.timelineEffects
+        .filter((fx) => fx && typeof fx.effectId === 'string' && fx.effectId.trim().length > 0)
+        .map((fx) => {
+          const startMs = Math.max(0, Math.round(Number(fx.startMs) || 0));
+          const endMs = Math.max(startMs + 200, Math.round(Number(fx.endMs) || startMs + 2000));
+          return {
+            id: typeof fx.id === 'string' && fx.id ? fx.id : uid('tfx'),
+            effectId: fx.effectId,
+            startMs,
+            endMs,
+            params: fx.params && typeof fx.params === 'object' ? { ...fx.params } : undefined,
+            layer: typeof fx.layer === 'number' ? fx.layer : undefined,
+            hidden: Boolean(fx.hidden),
+            locked: Boolean(fx.locked),
+          };
+        })
+    : [];
+
   return {
     ...base,
     ...src,
@@ -408,6 +442,7 @@ export function migrateProject(raw: unknown): StudioProject {
     mediaPool: Array.isArray(src.mediaPool) ? src.mediaPool : [],
     nariHistory: Array.isArray(src.nariHistory) ? src.nariHistory : [],
     clips,
+    timelineEffects,
     overlays,
     audio,
     createdAt: src.createdAt ?? base.createdAt,
@@ -595,6 +630,10 @@ export function validateProject(project: StudioProject): ProjectIssue[] {
     }
   }
   const { totalMs } = buildTimeline(project);
+  for (const fx of project.timelineEffects ?? []) {
+    if (fx.endMs <= fx.startMs) issues.push({ level: 'error', message: 'A timeline effect has no active duration.' });
+    if (fx.startMs < 0 || fx.endMs > totalMs + 50) issues.push({ level: 'warn', message: 'A timeline effect extends past the end of the cut.' });
+  }
   for (const o of project.overlays) {
     if (o.endMs <= o.startMs) issues.push({ level: 'error', message: 'An overlay has no time on screen.' });
     if (o.startMs < 0 || o.endMs > totalMs + 50) issues.push({ level: 'warn', message: 'An overlay runs past the end of the cut.' });

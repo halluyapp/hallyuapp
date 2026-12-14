@@ -1185,6 +1185,9 @@ async function callGeminiProvider(runtime, request, apiKey) {
   const generationConfig = {
     maxOutputTokens: request.maxTokens ?? 1600
   };
+  if (request.responseFormat === "json" && (!request.tools || request.tools.length === 0)) {
+    generationConfig.responseMimeType = "application/json";
+  }
   if (!isGemini4 && typeof request.temperature === "number") {
     generationConfig.temperature = request.temperature;
   }

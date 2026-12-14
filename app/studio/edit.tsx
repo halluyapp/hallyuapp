@@ -35,6 +35,7 @@ import { useSeasonal } from '../../lib/seasonal';
 import { saveAutosaveSnapshot, saveStudioDraft } from '../../lib/studio/drafts';
 import {
   duplicateClip,
+  extractAudioFromClip,
   reorderClip,
   rippleDeleteClip,
   splitClipAtPlayhead,
@@ -114,6 +115,8 @@ export default function StudioEdit() {
   const [splitCompare, setSplitCompare] = useState(false);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const [selectedEffectId, setSelectedEffectId] = useState<string | null>(null);
+  const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
   const [sheet, setSheet] = useState<SheetKey | null>(null);
   const [stageFull, setStageFull] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
@@ -314,7 +317,7 @@ export default function StudioEdit() {
     toast.show({ message: 'Clip removed & synced', tone: 'default' });
   };
 
-  const handleToggleTrack = (track: 'video' | 'overlay' | 'audio', mode: 'lock' | 'mute' | 'hide') => {
+  const handleToggleTrack = (track: 'video' | 'fx' | 'overlay' | 'audio', mode: 'lock' | 'mute' | 'hide') => {
     commit((d) => {
       const tracks = {
         lockedTracks: [...(d.tracks?.lockedTracks ?? [])],
@@ -324,9 +327,20 @@ export default function StudioEdit() {
       const toggle = <T extends string>(arr: T[], val: T) => (arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val]);
       if (mode === 'lock') tracks.lockedTracks = toggle(tracks.lockedTracks, track);
       if (mode === 'mute' && (track === 'video' || track === 'audio')) tracks.mutedTracks = toggle(tracks.mutedTracks, track);
-      if (mode === 'hide' && track === 'overlay') tracks.hiddenTracks = toggle(tracks.hiddenTracks, 'overlay');
+      if (mode === 'hide' && (track === 'overlay' || track === 'fx')) tracks.hiddenTracks = toggle(tracks.hiddenTracks, track);
       return { ...d, tracks };
     });
+  };
+
+  const handleExtractClipAudio = (clipId: string) => {
+    const res = extractAudioFromClip(project, clipId);
+    if (!res.audioTrackId) {
+      toast.show({ message: 'This clip has no extractable audio track', tone: 'default' });
+      return;
+    }
+    commit(() => res.project);
+    setSelectedAudioId(res.audioTrackId);
+    toast.show({ message: 'Extracted clip audio to its own timeline track', tone: 'success' });
   };
 
   const trimStart = () => pushUndo();
@@ -528,6 +542,8 @@ export default function StudioEdit() {
         timeMs={timeMs}
         selectedClipId={selectedClipId}
         selectedOverlayId={selectedOverlayId}
+        selectedEffectId={selectedEffectId}
+        selectedAudioId={selectedAudioId}
         onSelectClip={setSelectedClipId}
         onSelectOverlay={(id) => {
           setSelectedOverlayId(id);
@@ -536,13 +552,41 @@ export default function StudioEdit() {
             setSheet('inspector');
           }
         }}
+        onSelectEffect={(id) => {
+          setSelectedEffectId(id);
+          if (id) setSheet('effects');
+        }}
+        onSelectAudio={(id) => {
+          setSelectedAudioId(id);
+          if (id) setSheet('audio');
+        }}
         onSelectTransition={() => setSheet('transitions')}
+        onOpenEffectsTrack={() => setSheet('effects')}
         onSeek={seek}
         onTrimStart={trimStart}
         onTrim={trimClip}
+        onUpdateTimelineEffect={(id, patch) =>
+          update((d) => ({
+            ...d,
+            timelineEffects: (d.timelineEffects ?? []).map((fx) => (fx.id === id ? { ...fx, ...patch } : fx)),
+          }))
+        }
+        onUpdateOverlayWindow={(id, patch) =>
+          update((d) => ({
+            ...d,
+            overlays: d.overlays.map((o) => (o.id === id ? { ...o, ...patch } : o)),
+          }))
+        }
+        onUpdateAudioWindow={(id, patch) =>
+          update((d) => ({
+            ...d,
+            audio: d.audio.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+          }))
+        }
         onReorderClip={handleReorder}
         onDuplicateClip={handleDuplicate}
         onRippleDeleteClip={handleRippleDelete}
+        onExtractClipAudio={handleExtractClipAudio}
         onToggleTrack={handleToggleTrack}
       />
 
@@ -623,7 +667,13 @@ export default function StudioEdit() {
       <OverlayMediaSheet visible={sheet === 'overlay'} onClose={() => setSheet(null)} {...sheetProps} />
       <BackgroundSheet visible={sheet === 'background'} onClose={() => setSheet(null)} {...sheetProps} />
       <StickerSheet visible={sheet === 'stickers'} onClose={() => setSheet(null)} {...sheetProps} />
-      <EffectsSheet visible={sheet === 'effects'} onClose={() => setSheet(null)} {...sheetProps} />
+      <EffectsSheet
+        visible={sheet === 'effects'}
+        onClose={() => setSheet(null)}
+        {...sheetProps}
+        selectedEffectId={selectedEffectId}
+        onSelectEffect={setSelectedEffectId}
+      />
       <ChromaSheet visible={sheet === 'chroma'} onClose={() => setSheet(null)} {...sheetProps} />
       <WatermarkSheet visible={sheet === 'mark'} onClose={() => setSheet(null)} {...sheetProps} />
       <NariCutSheet
@@ -634,6 +684,7 @@ export default function StudioEdit() {
           commit(() => next);
           setSelectedClipId(null);
           setSelectedOverlayId(null);
+          setSelectedEffectId(null);
           toast.show({ message: 'Nari cut applied — tweak anything you like', icon: 'sparkles', tone: 'success' });
         }}
       />

@@ -519,6 +519,8 @@ function WebLayers({ project, timeline, timeMs, playing, muted, splitCompare = f
       const localSec = ((track.inMs ?? 0) + Math.max(0, timeMs - track.startMs)) / 1000;
       const duckFactor = track.ducking && hasVoiceNow && track.kind === 'music' ? 0.32 : 1;
       el.volume = Math.min(1, Math.max(0, track.volume * duckFactor));
+      const rate = Math.max(0.75, Math.min(1.5, track.pitch ?? 1));
+      if (Math.abs(el.playbackRate - rate) > 0.01) el.playbackRate = rate;
       if (el.paused) {
         try {
           el.currentTime = localSec % Math.max(0.5, track.sourceDurationMs / 1000);

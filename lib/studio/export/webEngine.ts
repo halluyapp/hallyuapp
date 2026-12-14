@@ -325,6 +325,7 @@ export const webEngine: ExportEngine = {
         if (due && !tc.started) {
           tc.started = true;
           try {
+            tc.el.playbackRate = Math.max(0.75, Math.min(1.5, track.pitch ?? 1));
             tc.el.currentTime = (track.inMs ?? 0) / 1000;
             void tc.el.play();
           } catch {

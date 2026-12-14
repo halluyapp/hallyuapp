@@ -19,6 +19,7 @@ import {
   type OverlayKeyframe,
   type OverlayModel,
   type StudioProject,
+  type TimelineEffectModel,
 } from './project';
 
 export interface SplitResult {
@@ -124,7 +125,21 @@ export function rippleDeleteClip(project: StudioProject, clipId: string): Studio
     t.startMs >= cutEnd ? { ...t, startMs: Math.max(0, t.startMs - delta) } : t,
   );
 
-  return { ...project, clips: removedClips, overlays, audio };
+  const timelineEffects: TimelineEffectModel[] = (project.timelineEffects ?? [])
+    .map((fx) => {
+      if (fx.endMs <= win.startMs) return fx;
+      if (fx.startMs >= cutEnd) {
+        return {
+          ...fx,
+          startMs: Math.max(0, fx.startMs - delta),
+          endMs: Math.max(200, fx.endMs - delta),
+        };
+      }
+      return fx;
+    })
+    .filter((fx) => fx.endMs > fx.startMs);
+
+  return { ...project, clips: removedClips, overlays, audio, timelineEffects };
 }
 
 /** Insert a still freeze-frame segment right after the current clip position (best-effort frame hold). */
@@ -444,3 +459,268 @@ export function clipTimelineWindow(project: StudioProject, clipId: string): { st
   if (!w) return null;
   return { startMs: w.startMs, durationMs: clipDurationMs(w.clip) };
 }
+
+/* ── Magnetic Snapping, Timed Window Drag/Trim & Multi-Row Lane Packing ──── */
+
+export interface SnapTargets {
+  points: number[];
+  zeroMs: 0;
+  cutPoints: number[];
+  totalMs: number;
+}
+
+export type SnapKind = 'zero' | 'playhead' | 'cut' | null;
+
+export function collectSnapTargets(project: StudioProject, _ignoreId?: string): SnapTargets {
+  const tl = buildTimeline(project);
+  const cutSet = new Set<number>([0]);
+  for (const w of tl.windows) {
+    cutSet.add(Math.round(w.startMs));
+    cutSet.add(Math.round(w.startMs + w.durationMs));
+  }
+  cutSet.add(Math.round(tl.totalMs));
+  const points = Array.from(cutSet).sort((a, b) => a - b);
+  return {
+    points,
+    zeroMs: 0,
+    cutPoints: points.filter((p) => p > 0),
+    totalMs: Math.round(tl.totalMs),
+  };
+}
+
+export function snapTimelineMs(
+  rawMs: number,
+  targets: SnapTargets,
+  playheadMs?: number,
+  thresholdMs = 140,
+): { ms: number; snappedTo: SnapKind } {
+  const clamped = Math.max(0, Math.round(rawMs));
+  // Always prioritize magnetic snap to exact 0:00 zero point
+  if (Math.abs(clamped) <= thresholdMs) {
+    return { ms: 0, snappedTo: 'zero' };
+  }
+
+  let bestMs = clamped;
+  let bestKind: SnapKind = null;
+  let bestDist = thresholdMs + 1;
+
+  if (typeof playheadMs === 'number' && Number.isFinite(playheadMs)) {
+    const ph = Math.max(0, Math.round(playheadMs));
+    const d = Math.abs(clamped - ph);
+    if (d <= thresholdMs && d < bestDist) {
+      bestDist = d;
+      bestMs = ph;
+      bestKind = ph === 0 ? 'zero' : 'playhead';
+    }
+  }
+
+  for (const pt of targets.points) {
+    const d = Math.abs(clamped - pt);
+    if (d <= thresholdMs && d < bestDist) {
+      bestDist = d;
+      bestMs = pt;
+      bestKind = pt === 0 ? 'zero' : 'cut';
+    }
+  }
+
+  return { ms: bestMs, snappedTo: bestKind };
+}
+
+export interface SnapConfig {
+  targets: SnapTargets;
+  playheadMs?: number;
+  thresholdMs?: number;
+}
+
+export function moveTimedWindow(
+  startMs: number,
+  endMs: number,
+  deltaMs: number,
+  maxMs: number,
+  snap?: SnapConfig,
+): { startMs: number; endMs: number; snappedTo: SnapKind } {
+  const span = Math.max(200, Math.round(endMs - startMs));
+  const ceiling = Math.max(span, Math.round(maxMs));
+  const rawStart = Math.max(0, Math.min(ceiling - span, Math.round(startMs + deltaMs)));
+
+  if (snap) {
+    const thresh = snap.thresholdMs ?? 140;
+    const startSnap = snapTimelineMs(rawStart, snap.targets, snap.playheadMs, thresh);
+    if (startSnap.snappedTo && startSnap.ms + span <= ceiling) {
+      return {
+        startMs: startSnap.ms,
+        endMs: startSnap.ms + span,
+        snappedTo: startSnap.snappedTo,
+      };
+    }
+    const rawEnd = rawStart + span;
+    const endSnap = snapTimelineMs(rawEnd, snap.targets, snap.playheadMs, thresh);
+    if (endSnap.snappedTo && endSnap.ms - span >= 0 && endSnap.ms <= ceiling) {
+      return {
+        startMs: endSnap.ms - span,
+        endMs: endSnap.ms,
+        snappedTo: endSnap.snappedTo,
+      };
+    }
+  }
+
+  return { startMs: rawStart, endMs: rawStart + span, snappedTo: null };
+}
+
+export function trimTimedWindow(
+  startMs: number,
+  endMs: number,
+  edge: 'start' | 'end',
+  deltaMs: number,
+  minSpanMs: number,
+  maxMs: number,
+  snap?: SnapConfig,
+): { startMs: number; endMs: number; snappedTo: SnapKind } {
+  const minSpan = Math.max(150, Math.round(minSpanMs));
+  const curStart = Math.max(0, Math.round(startMs));
+  const curEnd = Math.max(curStart + minSpan, Math.round(endMs));
+  const ceiling = Math.max(curEnd, Math.round(maxMs));
+
+  if (edge === 'start') {
+    const raw = Math.max(0, Math.min(curEnd - minSpan, Math.round(curStart + deltaMs)));
+    if (snap) {
+      const snapped = snapTimelineMs(raw, snap.targets, snap.playheadMs, snap.thresholdMs ?? 140);
+      if (snapped.snappedTo && snapped.ms <= curEnd - minSpan && snapped.ms >= 0) {
+        return { startMs: snapped.ms, endMs: curEnd, snappedTo: snapped.snappedTo };
+      }
+    }
+    return { startMs: raw, endMs: curEnd, snappedTo: null };
+  }
+
+  const raw = Math.min(ceiling, Math.max(curStart + minSpan, Math.round(curEnd + deltaMs)));
+  if (snap) {
+    const snapped = snapTimelineMs(raw, snap.targets, snap.playheadMs, snap.thresholdMs ?? 140);
+    if (snapped.snappedTo && snapped.ms >= curStart + minSpan && snapped.ms <= ceiling) {
+      return { startMs: curStart, endMs: snapped.ms, snappedTo: snapped.snappedTo };
+    }
+  }
+  return { startMs: curStart, endMs: raw, snappedTo: null };
+}
+
+export function packTimelineLanes<T extends { id: string; startMs: number; endMs: number }>(
+  items: T[],
+): { rowById: Record<string, number>; rowCount: number } {
+  const sorted = [...items].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  const laneEnds: number[] = [];
+  const rowById: Record<string, number> = {};
+
+  for (const item of sorted) {
+    let assigned = -1;
+    for (let i = 0; i < laneEnds.length; i++) {
+      if ((laneEnds[i] ?? 0) <= item.startMs + 20) {
+        assigned = i;
+        break;
+      }
+    }
+    if (assigned === -1) {
+      assigned = laneEnds.length;
+      laneEnds.push(item.endMs);
+    } else {
+      laneEnds[assigned] = Math.max(laneEnds[assigned] ?? 0, item.endMs);
+    }
+    rowById[item.id] = assigned;
+  }
+
+  return { rowById, rowCount: Math.max(1, laneEnds.length) };
+}
+
+/* ── Extract Clip Audio & Beat Auto-Cut ──────────────────────────────────── */
+
+export function extractAudioFromClip(
+  project: StudioProject,
+  clipId: string,
+): { project: StudioProject; audioTrackId: string | null } {
+  const tl = buildTimeline(project);
+  const win = tl.windows.find((w) => w.clip.id === clipId);
+  if (!win || win.clip.still) return { project, audioTrackId: null };
+
+  const audioTrackId = uid('a');
+  const extracted: AudioTrackModel = {
+    id: audioTrackId,
+    uri: win.clip.uri,
+    label: `${win.clip.label || 'Clip'} Audio`,
+    kind: 'voice',
+    startMs: Math.round(win.startMs),
+    inMs: Math.round(win.clip.inMs),
+    durationMs: Math.round(win.durationMs),
+    sourceDurationMs: Math.round(win.clip.sourceDurationMs),
+    volume: win.clip.muted ? 1 : Math.max(0.1, win.clip.volume ?? 1),
+    muted: false,
+    fadeInMs: 0,
+    fadeOutMs: 0,
+    loop: false,
+    pitch: 1,
+  };
+
+  return {
+    audioTrackId,
+    project: {
+      ...project,
+      clips: project.clips.map((c) => (c.id === clipId ? { ...c, muted: true } : c)),
+      audio: [...project.audio, extracted],
+    },
+  };
+}
+
+export function autoCutClipToBeats(
+  project: StudioProject,
+  clipId: string,
+  beatMarkersMs: number[],
+): { project: StudioProject; splitCount: number } {
+  if (!beatMarkersMs.length) return { project, splitCount: 0 };
+  const tl = buildTimeline(project);
+  const win = tl.windows.find((w) => w.clip.id === clipId);
+  if (!win) return { project, splitCount: 0 };
+
+  const minSegMs = 400;
+  const clipStart = win.startMs;
+  const clipEnd = win.startMs + win.durationMs;
+  const interiorBeats = [...beatMarkersMs]
+    .filter((ms) => ms > clipStart + minSegMs && ms < clipEnd - minSegMs)
+    .sort((a, b) => a - b);
+
+  const chosenCuts: number[] = [];
+  let prev = clipStart;
+  for (const beat of interiorBeats) {
+    if (beat - prev >= minSegMs && clipEnd - beat >= minSegMs) {
+      chosenCuts.push(Math.round(beat));
+      prev = beat;
+    }
+  }
+  if (!chosenCuts.length) return { project, splitCount: 0 };
+
+  const sourceBoundaries = [
+    win.clip.inMs,
+    ...chosenCuts.map((tlMs) => Math.round(sourceTimeAt(win.clip, tlMs - clipStart))),
+    win.clip.outMs,
+  ];
+
+  const pieces: ClipModel[] = [];
+  for (let i = 0; i < sourceBoundaries.length - 1; i++) {
+    const segIn = sourceBoundaries[i]!;
+    const segOut = sourceBoundaries[i + 1]!;
+    if (segOut - segIn < 180) continue;
+    pieces.push({
+      ...win.clip,
+      id: i === 0 ? win.clip.id : uid('c'),
+      inMs: segIn,
+      outMs: segOut,
+      transitionOut: i === sourceBoundaries.length - 2 ? win.clip.transitionOut : null,
+    });
+  }
+  if (pieces.length <= 1) return { project, splitCount: 0 };
+
+  return {
+    splitCount: pieces.length - 1,
+    project: {
+      ...project,
+      clips: project.clips.flatMap((c) => (c.id === clipId ? pieces : [c])),
+    },
+  };
+}
+

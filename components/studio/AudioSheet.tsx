@@ -1,12 +1,18 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Audio } from 'expo-av';
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
 import { useSeasonal } from '../../lib/seasonal';
 import { searchOstLibrary, type OstTrack } from '../../lib/api/ost';
 import { SFX_CATEGORIES } from '../../lib/studio/catalogs';
-import { detectBeatMarkersMs, duplicateAudioTrack, splitAudioTrackAt } from '../../lib/studio/operations';
+import {
+  autoCutClipToBeats,
+  detectBeatMarkersMs,
+  duplicateAudioTrack,
+  extractAudioFromClip,
+  splitAudioTrackAt,
+} from '../../lib/studio/operations';
 import { uid, type StudioProject } from '../../lib/studio/project';
 import { startVoiceover, type VoiceTake } from '../../lib/studio/voiceover';
 import { syntheticPeaks } from '../../lib/studio/waveform';
@@ -22,6 +28,7 @@ interface Props {
   onClose: () => void;
   project: StudioProject;
   update: (fn: (draft: StudioProject) => StudioProject) => void;
+  selectedClipId?: string | null;
   currentMs?: number;
 }
 
@@ -97,7 +104,7 @@ const DEFAULT_QUERIES: Record<'for-you' | 'ost' | 'moods', string> = {
   moods: 'romantic korean drama ost',
 };
 
-export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }: Props) {
+export function AudioSheet({ visible, onClose, project, update, selectedClipId, currentMs = 0 }: Props) {
   useSeasonal();
   const toast = useToast();
   const [tab, setTab] = useState<Tab>('for-you');
@@ -359,84 +366,173 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
 
         {tab === 'mixer' ? (
           <ScrollView contentContainerStyle={styles.listBody}>
-            {!project.audio.length ? (
-              <Text variant="caption" tone="tertiary" style={styles.empty}>No music, SFX or voiceover added yet.</Text>
-            ) : (
-              project.audio.map((track) => (
-                <View key={track.id} style={styles.mixerCard}>
+            {(() => {
+              const targetClip = project.clips.find((c) => c.id === selectedClipId) ?? project.clips[0] ?? null;
+              if (!targetClip || targetClip.still) return null;
+              return (
+                <View style={styles.mixerCard}>
                   <View style={styles.mixerHead}>
-                    <Ionicons
-                      name={track.kind === 'voice' ? 'mic-outline' : track.kind === 'sfx' ? 'flash-outline' : 'musical-notes-outline'}
-                      size={18}
-                      color={colors.accent}
-                    />
+                    <Ionicons name="film-outline" size={18} color={colors.accent} />
                     <View style={{ flex: 1 }}>
-                      <Text variant="label" numberOfLines={1}>{track.label}</Text>
+                      <Text variant="label" numberOfLines={1}>Extract Audio from Clip</Text>
                       <Text variant="caption" tone="tertiary">
-                        {(track.startMs / 1000).toFixed(1)}s · {(track.durationMs / 1000).toFixed(1)}s
-                        {track.beatMarkersMs?.length ? ` · ${track.beatMarkersMs.length} beats` : ''}
+                        Detaches clip sound into an editable timeline track & mutes original clip
                       </Text>
                     </View>
-                    <Pressable
-                      onPress={() => update((d) => ({ ...d, audio: d.audio.filter((x) => x.id !== track.id) }))}
-                      hitSlop={8}
-                      accessibilityLabel={`Remove ${track.label}`}
-                    >
-                      <Ionicons name="trash-outline" size={18} color={colors.danger} />
-                    </Pressable>
-                  </View>
-
-                  <Text variant="caption" tone="secondary">Volume · {Math.round(track.volume * 100)}%</Text>
-                  <Slider
-                    value={track.volume}
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    accessibilityLabel={`${track.label} volume`}
-                    onChange={(v) =>
-                      update((d) => ({
-                        ...d,
-                        audio: d.audio.map((x) => (x.id === track.id ? { ...x, volume: v } : x)),
-                      }))
-                    }
-                  />
-
-                  <View style={styles.mixerActions}>
                     <Chip
-                      label={track.muted ? 'Muted' : 'Mute'}
-                      selected={Boolean(track.muted)}
+                      label="Extract"
+                      tone="accent"
                       size="sm"
-                      onPress={() =>
-                        update((d) => ({
-                          ...d,
-                          audio: d.audio.map((x) => (x.id === track.id ? { ...x, muted: !x.muted } : x)),
-                        }))
-                      }
-                    />
-                    <Chip
-                      label="Auto-Duck"
-                      selected={Boolean(track.ducking)}
-                      size="sm"
-                      onPress={() =>
-                        update((d) => ({
-                          ...d,
-                          audio: d.audio.map((x) => (x.id === track.id ? { ...x, ducking: !x.ducking } : x)),
-                        }))
-                      }
-                    />
-                    <Chip
-                      label="Split Here"
-                      size="sm"
-                      onPress={() => update((d) => splitAudioTrackAt(d, track.id, currentMs))}
-                    />
-                    <Chip
-                      label="Duplicate"
-                      size="sm"
-                      onPress={() => update((d) => duplicateAudioTrack(d, track.id))}
+                      onPress={() => {
+                        let extracted = false;
+                        update((d) => {
+                          const res = extractAudioFromClip(d, targetClip.id);
+                          extracted = !!res.audioTrackId;
+                          return res.project;
+                        });
+                        toast.show({
+                          message: extracted ? 'Extracted clip audio to timeline' : 'Clip has no extractable audio',
+                          tone: extracted ? 'success' : 'default',
+                        });
+                      }}
                     />
                   </View>
                 </View>
-              ))
+              );
+            })()}
+            {!project.audio.length ? (
+              <Text variant="caption" tone="tertiary" style={styles.empty}>No music, SFX or voiceover added yet.</Text>
+            ) : (
+              project.audio.map((track) => {
+                const pitchVal = track.pitch ?? 1;
+                const beatCount = track.beatMarkersMs?.length ?? 0;
+                const targetClip = project.clips.find((c) => c.id === selectedClipId) ?? project.clips[0] ?? null;
+                return (
+                  <View key={track.id} style={styles.mixerCard}>
+                    <View style={styles.mixerHead}>
+                      <Ionicons
+                        name={track.kind === 'voice' ? 'mic-outline' : track.kind === 'sfx' ? 'flash-outline' : 'musical-notes-outline'}
+                        size={18}
+                        color={colors.accent}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text variant="label" numberOfLines={1}>{track.label}</Text>
+                        <Text variant="caption" tone="tertiary">
+                          {(track.startMs / 1000).toFixed(1)}s · {(track.durationMs / 1000).toFixed(1)}s
+                          {beatCount ? ` · ${beatCount} beats` : ''}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => update((d) => ({ ...d, audio: d.audio.filter((x) => x.id !== track.id) }))}
+                        hitSlop={8}
+                        accessibilityLabel={`Remove ${track.label}`}
+                      >
+                        <Ionicons name="trash-outline" size={18} color={colors.danger} />
+                      </Pressable>
+                    </View>
+
+                    <Text variant="caption" tone="secondary">Volume · {Math.round(track.volume * 100)}%</Text>
+                    <Slider
+                      value={track.volume}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      accessibilityLabel={`${track.label} volume`}
+                      onChange={(v) =>
+                        update((d) => ({
+                          ...d,
+                          audio: d.audio.map((x) => (x.id === track.id ? { ...x, volume: v } : x)),
+                        }))
+                      }
+                    />
+
+                    <Text variant="caption" tone="secondary">Pitch / Speed · {pitchVal.toFixed(2)}×</Text>
+                    <Slider
+                      value={pitchVal}
+                      min={0.75}
+                      max={1.5}
+                      step={0.05}
+                      accessibilityLabel={`${track.label} pitch`}
+                      onChange={(v) =>
+                        update((d) => ({
+                          ...d,
+                          audio: d.audio.map((x) => (x.id === track.id ? { ...x, pitch: v } : x)),
+                        }))
+                      }
+                    />
+
+                    <View style={styles.mixerActions}>
+                      <Chip
+                        label={track.muted ? 'Muted' : 'Mute'}
+                        selected={Boolean(track.muted)}
+                        size="sm"
+                        onPress={() =>
+                          update((d) => ({
+                            ...d,
+                            audio: d.audio.map((x) => (x.id === track.id ? { ...x, muted: !x.muted } : x)),
+                          }))
+                        }
+                      />
+                      <Chip
+                        label="Auto-Duck"
+                        selected={Boolean(track.ducking)}
+                        size="sm"
+                        onPress={() =>
+                          update((d) => ({
+                            ...d,
+                            audio: d.audio.map((x) => (x.id === track.id ? { ...x, ducking: !x.ducking } : x)),
+                          }))
+                        }
+                      />
+                      {pitchVal !== 1 ? (
+                        <Chip
+                          label="Reset 1×"
+                          size="sm"
+                          onPress={() =>
+                            update((d) => ({
+                              ...d,
+                              audio: d.audio.map((x) => (x.id === track.id ? { ...x, pitch: 1 } : x)),
+                            }))
+                          }
+                        />
+                      ) : null}
+                      {beatCount > 0 && targetClip ? (
+                        <Chip
+                          label="Auto-Cut to Beats"
+                          tone="accent"
+                          size="sm"
+                          onPress={() => {
+                            let cuts = 0;
+                            const absBeats = (track.beatMarkersMs ?? []).map((b) => track.startMs + b);
+                            update((d) => {
+                              const res = autoCutClipToBeats(d, targetClip.id, absBeats);
+                              cuts = res.splitCount;
+                              return res.project;
+                            });
+                            toast.show({
+                              message:
+                                cuts > 0
+                                  ? `Auto-cut clip at ${cuts} beat${cuts === 1 ? '' : 's'}`
+                                  : 'No interior beats fell cleanly inside the selected clip',
+                              tone: cuts > 0 ? 'success' : 'default',
+                            });
+                          }}
+                        />
+                      ) : null}
+                      <Chip
+                        label="Split Here"
+                        size="sm"
+                        onPress={() => update((d) => splitAudioTrackAt(d, track.id, currentMs))}
+                      />
+                      <Chip
+                        label="Duplicate"
+                        size="sm"
+                        onPress={() => update((d) => duplicateAudioTrack(d, track.id))}
+                      />
+                    </View>
+                  </View>
+                );
+              })
             )}
           </ScrollView>
         ) : tab === 'sfx' ? (

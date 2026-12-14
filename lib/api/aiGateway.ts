@@ -57,6 +57,8 @@ export interface ChatParams {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
+  /** Optional specialized execution mode on operator-voice (e.g. 'studio_cut' skips social persona/tools). */
+  mode?: 'studio_cut';
   /** Stable per user action (one send); retries reuse it. */
   idempotencyKey?: string;
 }
@@ -92,6 +94,7 @@ async function resolveGatewayTarget(stream: boolean, params: ChatParams, idempot
       images: params.images ?? [],
       temperature: params.temperature ?? 0.7,
       maxTokens: params.maxTokens ?? (stream ? 2048 : 1024),
+      ...(params.mode ? { mode: params.mode } : {}),
       stream,
     }),
     isEdgeProxy: true,
@@ -142,6 +145,75 @@ export async function gatewayChat(params: ChatParams): Promise<GatewayChatResult
   }
 
   throw lastError ?? new GatewayError(0, 'AI request failed');
+}
+
+export interface TranscribeAudioParams {
+  audioBase64: string;
+  mimeType: string;
+  prompt?: string;
+  signal?: AbortSignal;
+}
+
+export interface TranscribeAudioResult {
+  transcript: string;
+  model: string;
+}
+
+/** Transcribe audio via `operator-voice` STT route (authenticated user required). */
+export async function gatewayTranscribeAudio(params: TranscribeAudioParams): Promise<TranscribeAudioResult> {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    throw new GatewayError(0, 'AI gateway is not configured on this build.');
+  }
+  const token = await ensureBackendSessionToken();
+  if (!token) {
+    throw new GatewayError(401, 'Sign in to use Auto Captions.');
+  }
+
+  const url = `${SUPABASE_URL}/functions/v1/operator-voice`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    apikey: SUPABASE_ANON_KEY,
+    Authorization: `Bearer ${token}`,
+  };
+  const body = JSON.stringify({
+    action: 'transcribe',
+    audio_base64: params.audioBase64,
+    mime_type: params.mimeType,
+    ...(params.prompt ? { prompt: params.prompt } : {}),
+  });
+
+  let lastError: GatewayError | null = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) {
+      const retryAfter = lastError?.status === 429 ? Number(lastError.message.match(/retry after (\d+)/i)?.[1] ?? 0) : 0;
+      const backoff = retryAfter > 0 && retryAfter <= 30 ? retryAfter * 1000 : 1200 * attempt;
+      await new Promise((r) => setTimeout(r, backoff));
+    }
+    let res: Response;
+    try {
+      res = await fetch(url, { method: 'POST', headers, body, signal: params.signal });
+    } catch (err) {
+      if (params.signal?.aborted) throw err;
+      lastError = new GatewayError(0, err instanceof Error ? err.message : 'Network error');
+      continue;
+    }
+
+    if (res.ok) {
+      const json = (await res.json()) as { transcript?: string; voice_model?: string };
+      return {
+        transcript: typeof json.transcript === 'string' ? json.transcript : '',
+        model: json.voice_model || 'stt',
+      };
+    }
+
+    const detail = await res.text().catch(() => '');
+    const errObj = errorFromBody(res.status, detail);
+    if (NO_RETRY(res.status)) throw errObj;
+    lastError = errObj;
+    if (res.status < 500 && res.status !== 429) break;
+  }
+
+  throw lastError ?? new GatewayError(0, 'Speech-to-text request failed');
 }
 
 // ─── Streaming ────────────────────────────────────────────────────────────────

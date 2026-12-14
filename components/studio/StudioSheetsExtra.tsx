@@ -1,10 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useEffect, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import Svg, { Polyline } from 'react-native-svg';
 import { colors, radius, space } from '../../constants/theme';
+import { GatewayError } from '../../lib/api/aiGateway';
 import { useSeasonal } from '../../lib/seasonal';
+import { generateAutoCaptions, STT_LANGUAGES } from '../../lib/studio/stt';
 import {
   BLEND_MODES,
   GRAPHIC_SHAPES,
@@ -514,11 +517,71 @@ export function SpeedRampSheet({ visible, onClose, project, update, selectedClip
 /* ── 5. Captions, Karaoke & SRT/VTT (§17) ────────────────────────────────── */
 
 export function CaptionsSheet({ visible, onClose, project, update, currentMs = 0 }: SheetProps) {
+  const router = useRouter();
   const toast = useToast();
   const [captionText, setCaptionText] = useState('');
   const [speaker, setSpeaker] = useState('');
   const [karaoke, setKaraoke] = useState(true);
   const [srtInput, setSrtInput] = useState('');
+  const [sttLang, setSttLang] = useState('auto');
+  const [sttRunning, setSttRunning] = useState(false);
+  const [sttStage, setSttStage] = useState('');
+  const [sttError, setSttError] = useState<{ message: string; isAuth: boolean } | null>(null);
+  const sttAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!visible && sttAbortRef.current) {
+      sttAbortRef.current.abort();
+      sttAbortRef.current = null;
+      setSttRunning(false);
+    }
+  }, [visible]);
+
+  const runAutoCaptions = async () => {
+    if (sttRunning) return;
+    const ac = new AbortController();
+    sttAbortRef.current = ac;
+    setSttRunning(true);
+    setSttError(null);
+    setSttStage('Inspecting timeline audio…');
+    try {
+      const res = await generateAutoCaptions(project, {
+        language: sttLang,
+        karaoke,
+        signal: ac.signal,
+        onStage: (label) => setSttStage(label),
+      });
+      if (ac.signal.aborted) return;
+      if (res.overlays.length === 0) {
+        setSttError({ message: 'No clear speech was detected in the active audio tracks.', isAuth: false });
+        return;
+      }
+      update((d) => ({ ...d, overlays: [...d.overlays, ...res.overlays] }));
+      toast.show({
+        message: `Generated ${res.overlays.length} auto-caption${res.overlays.length === 1 ? '' : 's'}`,
+        tone: 'success',
+      });
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError' || ac.signal.aborted) {
+        setSttStage('Cancelled');
+      } else {
+        const isAuth =
+          err instanceof GatewayError
+            ? err.status === 401 || err.status === 403
+            : /sign in|401|auth|unauthorized/i.test((err as Error)?.message ?? '');
+        setSttError({
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Auto-captions could not complete. Please retry or sign in.',
+          isAuth,
+        });
+      }
+    } finally {
+      if (sttAbortRef.current === ac) sttAbortRef.current = null;
+      setSttRunning(false);
+    }
+  };
 
   const addCaption = () => {
     if (!captionText.trim()) return;
@@ -613,20 +676,83 @@ export function CaptionsSheet({ visible, onClose, project, update, currentMs = 0
   const captions = project.overlays.filter((o) => o.kind === 'caption');
 
   return (
-    <Sheet visible={visible} onClose={onClose} title="Captions & Subtitles" subtitle="Karaoke word highlighting, speaker labels & SRT/VTT import/export" detent="full" scroll>
-      <View style={styles.noticeBox}>
-        <Ionicons name="information-circle-outline" size={18} color={colors.textSecondary} />
-        <Text variant="caption" tone="secondary" style={{ flex: 1 }}>
-          Auto Speech-to-Text is not enabled on this client build — add timed captions manually or import `.srt` / `.vtt` subtitle files below.
-        </Text>
+    <Sheet visible={visible} onClose={onClose} title="Captions & Subtitles" subtitle="Speech-to-Text auto captions, karaoke highlights & SRT/VTT" detent="full" scroll>
+      <View style={styles.sttCard}>
+        <View style={styles.sttHeader}>
+          <View style={styles.sttBadge}>
+            <Ionicons name="sparkles" size={14} color={colors.accent} />
+            <Text variant="label" style={{ color: colors.accent }}>Auto Captions (STT)</Text>
+          </View>
+          <Text variant="caption" tone="secondary">
+            Transcribes unmuted clips & voice tracks
+          </Text>
+        </View>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+          {STT_LANGUAGES.map((lang) => (
+            <Chip
+              key={lang.id}
+              label={lang.label}
+              selected={sttLang === lang.id}
+              onPress={() => setSttLang(lang.id)}
+            />
+          ))}
+        </ScrollView>
+
+        <View style={styles.switchRowCompact}>
+          <Text variant="caption" style={{ flex: 1 }}>Karaoke word-by-word highlight</Text>
+          <Switch value={karaoke} onValueChange={setKaraoke} trackColor={{ true: colors.accent }} />
+        </View>
+
+        {sttRunning ? (
+          <View style={styles.sttRunningRow}>
+            <ActivityIndicator size="small" color={colors.accent} />
+            <Text variant="caption" style={{ flex: 1 }} numberOfLines={1}>
+              {sttStage || 'Transcribing audio…'}
+            </Text>
+            <Button
+              label="Cancel"
+              size="sm"
+              variant="secondary"
+              onPress={() => sttAbortRef.current?.abort()}
+            />
+          </View>
+        ) : (
+          <Button
+            label="Generate Auto Captions"
+            icon="mic-outline"
+            block
+            onPress={runAutoCaptions}
+            disabled={project.clips.length === 0 && project.audio.length === 0}
+          />
+        )}
+
+        {sttError ? (
+          <View style={styles.sttErrorBox}>
+            <Ionicons name="alert-circle-outline" size={16} color={colors.danger} />
+            <View style={{ flex: 1, gap: 6 }}>
+              <Text variant="caption" style={{ color: colors.danger }}>{sttError.message}</Text>
+              <View style={{ flexDirection: 'row', gap: space.x2, flexWrap: 'wrap' }}>
+                {sttError.isAuth ? (
+                  <Button
+                    label="Sign in to use Auto Captions"
+                    size="sm"
+                    onPress={() => {
+                      onClose();
+                      router.push({ pathname: '/(auth)/gate', params: { reason: 'create' } });
+                    }}
+                  />
+                ) : null}
+                <Button label="Retry" size="sm" variant="secondary" onPress={runAutoCaptions} />
+              </View>
+            </View>
+          </View>
+        ) : null}
       </View>
 
+      <Text variant="label" style={styles.blockLabel}>Manual Caption Line</Text>
       <TextField value={speaker} onChangeText={setSpeaker} placeholder="Optional speaker (e.g. Hyun-woo)" label="Speaker label" />
       <TextField value={captionText} onChangeText={setCaptionText} placeholder="Type dialogue or lyric line…" multiline multilineHeight={60} label="Caption line" />
-      <View style={styles.switchRow}>
-        <Text variant="label" style={{ flex: 1 }}>Karaoke word-by-word highlight</Text>
-        <Switch value={karaoke} onValueChange={setKaraoke} trackColor={{ true: colors.accent }} />
-      </View>
       <Button label="Add Caption at Playhead" icon="add" block onPress={addCaption} disabled={!captionText.trim()} style={{ marginTop: space.x3 }} />
 
       <Text variant="label" style={styles.blockLabel}>SRT / WebVTT Import & Export</Text>
@@ -852,6 +978,51 @@ const styles = StyleSheet.create({
     padding: space.x3,
     borderRadius: radius.sm,
     marginBottom: space.x3,
+  },
+  sttCard: {
+    backgroundColor: colors.surface2,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    padding: space.x3,
+    gap: space.x2,
+    marginBottom: space.x2,
+  },
+  sttHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.x2,
+  },
+  sttBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  switchRowCompact: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    paddingVertical: 2,
+  },
+  sttRunningRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    backgroundColor: colors.surface,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x2,
+    borderRadius: radius.sm,
+  },
+  sttErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: space.x2,
+    backgroundColor: 'rgba(239, 68, 68, 0.1)',
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    borderWidth: 1,
+    padding: space.x3,
+    borderRadius: radius.sm,
   },
   listRow: {
     flexDirection: 'row',

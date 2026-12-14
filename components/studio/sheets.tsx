@@ -16,7 +16,15 @@ import {
   TRANSITIONS,
 } from '../../lib/studio/catalogs';
 import { applyTransitionToAll } from '../../lib/studio/operations';
-import { SPEEDS, uid, type ClipModel, type OverlayModel, type StudioProject } from '../../lib/studio/project';
+import {
+  buildTimeline,
+  SPEEDS,
+  uid,
+  type ClipModel,
+  type OverlayModel,
+  type StudioProject,
+  type TimelineEffectModel,
+} from '../../lib/studio/project';
 import { listEffectCategories, listTransitionCategories } from '../../lib/studio/registry';
 import { clipThumb } from '../../lib/studio/thumbs';
 import { startVoiceover, type VoiceTake } from '../../lib/studio/voiceover';
@@ -35,6 +43,8 @@ export interface SheetProps {
   update: (fn: (draft: StudioProject) => StudioProject) => void;
   selectedClipId?: string | null;
   currentMs?: number;
+  selectedEffectId?: string | null;
+  onSelectEffect?: (id: string | null) => void;
 }
 
 const useClipTarget = (project: StudioProject, selectedClipId?: string | null) => {
@@ -223,14 +233,32 @@ export function TransitionSheet({ visible, onClose, project, update, selectedCli
 
 /* ── Effects (§9 & §20 — 80+ animated effects + parameters + cost badges) ── */
 
-export function EffectsSheet({ visible, onClose, project, update, selectedClipId }: SheetProps) {
+export function EffectsSheet({
+  visible,
+  onClose,
+  project,
+  update,
+  selectedClipId,
+  currentMs = 0,
+  selectedEffectId,
+  onSelectEffect,
+}: SheetProps) {
   useSeasonal();
   const { clip, apply } = useClipTarget(project, selectedClipId);
   const sampleUri = useSampleThumb(visible, clip);
+  const [targetMode, setTargetMode] = useState<'timed' | 'clip'>('timed');
+  const [anchorMode, setAnchorMode] = useState<'zero' | 'playhead'>('zero');
+  const [defaultSpanMs, setDefaultSpanMs] = useState<number>(2500);
   const [cat, setCat] = useState<string>('All');
   const [query, setQuery] = useState('');
   const [favs, setFavs] = useState<string[]>([]);
   const categories = useMemo(() => ['All', 'Favorites', ...listEffectCategories()], []);
+
+  useEffect(() => {
+    if (selectedEffectId) setTargetMode('timed');
+  }, [selectedEffectId]);
+
+  const timelineTotalMs = useMemo(() => Math.max(1000, buildTimeline(project).totalMs), [project]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -242,9 +270,44 @@ export function EffectsSheet({ visible, onClose, project, update, selectedClipId
     });
   }, [cat, favs, query]);
 
-  const activeEffects = clip?.effects ?? [];
+  const activeClipEffects = clip?.effects ?? [];
+  const timedEffects = project.timelineEffects ?? [];
 
-  const toggleEffect = (id: string) => {
+  const addTimedEffect = (effectId: string) => {
+    const maxTotal = timelineTotalMs;
+    const rawStart = anchorMode === 'zero' ? 0 : Math.max(0, Math.min(maxTotal - 400, Math.round(currentMs)));
+    const endMs = Math.min(maxTotal, rawStart + Math.min(defaultSpanMs, Math.max(600, maxTotal - rawStart)));
+    const newId = uid('tfx');
+    const item: TimelineEffectModel = {
+      id: newId,
+      effectId,
+      startMs: rawStart,
+      endMs: Math.max(rawStart + 400, endMs),
+      params: { intensity: 0.9, speed: 1 },
+    };
+    update((d) => ({
+      ...d,
+      timelineEffects: [...(d.timelineEffects ?? []), item],
+    }));
+    onSelectEffect?.(newId);
+  };
+
+  const updateTimedFx = (id: string, fn: (fx: TimelineEffectModel) => TimelineEffectModel) => {
+    update((d) => ({
+      ...d,
+      timelineEffects: (d.timelineEffects ?? []).map((fx) => (fx.id === id ? fn(fx) : fx)),
+    }));
+  };
+
+  const deleteTimedFx = (id: string) => {
+    update((d) => ({
+      ...d,
+      timelineEffects: (d.timelineEffects ?? []).filter((fx) => fx.id !== id),
+    }));
+    if (selectedEffectId === id) onSelectEffect?.(null);
+  };
+
+  const toggleClipEffect = (id: string) => {
     update(
       apply((c) => {
         if (c.effects.includes(id)) c.effects = c.effects.filter((x) => x !== id);
@@ -253,7 +316,7 @@ export function EffectsSheet({ visible, onClose, project, update, selectedClipId
     );
   };
 
-  const setParam = (id: string, key: 'intensity' | 'speed', val: number) => {
+  const setClipParam = (id: string, key: 'intensity' | 'speed', val: number) => {
     update(
       apply((c) => {
         c.effectParams = {
@@ -264,8 +327,62 @@ export function EffectsSheet({ visible, onClose, project, update, selectedClipId
     );
   };
 
+  const handleCardPress = (id: string) => {
+    if (targetMode === 'timed') addTimedEffect(id);
+    else toggleClipEffect(id);
+  };
+
+  const focusedTimed =
+    (selectedEffectId ? timedEffects.find((f) => f.id === selectedEffectId) : null) ??
+    timedEffects[timedEffects.length - 1] ??
+    null;
+
   return (
-    <Sheet visible={visible} onClose={onClose} title="Effects Gallery" subtitle="Animated preview on your clip · max 3 stacked" detent="full" scroll>
+    <Sheet visible={visible} onClose={onClose} title="Effects Gallery" subtitle="Add timed FX strips (including 0:00 intro) or apply to whole clip" detent="full" scroll>
+      <View style={styles.chipWrap}>
+        <Chip
+          label="Timed FX Track (Intro & Moments)"
+          icon="sparkles-outline"
+          selected={targetMode === 'timed'}
+          onPress={() => setTargetMode('timed')}
+        />
+        <Chip
+          label="Whole Clip Effect"
+          icon="film-outline"
+          selected={targetMode === 'clip'}
+          onPress={() => setTargetMode('clip')}
+        />
+      </View>
+
+      {targetMode === 'timed' ? (
+        <View style={styles.timedPlacementBox}>
+          <Text variant="caption" tone="secondary">Placement & Strip Length</Text>
+          <View style={styles.chipWrap}>
+            <Chip
+              label="Place at 0:00 (Intro)"
+              size="sm"
+              selected={anchorMode === 'zero'}
+              onPress={() => setAnchorMode('zero')}
+            />
+            <Chip
+              label={`At Playhead (${(currentMs / 1000).toFixed(1)}s)`}
+              size="sm"
+              selected={anchorMode === 'playhead'}
+              onPress={() => setAnchorMode('playhead')}
+            />
+            {[1500, 2500, 4000].map((ms) => (
+              <Chip
+                key={ms}
+                label={`${(ms / 1000).toFixed(1)}s`}
+                size="sm"
+                selected={defaultSpanMs === ms}
+                onPress={() => setDefaultSpanMs(ms)}
+              />
+            ))}
+          </View>
+        </View>
+      ) : null}
+
       <TextField value={query} onChangeText={setQuery} placeholder="Search 80+ effects (rain, glitch, bokeh, flare…)" leading="search" label="" />
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
@@ -274,24 +391,155 @@ export function EffectsSheet({ visible, onClose, project, update, selectedClipId
         ))}
       </ScrollView>
 
-      {activeEffects.length > 0 ? (
+      {targetMode === 'timed' && timedEffects.length > 0 ? (
         <View style={styles.activeEffectsBox}>
-          <Text variant="label">Active on Clip ({activeEffects.length}/3)</Text>
-          {activeEffects.map((fid) => {
+          <Text variant="label">Timed FX Strips on Track ({timedEffects.length})</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+            {timedEffects.map((fx) => {
+              const def = EFFECTS.find((e) => e.id === fx.effectId);
+              const isSel = focusedTimed?.id === fx.id;
+              return (
+                <Chip
+                  key={fx.id}
+                  label={`${def?.label ?? fx.effectId} · ${(fx.startMs / 1000).toFixed(1)}–${(fx.endMs / 1000).toFixed(1)}s`}
+                  size="sm"
+                  selected={isSel}
+                  onPress={() => onSelectEffect?.(fx.id)}
+                />
+              );
+            })}
+          </ScrollView>
+
+          {focusedTimed ? (() => {
+            const def = EFFECTS.find((e) => e.id === focusedTimed.effectId);
+            const spanMs = Math.max(400, focusedTimed.endMs - focusedTimed.startMs);
+            const intensity = focusedTimed.params?.intensity ?? 0.9;
+            const speed = focusedTimed.params?.speed ?? 1;
+            return (
+              <View style={styles.activeEffectItem}>
+                <View style={styles.activeEffectHead}>
+                  <View style={{ flex: 1 }}>
+                    <Text variant="label">{def?.label ?? focusedTimed.effectId}</Text>
+                    <Text variant="caption" tone="secondary">
+                      {(focusedTimed.startMs / 1000).toFixed(2)}s – {(focusedTimed.endMs / 1000).toFixed(2)}s ({(spanMs / 1000).toFixed(1)}s)
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Chip
+                      label="Snap 0:00"
+                      size="sm"
+                      tone="accent"
+                      selected={focusedTimed.startMs === 0}
+                      onPress={() =>
+                        updateTimedFx(focusedTimed.id, (fx) => ({
+                          ...fx,
+                          startMs: 0,
+                          endMs: Math.min(timelineTotalMs, Math.max(400, spanMs)),
+                        }))
+                      }
+                    />
+                    <Pressable
+                      onPress={() => deleteTimedFx(focusedTimed.id)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Delete FX strip"
+                    >
+                      <Ionicons name="trash-outline" size={18} color={colors.danger} />
+                    </Pressable>
+                  </View>
+                </View>
+
+                <Text variant="caption" tone="tertiary">
+                  Start · {(focusedTimed.startMs / 1000).toFixed(2)}s
+                </Text>
+                <Slider
+                  value={focusedTimed.startMs}
+                  min={0}
+                  max={Math.max(0, timelineTotalMs - 400)}
+                  step={100}
+                  accessibilityLabel="FX start time"
+                  onChange={(nextStart) =>
+                    updateTimedFx(focusedTimed.id, (fx) => {
+                      const s = Math.max(0, Math.min(timelineTotalMs - 400, Math.round(nextStart)));
+                      return {
+                        ...fx,
+                        startMs: s,
+                        endMs: Math.min(timelineTotalMs, Math.max(s + 400, s + spanMs)),
+                      };
+                    })
+                  }
+                />
+
+                <Text variant="caption" tone="tertiary">
+                  Duration · {(spanMs / 1000).toFixed(2)}s
+                </Text>
+                <Slider
+                  value={spanMs}
+                  min={400}
+                  max={Math.max(400, timelineTotalMs - focusedTimed.startMs)}
+                  step={100}
+                  accessibilityLabel="FX duration"
+                  onChange={(nextSpan) =>
+                    updateTimedFx(focusedTimed.id, (fx) => ({
+                      ...fx,
+                      endMs: Math.min(timelineTotalMs, fx.startMs + Math.max(400, Math.round(nextSpan))),
+                    }))
+                  }
+                />
+
+                <Text variant="caption" tone="tertiary">Intensity · {Math.round(intensity * 100)}%</Text>
+                <Slider
+                  value={intensity}
+                  min={0.1}
+                  max={1.5}
+                  step={0.05}
+                  accessibilityLabel="Timed FX intensity"
+                  onChange={(v) =>
+                    updateTimedFx(focusedTimed.id, (fx) => ({
+                      ...fx,
+                      params: { ...(fx.params ?? {}), intensity: v },
+                    }))
+                  }
+                />
+
+                <Text variant="caption" tone="tertiary">Motion Speed · {speed.toFixed(2)}×</Text>
+                <Slider
+                  value={speed}
+                  min={0.25}
+                  max={2.5}
+                  step={0.05}
+                  accessibilityLabel="Timed FX speed"
+                  onChange={(v) =>
+                    updateTimedFx(focusedTimed.id, (fx) => ({
+                      ...fx,
+                      params: { ...(fx.params ?? {}), speed: v },
+                    }))
+                  }
+                />
+              </View>
+            );
+          })() : null}
+        </View>
+      ) : null}
+
+      {targetMode === 'clip' && activeClipEffects.length > 0 ? (
+        <View style={styles.activeEffectsBox}>
+          <Text variant="label">Active on Clip ({activeClipEffects.length}/3)</Text>
+          {activeClipEffects.map((fid) => {
             const def = EFFECTS.find((x) => x.id === fid);
             const p = clip?.effectParams?.[fid] ?? {};
             return (
               <View key={fid} style={styles.activeEffectItem}>
                 <View style={styles.activeEffectHead}>
                   <Text variant="label">{def?.label ?? fid}</Text>
-                  <Pressable onPress={() => toggleEffect(fid)} hitSlop={8}>
+                  <Pressable onPress={() => toggleClipEffect(fid)} hitSlop={8}>
                     <Ionicons name="close-circle" size={18} color={colors.danger} />
                   </Pressable>
                 </View>
                 <Text variant="caption" tone="tertiary">Intensity · {Math.round((p.intensity ?? 0.85) * 100)}%</Text>
-                <Slider value={p.intensity ?? 0.85} min={0.1} max={1.5} step={0.05} accessibilityLabel={`${fid} intensity`} onChange={(v) => setParam(fid, 'intensity', v)} />
+                <Slider value={p.intensity ?? 0.85} min={0.1} max={1.5} step={0.05} accessibilityLabel={`${fid} intensity`} onChange={(v) => setClipParam(fid, 'intensity', v)} />
                 <Text variant="caption" tone="tertiary">Motion Speed · {(p.speed ?? 1).toFixed(2)}×</Text>
-                <Slider value={p.speed ?? 1} min={0.25} max={2.5} step={0.05} accessibilityLabel={`${fid} speed`} onChange={(v) => setParam(fid, 'speed', v)} />
+                <Slider value={p.speed ?? 1} min={0.25} max={2.5} step={0.05} accessibilityLabel={`${fid} speed`} onChange={(v) => setClipParam(fid, 'speed', v)} />
               </View>
             );
           })}
@@ -300,7 +548,12 @@ export function EffectsSheet({ visible, onClose, project, update, selectedClipId
 
       <View style={styles.animGrid}>
         {filtered.map((e) => {
-          const active = clip ? clip.effects.includes(e.id) : project.clips.some((c) => c.effects.includes(e.id));
+          const active =
+            targetMode === 'timed'
+              ? timedEffects.some((fx) => fx.effectId === e.id)
+              : clip
+                ? clip.effects.includes(e.id)
+                : project.clips.some((c) => c.effects.includes(e.id));
           const isFav = favs.includes(e.id);
           return (
             <View
@@ -308,7 +561,7 @@ export function EffectsSheet({ visible, onClose, project, update, selectedClipId
               style={[styles.animCard, active && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
             >
               <Pressable
-                onPress={() => toggleEffect(e.id)}
+                onPress={() => handleCardPress(e.id)}
                 style={styles.animPreviewBtn}
                 accessibilityRole="button"
                 accessibilityLabel={`Effect ${e.label}`}
@@ -325,7 +578,7 @@ export function EffectsSheet({ visible, onClose, project, update, selectedClipId
                 />
               </Pressable>
               <View style={styles.animCardFoot}>
-                <Pressable onPress={() => toggleEffect(e.id)} style={{ flex: 1 }} accessibilityRole="button" accessibilityLabel={`Toggle effect ${e.label}`}>
+                <Pressable onPress={() => handleCardPress(e.id)} style={{ flex: 1 }} accessibilityRole="button" accessibilityLabel={`Toggle effect ${e.label}`}>
                   <Text variant="caption" numberOfLines={1}>{e.label}</Text>
                   <Text variant="caption" tone="tertiary" style={styles.metaText}>
                     {e.cost === 'high' ? 'Heavy GPU' : e.cost === 'medium' ? 'Med' : 'Light'}
@@ -878,6 +1131,16 @@ const styles = StyleSheet.create({
   animCardFoot: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   metaText: { fontSize: 10 },
   gridLabel: { textAlign: 'center' },
+  timedPlacementBox: {
+    marginTop: space.x2,
+    marginBottom: space.x1,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x2,
+    backgroundColor: colors.surface2,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
   activeEffectsBox: {
     backgroundColor: colors.surface2,
     borderRadius: radius.sm,
