@@ -17,7 +17,8 @@
 
 const env = (v: string | undefined): string | undefined => {
   const t = v?.trim();
-  return t ? t : undefined;
+  if (!t || /^(?:placeholder|https:\/\/placeholder\.)/i.test(t)) return undefined;
+  return t;
 };
 
 /** TMDB v4 read access token (preferred — sent as `Authorization: Bearer`). */

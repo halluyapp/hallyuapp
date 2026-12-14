@@ -508,6 +508,39 @@ export async function startGoogleSignIn(): Promise<RorkIdentity> {
   return identity;
 }
 
+/**
+ * Full-page redirect fallback for embedded web iframes or browsers where popups/opener fail.
+ * Saves PKCE verifier and navigates top-level to the OAuth consent page; `/auth/callback`
+ * finishes the exchange via `completePendingRorkRedirect(code)`.
+ */
+export async function startGoogleSignInRedirect(): Promise<never> {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') {
+    throw new Error('Direct redirect sign-in is only supported on web.');
+  }
+  if (!APP_KEY && !AUTH_BROKER_URL) {
+    throw new Error('Google sign-in is not configured in this build.');
+  }
+  const verifier = await randomVerifier();
+  const challenge = await sha256Base64Url(verifier);
+  writePendingVerifier(verifier);
+
+  const initiateBody: Record<string, unknown> = {
+    provider: 'google',
+    code_challenge: challenge,
+    target: 'web',
+    env: 'preview',
+  };
+  if (APP_KEY) initiateBody.app_key = APP_KEY;
+  const initiated = (await authPost('initiate', initiateBody)) as { auth_url?: string };
+  const authUrl = initiated.auth_url ?? '';
+  if (!authUrl) {
+    clearPendingVerifier();
+    throw new Error('Google sign-in did not return a consent URL. Try email sign-in.');
+  }
+  window.location.assign(authUrl);
+  return await new Promise<never>(() => {});
+}
+
 async function exchangeCode(code: string, verifier: string): Promise<StoredTokens> {
   const tokenBody: Record<string, unknown> = { code, code_verifier: verifier };
   if (APP_KEY) tokenBody.app_key = APP_KEY;
@@ -622,7 +655,30 @@ async function exchangeViaPopup(authUrl: string, verifier: string, existingPopup
       // Ignore if BroadcastChannel unavailable
     }
     const poll = setInterval(() => {
-      if (exchanging) return;
+      if (exchanging || settled) return;
+      try {
+        const href = popup.location?.href;
+        if (typeof href === 'string' && /[?#](?:code|error)=/i.test(href) && /\/auth\/callback/i.test(href)) {
+          const parsed = new URL(href, 'https://localhost');
+          const code = parsed.searchParams.get('code') || '';
+          const err = parsed.searchParams.get('error_description') || parsed.searchParams.get('error') || '';
+          try {
+            popup.close();
+          } catch {
+            // Ignore
+          }
+          if (err) {
+            fail(new Error(err));
+            return;
+          }
+          if (code) {
+            handleCode(code);
+            return;
+          }
+        }
+      } catch {
+        // Cross-origin while on Google/Rork domains — expected until callback redirects home.
+      }
       if (popup.closed) fail(new Error('cancelled'));
     }, 250);
     const timeout = setTimeout(() => {

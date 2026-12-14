@@ -33,7 +33,7 @@ export default function AccountRecovery() {
   return (
     <Screen header={<TopBar title="Finish account setup" />}>
       <ScrollScreen column padded>
-        <Text variant="display">Your Google sign-in is safe.</Text>
+        <Text variant="display">Your sign-in is safe.</Text>
         <Text variant="body" tone="secondary" style={{ marginTop: space.x2, marginBottom: space.x5 }}>
           Hallyu has not created a second identity or marked your account ready. Retry to finish creating or restoring your one application profile.
         </Text>
@@ -41,7 +41,7 @@ export default function AccountRecovery() {
           <InlineNotice tone="warning" icon="cloud-offline-outline" text={error ?? auth.provisioningError!} />
         ) : null}
         <Button label="Retry account setup" onPress={retry} loading={busy} block style={{ marginTop: space.x4 }} />
-        <Button label="Use a different Google account" variant="ghost" onPress={() => router.replace('/(auth)/sign-in')} block />
+        <Button label="Use a different account" variant="ghost" onPress={() => router.replace('/(auth)/sign-in')} block />
         <Button label="Sign out" variant="ghost" onPress={() => void auth.signOut().then(() => router.replace('/(auth)/welcome'))} block />
       </ScrollScreen>
     </Screen>

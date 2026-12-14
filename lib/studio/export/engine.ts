@@ -1,10 +1,8 @@
 /**
  * Export engine contract shared by web and native.
  *
- * There is deliberately no maximum-duration rule anywhere in this file: a cut can be
- * as long as the 100 MB storage ceiling and the member's byte budget allow. The only
- * gates are physical (bytes) and browser/device capability, reported honestly through
- * `supports()`.
+ * No artificial duration cap: length is bounded solely by physical storage/byte ceilings
+ * and device/browser MediaRecorder or native FFmpeg support, reported honestly via `supports()`.
  */
 
 import type { StudioProject } from '../project';
@@ -16,12 +14,15 @@ export interface ExportResult {
   durationMs: number;
   width: number;
   height: number;
+  container: 'mp4' | 'webm';
 }
 
 export interface ExportOptions {
   onProgress: (fraction: number) => void;
   onStage?: (stage: string) => void;
   signal?: { aborted: boolean };
+  /** Allow WebM fallback container when exporting purely for local device download. */
+  allowWebmFallback?: boolean;
 }
 
 export class ExportError extends Error {
@@ -35,20 +36,37 @@ export class ExportError extends Error {
 
 export interface ExportEngine {
   id: 'web' | 'native';
-  /** Capability notes the publish screen shows before exporting. */
-  supports(project: StudioProject): { ok: boolean; notes: string[] };
+  supports(project: StudioProject, opts?: { allowWebmFallback?: boolean }): { ok: boolean; notes: string[]; canLocalDownload?: boolean };
   export(project: StudioProject, opts: ExportOptions): Promise<ExportResult>;
 }
 
-/** MP4 or nothing: the storage bucket accepts video/mp4 + video/quicktime only. */
+/** Community upload bucket accepts video/mp4 + video/quicktime. */
 export const MP4_MIME_CANDIDATES = [
   'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
   'video/mp4',
 ] as const;
 
+export const WEBM_MIME_CANDIDATES = [
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm',
+] as const;
+
 export function pickMp4Mime(): string | null {
   if (typeof MediaRecorder === 'undefined') return null;
   for (const m of MP4_MIME_CANDIDATES) {
+    try {
+      if (MediaRecorder.isTypeSupported(m)) return m;
+    } catch {
+      /* keep probing */
+    }
+  }
+  return null;
+}
+
+export function pickWebmMime(): string | null {
+  if (typeof MediaRecorder === 'undefined') return null;
+  for (const m of WEBM_MIME_CANDIDATES) {
     try {
       if (MediaRecorder.isTypeSupported(m)) return m;
     } catch {

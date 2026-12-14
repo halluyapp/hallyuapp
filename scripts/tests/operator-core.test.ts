@@ -32,28 +32,12 @@ import {
   summarizeApprovalPayload,
 } from '../../lib/ai/parsers';
 
-// Single-provider world: every entry rides the Rork gateway; routing distinguishes by model.
+// Multi-provider catalog: Direct Gemini default + Coarena fallback + unhealthy provider case.
 const CATALOG: ProviderCapabilitySpec[] = [
   {
-    provider: 'rork',
-    model: 'anthropic/claude-haiku-4.5',
-    label: 'Rork · Claude Haiku 4.5 (chat default)',
-    supportsTools: true,
-    supportsVision: false,
-    supportsAudio: false,
-    supportsStreaming: true,
-    supportsJson: true,
-    supportsReasoning: true,
-    contextWindow: 200000,
-    maxOutputTokens: 8192,
-    costTier: 'low',
-    enabled: true,
-    health: 'healthy',
-  },
-  {
-    provider: 'rork',
-    model: 'google/gemini-3.8-flash',
-    label: 'Rork · Gemini 3.8 Flash (vision & audio)',
+    provider: 'gemini',
+    model: 'gemini-3.5-flash-lite',
+    label: 'Google · Gemini 2.5 Flash (default)',
     supportsTools: true,
     supportsVision: true,
     supportsAudio: true,
@@ -64,12 +48,28 @@ const CATALOG: ProviderCapabilitySpec[] = [
     maxOutputTokens: 8192,
     costTier: 'low',
     enabled: true,
+    health: 'healthy',
+  },
+  {
+    provider: 'coarena',
+    model: 'gpt-6-luna',
+    label: 'Coarena · GPT-6 Luna (fallback)',
+    supportsTools: true,
+    supportsVision: true,
+    supportsAudio: false,
+    supportsStreaming: true,
+    supportsJson: true,
+    supportsReasoning: false,
+    contextWindow: 128000,
+    maxOutputTokens: 8192,
+    costTier: 'low',
+    enabled: true,
     health: 'available',
   },
   {
     provider: 'rork',
     model: 'openai/gpt-5-mini',
-    label: 'Rork · GPT-5 mini (unhealthy probe case)',
+    label: 'Rork · GPT-5 mini (unhealthy billing_error case)',
     supportsTools: true,
     supportsVision: false,
     supportsAudio: false,
@@ -86,9 +86,9 @@ const CATALOG: ProviderCapabilitySpec[] = [
 
 const STRICT_POLICY: RoutingPolicyConfig = {
   routingPolicies: {
-    primary_reasoning: 'rork:anthropic/claude-haiku-4.5',
-    secondary_fallback: 'rork:google/gemini-3.8-flash',
-    vision: 'rork:google/gemini-3.8-flash',
+    primary_reasoning: 'gemini:gemini-3.5-flash-lite',
+    secondary_fallback: 'coarena:gpt-6-luna',
+    vision: 'gemini:gemini-3.5-flash-lite',
   },
   allowFallback: false,
 };
@@ -112,21 +112,23 @@ test('Model routing respects no-fallback policy and blocks billing_error provide
   });
   assert.equal(failoverAllowed.ok, true);
   assert.equal(failoverAllowed.fallbackUsed, true);
-  assert.equal(failoverAllowed.servedModel, 'google/gemini-3.8-flash');
+  assert.equal(failoverAllowed.servedProvider, 'coarena');
+  assert.equal(failoverAllowed.servedModel, 'gpt-6-luna');
   assert.match(failoverAllowed.substitutionReason ?? '', /failover_from_rork/);
 });
 
 test('Model routing checks capability requirements without silent mismatch', () => {
-  const visionRoute = resolveModelRoute({
-    explicitProvider: 'rork',
-    explicitModel: 'anthropic/claude-haiku-4.5',
-    needsVision: true,
+  const audioRoute = resolveModelRoute({
+    explicitProvider: 'coarena',
+    explicitModel: 'gpt-6-luna',
+    needsAudio: true,
     policy: { ...STRICT_POLICY, allowFallback: true },
     catalog: CATALOG,
   });
-  assert.equal(visionRoute.ok, true);
-  assert.equal(visionRoute.servedModel, 'google/gemini-3.8-flash');
-  assert.equal(visionRoute.fallbackUsed, true);
+  assert.equal(audioRoute.ok, true);
+  assert.equal(audioRoute.servedProvider, 'gemini');
+  assert.equal(audioRoute.servedModel, 'gemini-3.5-flash-lite');
+  assert.equal(audioRoute.fallbackUsed, true);
 });
 
 test('Task state machine enforces valid transitions, cancellation, exponential backoff, and dead-lettering', () => {
@@ -187,12 +189,24 @@ test('Permission gate blocks AI self-escalation, emergency stop writes, and enfo
     permission: 'moderation.reverse',
     riskClass: 'restricted',
     approvalRequired: true,
-    channel: 'admin_control',
+    channel: 'public_thread',
     autonomy: { moderate_other_violations: true },
     hasApprovedActionForTool: false,
   });
   assert.equal(unapprovedRestore.allowed, false);
   assert.equal(unapprovedRestore.requiresApproval, true);
+
+  const staffAutonomousRestore = evaluateToolPermission({
+    toolName: 'moderation.restore',
+    permission: 'moderation.reverse',
+    riskClass: 'restricted',
+    approvalRequired: true,
+    channel: 'admin_control',
+    autonomy: { moderate_other_violations: true },
+    hasApprovedActionForTool: false,
+  });
+  assert.equal(staffAutonomousRestore.allowed, true);
+  assert.equal(staffAutonomousRestore.requiresApproval, false);
 });
 
 test('Hash-bound single-use expiring approvals detect payload tampering, replay, and expiry', async () => {

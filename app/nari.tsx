@@ -47,7 +47,9 @@ import {
 import { cancelVoiceNote, startVoiceNote, stopVoiceNote, stopVoicePlayback, voiceApi } from '../lib/api/voice';
 import { timeAgo } from '../lib/format';
 import { haptic, useApp, useRequireMember } from '../lib/hooks';
+import { withAlpha } from '../lib/motion';
 import { hasAdminAccess } from '../lib/roles';
+import { useSeasonal } from '../lib/seasonal';
 
 type UiMessage = {
   id: string;
@@ -64,6 +66,7 @@ export default function NariChatScreen() {
   const toast = useToast();
   const requireMember = useRequireMember();
   const { me } = useApp();
+  useSeasonal();
   const isAdmin = hasAdminAccess(me.role);
 
   const backgroundRuns = useNariBackgroundRuns();
@@ -385,7 +388,7 @@ export default function NariChatScreen() {
       return (
         <View style={[styles.bubbleWrap, styles.bubbleWrapMine]}>
           {item.imageUri ? <Image source={{ uri: item.imageUri }} style={styles.msgImage} resizeMode="cover" /> : null}
-          <View style={[styles.bubble, styles.bubbleMine]}>
+          <View style={[styles.bubble, styles.bubbleMine, { backgroundColor: colors.accent }]}>
             <Text variant="body" style={{ color: colors.onAccent }}>
               {item.content}
             </Text>
@@ -428,7 +431,7 @@ export default function NariChatScreen() {
                           .catch((e) => toast.show({ message: e instanceof Error ? e.message : 'Undo failed', tone: 'danger' }));
                       }}
                       hitSlop={6}
-                      style={styles.undoBtn}
+                      style={[styles.undoBtn, { backgroundColor: colors.accentSoft }]}
                       accessibilityRole="button"
                       accessibilityLabel={`Undo ${ev.tool}`}
                     >
@@ -527,7 +530,7 @@ export default function NariChatScreen() {
                 hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel="Choose AI model"
-                style={styles.modelChip}
+                style={[styles.modelChip, { backgroundColor: withAlpha(colors.accent, 0.12), borderColor: withAlpha(colors.accent, 0.3) }]}
               >
                 <Ionicons name="sparkles" size={12} color={colors.accent} />
                 <Text variant="caption" style={{ color: colors.accent, fontWeight: '700', fontSize: 11 }}>
@@ -565,7 +568,7 @@ export default function NariChatScreen() {
           }
           ListEmptyComponent={
             <View style={styles.emptyWrap}>
-              <View style={styles.emptyOrb}>
+              <View style={[styles.emptyOrb, { backgroundColor: withAlpha(colors.accent, 0.12), borderColor: withAlpha(colors.accent, 0.35) }]}>
                 <Ionicons name="sparkles" size={28} color={colors.accent} />
               </View>
               <Text variant="titleSmall">Talk to Nari</Text>
@@ -659,7 +662,7 @@ export default function NariChatScreen() {
             <Pressable
               onPress={() => handleSend()}
               disabled={!canSubmit}
-              style={[styles.sendBtn, !canSubmit ? { opacity: 0.4 } : null]}
+              style={[styles.sendBtn, { backgroundColor: colors.accent }, !canSubmit ? { opacity: 0.4 } : null]}
               accessibilityRole="button"
               accessibilityLabel="Send message"
             >
@@ -701,7 +704,7 @@ export default function NariChatScreen() {
                 ) : null}
                 <Pressable
                   onPress={startNewChat}
-                  style={styles.drawerAction}
+                  style={[styles.drawerAction, { backgroundColor: colors.accent }]}
                   accessibilityRole="button"
                   accessibilityLabel="Start a new chat"
                 >
@@ -764,7 +767,7 @@ export default function NariChatScreen() {
                             }
                             setRenamingId(null);
                           }}
-                          style={styles.drawerAction}
+                          style={[styles.drawerAction, { backgroundColor: colors.accent }]}
                         >
                           <Text variant="caption" style={{ color: colors.onAccent, fontWeight: '700' }}>
                             Save

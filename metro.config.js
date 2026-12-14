@@ -1,4 +1,5 @@
 /* eslint-env node */
+require('./scripts/sanitize-env.cjs');
 const path = require('node:path');
 const { getDefaultConfig } = require('expo/metro-config');
 

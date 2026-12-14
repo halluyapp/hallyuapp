@@ -51,7 +51,9 @@ import { cancelVoiceNote, startVoiceNote, stopVoiceNote, stopVoicePlayback, voic
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp, useRequireMember } from '../../lib/hooks';
 import type { DirectMessage, Drama } from '../../lib/model';
+import { withAlpha } from '../../lib/motion';
 import { hasAdminAccess } from '../../lib/roles';
+import { useSeasonal } from '../../lib/seasonal';
 import { AiModelSelectorSheet } from '../ai/AiModelSelectorSheet';
 import { DramaPickerSheet } from '../create/pickers';
 import { NariOrb } from '../nari/NariOrb';
@@ -107,6 +109,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   const toast = useToast();
   const requireMember = useRequireMember();
   const { me } = useApp();
+  useSeasonal();
   const { width } = useWindowDimensions();
   const wide = width >= 820;
   const isAdmin = hasAdminAccess(me.role);
@@ -807,7 +810,10 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                   haptic.select();
                   toast.show({ message: `Nari switched to ${m.label}`, tone: 'default' });
                 }}
-                style={[styles.modelPickRow, active && styles.modelPickRowActive]}
+                style={[
+                  styles.modelPickRow,
+                  active && { borderColor: colors.accent, backgroundColor: withAlpha(colors.accent, 0.08) },
+                ]}
                 accessibilityRole="button"
                 accessibilityLabel={`Use ${m.label}`}
               >
@@ -815,14 +821,14 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     <Text variant="label">{m.label}</Text>
                     {m.vision ? (
-                      <View style={styles.capBadge}>
+                      <View style={[styles.capBadge, { backgroundColor: withAlpha(colors.accent, 0.12) }]}>
                         <Text variant="caption" style={{ fontSize: 10, color: colors.accent }}>
                           VISION
                         </Text>
                       </View>
                     ) : null}
                     {m.audio ? (
-                      <View style={styles.capBadge}>
+                      <View style={[styles.capBadge, { backgroundColor: withAlpha(colors.accent, 0.12) }]}>
                         <Text variant="caption" style={{ fontSize: 10, color: colors.accent }}>
                           AUDIO
                         </Text>
@@ -842,7 +848,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
             <Pressable onPress={() => void openOperatorModels()} style={styles.adminRouteLink}>
               <Ionicons name="settings-outline" size={16} color={colors.textSecondary} />
               <Text variant="caption" tone="secondary" style={{ flex: 1 }}>
-                Manage global Operator model & health ({activeModel?.label ?? 'Rork default'})
+                Manage global Operator model & health ({activeModel?.label ?? 'Gemini default'})
               </Text>
               <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
             </Pressable>
@@ -882,7 +888,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                 autoCorrect={false}
               />
             </View>
-            <Pressable onPress={startNewChat} style={styles.newChatPill} accessibilityRole="button" accessibilityLabel="Start new chat">
+            <Pressable onPress={startNewChat} style={[styles.newChatPill, { backgroundColor: colors.accent }]} accessibilityRole="button" accessibilityLabel="Start new chat">
               <Ionicons name="add" size={16} color={colors.onAccent} />
               <Text variant="caption" style={{ color: colors.onAccent, fontWeight: '700' }}>
                 New
@@ -891,18 +897,18 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
           </View>
 
           <View style={styles.tabRow}>
-            <Pressable onPress={() => setHistoryTab('chats')} style={[styles.tabBtn, historyTab === 'chats' && styles.tabBtnActive]}>
+            <Pressable onPress={() => setHistoryTab('chats')} style={[styles.tabBtn, historyTab === 'chats' && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}>
               <Text variant="label" tone={historyTab === 'chats' ? 'primary' : 'secondary'}>
                 Saved Chats ({filteredThreads.length})
               </Text>
             </Pressable>
-            <Pressable onPress={() => setHistoryTab('search')} style={[styles.tabBtn, historyTab === 'search' && styles.tabBtnActive]}>
+            <Pressable onPress={() => setHistoryTab('search')} style={[styles.tabBtn, historyTab === 'search' && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}>
               <Text variant="label" tone={historyTab === 'search' ? 'primary' : 'secondary'}>
                 In This Chat ({searchMatches.length})
               </Text>
             </Pressable>
             {isAdmin ? (
-              <Pressable onPress={() => setHistoryTab('ops')} style={[styles.tabBtn, historyTab === 'ops' && styles.tabBtnActive]}>
+              <Pressable onPress={() => setHistoryTab('ops')} style={[styles.tabBtn, historyTab === 'ops' && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}>
                 <Text variant="label" tone={historyTab === 'ops' ? 'primary' : 'secondary'}>
                   Ops DM ({sessions.length})
                 </Text>
@@ -962,7 +968,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                                 }
                                 setRenamingId(null);
                               }}
-                              style={styles.smallSaveBtn}
+                              style={[styles.smallSaveBtn, { backgroundColor: colors.accent }]}
                             >
                               <Text variant="caption" style={{ color: colors.onAccent, fontWeight: '700' }}>
                                 Save

@@ -6,8 +6,6 @@
  * pseudo-peaks seeded from the uri — visually a waveform, honestly labeled in code.
  */
 
-import { Platform } from 'react-native';
-
 const cache = new Map<string, Promise<number[]>>();
 
 async function peaksFromWeb(uri: string, buckets: number): Promise<number[] | null> {
@@ -63,10 +61,12 @@ export function waveformPeaks(uri: string, buckets = 96): Promise<number[]> {
   const k = `${uri}::${buckets}`;
   const hit = cache.get(k);
   if (hit) return hit;
-  const job =
-    Platform.OS === 'web'
-      ? peaksFromWeb(uri, buckets).then((p) => p ?? syntheticPeaks(uri, buckets))
-      : Promise.resolve(syntheticPeaks(uri, buckets));
+  const hasWebAudio =
+    typeof window !== 'undefined' &&
+    ('AudioContext' in window || 'webkitAudioContext' in window);
+  const job = hasWebAudio
+    ? peaksFromWeb(uri, buckets).then((p) => p ?? syntheticPeaks(uri, buckets))
+    : Promise.resolve(syntheticPeaks(uri, buckets));
   const wrapped = job.catch(() => syntheticPeaks(uri, buckets));
   cache.set(k, wrapped);
   return wrapped;

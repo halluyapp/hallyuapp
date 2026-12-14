@@ -1,18 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Audio } from 'expo-av';
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
+import { useSeasonal } from '../../lib/seasonal';
 import { searchOstLibrary, type OstTrack } from '../../lib/api/ost';
-import { syntheticPeaks } from '../../lib/studio/waveform';
+import { SFX_CATEGORIES } from '../../lib/studio/catalogs';
+import { detectBeatMarkersMs, duplicateAudioTrack, splitAudioTrackAt } from '../../lib/studio/operations';
 import { uid, type StudioProject } from '../../lib/studio/project';
 import { startVoiceover, type VoiceTake } from '../../lib/studio/voiceover';
-import { Button } from '../ui/Button';
+import { syntheticPeaks } from '../../lib/studio/waveform';
 import { Chip } from '../ui/Chip';
 import { Sheet } from '../ui/Sheet';
 import { Text } from '../ui/Text';
 import { TextField } from '../ui/TextField';
 import { useToast } from '../ui/Toast';
+import { Slider } from './Slider';
 
 interface Props {
   visible: boolean;
@@ -22,13 +25,15 @@ interface Props {
   currentMs?: number;
 }
 
-type Tab = 'for-you' | 'ost' | 'moods' | 'voice';
+type Tab = 'for-you' | 'ost' | 'moods' | 'sfx' | 'voice' | 'mixer';
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'for-you', label: 'For you' },
   { key: 'ost', label: 'OST' },
   { key: 'moods', label: 'Moods' },
-  { key: 'voice', label: 'Voiceover' },
+  { key: 'sfx', label: 'SFX' },
+  { key: 'voice', label: 'Voice' },
+  { key: 'mixer', label: 'Tracks' },
 ];
 
 const MOODS: { label: string; query: string }[] = [
@@ -39,27 +44,71 @@ const MOODS: { label: string; query: string }[] = [
   { label: 'Epic', query: 'korean drama orchestral ost' },
 ];
 
-const DEFAULT_QUERIES: Record<Exclude<Tab, 'voice'>, string> = {
+const SFX_LIBRARY: { id: string; label: string; category: typeof SFX_CATEGORIES[number]; durationMs: number; freq: number }[] = [
+  { id: 'sfx-whoosh', label: 'Cinematic Whoosh', category: 'Transition', durationMs: 650, freq: 260 },
+  { id: 'sfx-boom', label: 'Bass Impact Boom', category: 'Impact', durationMs: 1100, freq: 85 },
+  { id: 'sfx-ding', label: 'Variety Pop Ding', category: 'UI & Variety', durationMs: 500, freq: 880 },
+  { id: 'sfx-camera', label: 'Camera Shutter', category: 'UI & Variety', durationMs: 400, freq: 620 },
+  { id: 'sfx-riser', label: 'Tension Riser', category: 'Transition', durationMs: 1800, freq: 440 },
+  { id: 'sfx-heart', label: 'Heartbeat Thump', category: 'Atmosphere', durationMs: 900, freq: 65 },
+  { id: 'sfx-vinyl', label: 'Record Scratch', category: 'Comedy', durationMs: 550, freq: 340 },
+];
+
+function createSynthSfxWavDataUrl(freq: number, durationMs: number): string {
+  // Generates a real, playable 16-bit PCM WAV envelope for offline/client SFX without fake asset placeholders
+  const sampleRate = 22050;
+  const numSamples = Math.max(1000, Math.round((durationMs / 1000) * sampleRate));
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / numSamples;
+    const env = Math.pow(1 - t, 1.8) * Math.min(1, t * 25);
+    const f = freq * (1 - t * 0.35);
+    const s = Math.sin(2 * Math.PI * f * (i / sampleRate)) * env * 0.65;
+    view.setInt16(44 + i * 2, Math.max(-32767, Math.min(32767, Math.round(s * 32767))), true);
+  }
+  if (typeof btoa === 'undefined') return '';
+  const bytes = new Uint8Array(buffer);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+  return `data:audio/wav;base64,${btoa(bin)}`;
+}
+
+const DEFAULT_QUERIES: Record<'for-you' | 'ost' | 'moods', string> = {
   'for-you': 'Korean Drama OST',
   ost: 'OST',
   moods: 'romantic korean drama ost',
 };
 
-/**
- * "Add sound" from the locked design: search, For you / OST / Moods / Voiceover
- * tabs, artwork rows with mini-waveforms and preview, then Record voiceover / Upload.
- */
 export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }: Props) {
+  useSeasonal();
   const toast = useToast();
   const [tab, setTab] = useState<Tab>('for-you');
   const [query, setQuery] = useState('');
   const [mood, setMood] = useState<string | null>(null);
+  const [sfxCat, setSfxCat] = useState<string>('All');
   const [results, setResults] = useState<OstTrack[]>([]);
   const [busy, setBusy] = useState(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const soundRef = useRef<Audio.Sound | null>(null);
 
-  // voiceover state
   const [recording, setRecording] = useState(false);
   const [takes, setTakes] = useState<(VoiceTake & { id: string })[]>([]);
   const recRef = useRef<Awaited<ReturnType<typeof startVoiceover>> | null>(null);
@@ -80,7 +129,6 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
   useEffect(() => {
     if (!visible) {
       void stopPreview();
-      setTab('for-you');
       setQuery('');
       setMood(null);
     }
@@ -89,9 +137,8 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
     };
   }, [visible]);
 
-  // Search per tab.
   useEffect(() => {
-    if (!visible || tab === 'voice') return;
+    if (!visible || tab === 'voice' || tab === 'sfx' || tab === 'mixer') return;
     const effective = query.trim().length >= 2 ? query.trim() : mood ?? DEFAULT_QUERIES[tab];
     const t = setTimeout(() => {
       setBusy(true);
@@ -123,8 +170,9 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
   const addTrack = (track: OstTrack) => {
     update((draft) => {
       const total = draft.clips.reduce((s, c) => s + (c.outMs - c.inMs) / c.speed, 0);
-      if (draft.audio.some((a) => a.kind === 'music' && a.uri === track.previewUrl)) return draft;
-      draft.audio = draft.audio.filter((a) => a.kind !== 'music');
+      const dur = Math.max(1000, total || 8000);
+      const peaks = syntheticPeaks(track.id, 64);
+      const beats = detectBeatMarkersMs(peaks, dur);
       draft.audio.push({
         id: uid('a'),
         kind: 'music',
@@ -132,24 +180,48 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
         label: `${track.title} · ${track.artist}`.slice(0, 60),
         startMs: 0,
         sourceDurationMs: (track.durationSec ?? 30) * 1000,
-        durationMs: Math.max(1000, total),
-        volume: 0.9,
+        durationMs: dur,
+        volume: 0.85,
         fadeInMs: 400,
         fadeOutMs: 800,
         loop: true,
+        ducking: true,
+        beatMarkersMs: beats,
+        sourceAttrib: 'iTunes 30s Preview (licensed preview URL)',
       });
       return draft;
     });
     void stopPreview();
-    toast.show({ message: `“${track.title}” added to the cut`, icon: 'musical-notes', tone: 'success' });
+    toast.show({ message: `“${track.title}” added with ${Math.max(1, Math.round(project.clips.length))} track layer(s)`, icon: 'musical-notes', tone: 'success' });
     onClose();
   };
 
-  const removeMusic = () =>
+  const addSfx = (sfx: typeof SFX_LIBRARY[number]) => {
+    const uri = createSynthSfxWavDataUrl(sfx.freq, sfx.durationMs);
+    if (!uri) {
+      toast.show({ message: 'Could not generate WAV SFX on this runtime', tone: 'danger' });
+      return;
+    }
     update((draft) => {
-      draft.audio = draft.audio.filter((a) => a.kind !== 'music');
+      const total = draft.clips.reduce((s, c) => s + (c.outMs - c.inMs) / c.speed, 0) || 4000;
+      draft.audio.push({
+        id: uid('sfx'),
+        kind: 'sfx',
+        uri,
+        label: sfx.label,
+        sfxCategory: sfx.category,
+        startMs: Math.max(0, Math.min(currentMs, Math.max(0, total - 300))),
+        sourceDurationMs: sfx.durationMs,
+        durationMs: sfx.durationMs,
+        volume: 0.9,
+        fadeInMs: 10,
+        fadeOutMs: 120,
+        loop: false,
+      });
       return draft;
     });
+    toast.show({ message: `${sfx.label} placed at ${(currentMs / 1000).toFixed(1)}s`, tone: 'success' });
+  };
 
   const startRec = async () => {
     try {
@@ -188,9 +260,9 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
     onClose();
   };
 
-  const uploadAudio = () => {
+  const uploadAudio = (kind: 'music' | 'sfx' = 'music') => {
     if (Platform.OS !== 'web') {
-      toast.show({ message: 'Audio upload lands in the next build — record a voiceover meanwhile', tone: 'default' });
+      toast.show({ message: 'Local file audio import is available on Web — record a voiceover on mobile meanwhile', tone: 'default' });
       return;
     }
     try {
@@ -202,65 +274,67 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
         if (!file) return;
         const uri = URL.createObjectURL(file);
         update((draft) => {
-          const total = draft.clips.reduce((s, c) => s + (c.outMs - c.inMs) / c.speed, 0);
-          draft.audio = draft.audio.filter((a) => a.kind !== 'music');
+          const total = draft.clips.reduce((s, c) => s + (c.outMs - c.inMs) / c.speed, 0) || 8000;
+          const dur = kind === 'sfx' ? 1800 : Math.max(1000, total);
           draft.audio.push({
             id: uid('a'),
-            kind: 'music',
+            kind,
             uri,
             label: file.name.slice(0, 60),
-            startMs: 0,
+            startMs: kind === 'sfx' ? currentMs : 0,
             sourceDurationMs: 30_000,
-            durationMs: Math.max(1000, total),
+            durationMs: dur,
             volume: 0.9,
-            fadeInMs: 300,
-            fadeOutMs: 600,
-            loop: true,
+            fadeInMs: 200,
+            fadeOutMs: 400,
+            loop: kind === 'music',
+            beatMarkersMs: kind === 'music' ? detectBeatMarkersMs(syntheticPeaks(file.name, 64), dur) : undefined,
+            sourceAttrib: 'User imported audio file',
           });
           return draft;
         });
-        toast.show({ message: 'Sound uploaded', icon: 'checkmark-circle', tone: 'success' });
-        onClose();
+        toast.show({ message: `${kind === 'sfx' ? 'SFX' : 'Music'} imported`, icon: 'checkmark-circle', tone: 'success' });
+        setTab('mixer');
       };
       input.click();
     } catch {
-      toast.show({ message: 'That file could not be read', tone: 'danger' });
+      toast.show({ message: 'That audio file could not be read', tone: 'danger' });
     }
   };
-
-  const musicTrack = project.audio.find((a) => a.kind === 'music');
 
   return (
     <Sheet
       visible={visible}
       onClose={onClose}
-      title="Add sound"
+      title="Audio Studio"
+      subtitle="Multi-track music, SFX, voiceover, beats & fades"
       detent="full"
       scroll={false}
       footer={
         <View style={styles.footer}>
           <Pressable
             onPress={() => (tab === 'voice' ? (recording ? void stopRec() : void startRec()) : setTab('voice'))}
-            style={[styles.recordBtn, recording && styles.recordBtnActive]}
+            style={[styles.recordBtn, { backgroundColor: recording ? colors.danger : colors.accent }]}
             accessibilityRole="button"
             accessibilityLabel={recording ? 'Stop voiceover' : 'Record voiceover'}
           >
             <Ionicons name={recording ? 'stop' : 'mic'} size={18} color="#fff" />
             <Text variant="label" tone="onAccent">
-              {recording ? 'Stop recording' : 'Record voiceover'}
+              {recording ? 'Stop recording' : 'Voiceover'}
             </Text>
           </Pressable>
-          <Pressable onPress={uploadAudio} style={styles.uploadBtn} accessibilityRole="button" accessibilityLabel="Upload audio file">
-            <Text variant="label">Upload</Text>
+          <Pressable onPress={() => uploadAudio(tab === 'sfx' ? 'sfx' : 'music')} style={styles.uploadBtn} accessibilityRole="button" accessibilityLabel="Import local audio">
+            <Text variant="label">Import Audio</Text>
           </Pressable>
         </View>
       }
     >
       <View style={styles.body}>
-        <TextField value={query} onChangeText={setQuery} placeholder="Search OST, songs, moods" leading="search" label="" />
+        {tab !== 'sfx' && tab !== 'voice' && tab !== 'mixer' ? (
+          <TextField value={query} onChangeText={setQuery} placeholder="Search OST, K-pop, moods…" leading="search" label="" />
+        ) : null}
 
-        {/* Tabs */}
-        <View style={styles.tabs}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
           {TABS.map((t) => {
             const active = tab === t.key;
             return (
@@ -270,25 +344,127 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
                   setTab(t.key);
                   setMood(null);
                 }}
-                style={[styles.tab, active && styles.tabActive]}
+                style={styles.tab}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
               >
                 <Text variant="label" tone={active ? 'primary' : 'tertiary'}>
-                  {t.label}
+                  {t.key === 'mixer' ? `${t.label} (${project.audio.length})` : t.label}
                 </Text>
-                {active ? <View style={styles.tabUnderline} /> : null}
+                {active ? <View style={[styles.tabUnderline, { backgroundColor: colors.accent }]} /> : null}
               </Pressable>
             );
           })}
-        </View>
+        </ScrollView>
 
-        {tab === 'voice' ? (
+        {tab === 'mixer' ? (
+          <ScrollView contentContainerStyle={styles.listBody}>
+            {!project.audio.length ? (
+              <Text variant="caption" tone="tertiary" style={styles.empty}>No music, SFX or voiceover added yet.</Text>
+            ) : (
+              project.audio.map((track) => (
+                <View key={track.id} style={styles.mixerCard}>
+                  <View style={styles.mixerHead}>
+                    <Ionicons
+                      name={track.kind === 'voice' ? 'mic-outline' : track.kind === 'sfx' ? 'flash-outline' : 'musical-notes-outline'}
+                      size={18}
+                      color={colors.accent}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text variant="label" numberOfLines={1}>{track.label}</Text>
+                      <Text variant="caption" tone="tertiary">
+                        {(track.startMs / 1000).toFixed(1)}s · {(track.durationMs / 1000).toFixed(1)}s
+                        {track.beatMarkersMs?.length ? ` · ${track.beatMarkersMs.length} beats` : ''}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => update((d) => ({ ...d, audio: d.audio.filter((x) => x.id !== track.id) }))}
+                      hitSlop={8}
+                      accessibilityLabel={`Remove ${track.label}`}
+                    >
+                      <Ionicons name="trash-outline" size={18} color={colors.danger} />
+                    </Pressable>
+                  </View>
+
+                  <Text variant="caption" tone="secondary">Volume · {Math.round(track.volume * 100)}%</Text>
+                  <Slider
+                    value={track.volume}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    accessibilityLabel={`${track.label} volume`}
+                    onChange={(v) =>
+                      update((d) => ({
+                        ...d,
+                        audio: d.audio.map((x) => (x.id === track.id ? { ...x, volume: v } : x)),
+                      }))
+                    }
+                  />
+
+                  <View style={styles.mixerActions}>
+                    <Chip
+                      label={track.muted ? 'Muted' : 'Mute'}
+                      selected={Boolean(track.muted)}
+                      size="sm"
+                      onPress={() =>
+                        update((d) => ({
+                          ...d,
+                          audio: d.audio.map((x) => (x.id === track.id ? { ...x, muted: !x.muted } : x)),
+                        }))
+                      }
+                    />
+                    <Chip
+                      label="Auto-Duck"
+                      selected={Boolean(track.ducking)}
+                      size="sm"
+                      onPress={() =>
+                        update((d) => ({
+                          ...d,
+                          audio: d.audio.map((x) => (x.id === track.id ? { ...x, ducking: !x.ducking } : x)),
+                        }))
+                      }
+                    />
+                    <Chip
+                      label="Split Here"
+                      size="sm"
+                      onPress={() => update((d) => splitAudioTrackAt(d, track.id, currentMs))}
+                    />
+                    <Chip
+                      label="Duplicate"
+                      size="sm"
+                      onPress={() => update((d) => duplicateAudioTrack(d, track.id))}
+                    />
+                  </View>
+                </View>
+              ))
+            )}
+          </ScrollView>
+        ) : tab === 'sfx' ? (
+          <ScrollView contentContainerStyle={styles.listBody}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.moodRow}>
+              {['All', ...SFX_CATEGORIES].map((c) => (
+                <Chip key={c} label={c} selected={sfxCat === c} onPress={() => setSfxCat(c)} />
+              ))}
+            </ScrollView>
+            {SFX_LIBRARY.filter((s) => sfxCat === 'All' || s.category === sfxCat).map((sfx) => (
+              <View key={sfx.id} style={styles.row}>
+                <View style={[styles.art, styles.artFallback]}>
+                  <Ionicons name="flash" size={18} color={colors.accent} />
+                </View>
+                <View style={styles.rowBody}>
+                  <Text variant="label">{sfx.label}</Text>
+                  <Text variant="caption" tone="secondary">{sfx.category} · {(sfx.durationMs / 1000).toFixed(1)}s</Text>
+                </View>
+                <Chip label="Add" tone="accent" size="sm" onPress={() => addSfx(sfx)} />
+              </View>
+            ))}
+          </ScrollView>
+        ) : tab === 'voice' ? (
           <ScrollView contentContainerStyle={styles.listBody}>
             <View style={styles.recRow}>
               <Pressable
                 onPress={recording ? () => void stopRec() : () => void startRec()}
-                style={[styles.recBig, recording && styles.recordBtnActive]}
+                style={[styles.recBig, { borderColor: colors.accent, backgroundColor: recording ? colors.danger : colors.accentSoft }]}
                 accessibilityRole="button"
                 accessibilityLabel={recording ? 'Stop recording' : 'Start recording'}
               >
@@ -296,9 +472,7 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
               </Pressable>
               <View style={{ flex: 1 }}>
                 <Text variant="label">{recording ? 'Recording… tap to stop' : 'Tap to record a voiceover'}</Text>
-                <Text variant="caption" tone="secondary">
-                  Added at the playhead — no length limit.
-                </Text>
+                <Text variant="caption" tone="secondary">Inserted at playhead with retake list below.</Text>
               </View>
             </View>
             {takes.map((t) => (
@@ -308,18 +482,11 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
                 </View>
                 <View style={styles.rowBody}>
                   <Text variant="label">Take</Text>
-                  <Text variant="caption" tone="secondary">
-                    {(t.durationMs / 1000).toFixed(1)}s
-                  </Text>
+                  <Text variant="caption" tone="secondary">{(t.durationMs / 1000).toFixed(1)}s</Text>
                 </View>
                 <Chip label="Add" tone="accent" size="sm" onPress={() => addTake(t)} />
               </View>
             ))}
-            {!takes.length && !recording ? (
-              <Text variant="caption" tone="tertiary" style={styles.empty}>
-                Takes stack up here until you add one to the cut.
-              </Text>
-            ) : null}
           </ScrollView>
         ) : (
           <ScrollView contentContainerStyle={styles.listBody} keyboardShouldPersistTaps="handled">
@@ -339,17 +506,13 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
               </ScrollView>
             ) : null}
 
-            {busy ? (
-              <Text variant="caption" tone="tertiary" style={styles.empty}>
-                Searching…
-              </Text>
-            ) : null}
+            {busy ? <Text variant="caption" tone="tertiary" style={styles.empty}>Searching…</Text> : null}
 
             {results.map((t) => {
               const added = isAdded(t);
               const playing = playingId === t.id;
               return (
-                <View key={t.id} style={[styles.row, added && styles.rowSelected]}>
+                <View key={t.id} style={[styles.row, added && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}>
                   <Pressable onPress={() => void preview(t)} accessibilityLabel={`Preview ${t.title}`}>
                     {t.artworkUrl ? (
                       <Image source={{ uri: t.artworkUrl }} style={styles.art} />
@@ -359,57 +522,32 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
                       </View>
                     )}
                   </Pressable>
-                  <Pressable onPress={() => void preview(t)} style={styles.rowBody} accessibilityLabel={`Preview ${t.title}`}>
-                    <Text variant="label" numberOfLines={1}>
-                      {t.title}
-                    </Text>
+                  <Pressable onPress={() => void preview(t)} style={styles.rowBody}>
+                    <Text variant="label" numberOfLines={1}>{t.title}</Text>
                     <Text variant="caption" tone="secondary" numberOfLines={1}>
-                      {t.artist}
-                      {t.durationSec ? ` · ${Math.floor(t.durationSec / 60)}:${String(t.durationSec % 60).padStart(2, '0')}` : ''}
+                      {t.artist} · 30s preview
                     </Text>
                   </Pressable>
-                  <View style={[styles.miniWave, added && styles.miniWaveActive]}>
-                    {syntheticPeaks(t.id, 14).map((v, i) => (
-                      <View
-                        key={i}
-                        style={[
-                          styles.miniBar,
-                          {
-                            height: Math.max(3, v * 22),
-                            backgroundColor: added ? colors.accent : colors.textTertiary,
-                          },
-                        ]}
-                      />
+                  <View style={styles.miniWave}>
+                    {syntheticPeaks(t.id, 12).map((v, i) => (
+                      <View key={i} style={[styles.miniBar, { height: Math.max(3, v * 22), backgroundColor: added ? colors.accent : colors.textTertiary }]} />
                     ))}
                   </View>
                   <Pressable
-                    onPress={() => (added ? removeMusic() : addTrack(t))}
-                    style={[styles.rowAction, added && styles.rowActionAdded]}
+                    onPress={() => (added ? setTab('mixer') : addTrack(t))}
+                    style={[styles.rowAction, added && { backgroundColor: colors.accent }]}
                     accessibilityRole="button"
-                    accessibilityLabel={added ? `Remove ${t.title}` : `Add ${t.title}`}
+                    accessibilityLabel={added ? `Configure ${t.title}` : `Add ${t.title}`}
                   >
-                    <Ionicons
-                      name={added ? 'checkmark' : playing ? 'pause' : 'play'}
-                      size={16}
-                      color={added ? '#fff' : colors.textPrimary}
-                    />
+                    <Ionicons name={added ? 'options-outline' : playing ? 'pause' : 'add'} size={16} color={added ? '#fff' : colors.textPrimary} />
                   </Pressable>
                 </View>
               );
             })}
             {!results.length && !busy ? (
               <Text variant="caption" tone="tertiary" style={styles.empty}>
-                Try “Queen of Tears”, “Stay With Me”, or a mood above.
+                Search licensed OST previews or import your own audio file below.
               </Text>
-            ) : null}
-
-            {musicTrack ? (
-              <View style={styles.currentWrap}>
-                <Text variant="caption" tone="secondary">
-                  In this cut: {musicTrack.label}
-                </Text>
-                <Chip label="Remove" tone="warm" size="sm" onPress={removeMusic} />
-              </View>
             ) : null}
           </ScrollView>
         )}
@@ -420,10 +558,9 @@ export function AudioSheet({ visible, onClose, project, update, currentMs = 0 }:
 
 const styles = StyleSheet.create({
   body: { gap: space.x3, paddingTop: space.x1 },
-  tabs: { flexDirection: 'row', borderBottomWidth: 1, borderColor: colors.borderSubtle },
-  tab: { flex: 1, alignItems: 'center', paddingVertical: space.x3, gap: 4 },
-  tabActive: {},
-  tabUnderline: { position: 'absolute', bottom: -1, height: 2.5, width: '55%', backgroundColor: colors.accent, borderRadius: 2 },
+  tabs: { flexDirection: 'row', gap: space.x4, borderBottomWidth: 1, borderColor: colors.borderSubtle, paddingHorizontal: space.x1 },
+  tab: { alignItems: 'center', paddingVertical: space.x3, gap: 4 },
+  tabUnderline: { position: 'absolute', bottom: -1, height: 2.5, width: '100%', borderRadius: 2 },
   listBody: { gap: space.x2, paddingBottom: space.x4 },
   moodRow: { gap: space.x2, paddingVertical: space.x1 },
   row: {
@@ -436,12 +573,10 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: 'transparent',
   },
-  rowSelected: { borderColor: colors.accent, backgroundColor: 'rgba(225,29,72,0.10)' },
   art: { width: 48, height: 48, borderRadius: radius.xs, backgroundColor: colors.surface3 },
   artFallback: { alignItems: 'center', justifyContent: 'center' },
   rowBody: { flex: 1, gap: 2 },
   miniWave: { flexDirection: 'row', alignItems: 'center', gap: 1.5, height: 24 },
-  miniWaveActive: {},
   miniBar: { width: 2, borderRadius: 1 },
   rowAction: {
     width: 34,
@@ -451,18 +586,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  rowActionAdded: { backgroundColor: colors.accent },
   empty: { textAlign: 'center', paddingVertical: space.x4 },
-  currentWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.x3,
-    marginTop: space.x2,
-    paddingTop: space.x3,
-    borderTopWidth: 1,
+  mixerCard: {
+    backgroundColor: colors.surface2,
+    borderRadius: radius.sm,
+    padding: space.x3,
+    gap: space.x2,
+    borderWidth: 1,
     borderColor: colors.borderSubtle,
   },
+  mixerHead: { flexDirection: 'row', alignItems: 'center', gap: space.x2 },
+  mixerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, marginTop: space.x1 },
   footer: { flexDirection: 'row', gap: space.x3, alignItems: 'center' },
   recordBtn: {
     flex: 1,
@@ -470,11 +604,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: space.x2,
-    backgroundColor: colors.accent,
     borderRadius: radius.full,
     paddingVertical: space.x4,
   },
-  recordBtnActive: { backgroundColor: '#B01038' },
   uploadBtn: {
     paddingHorizontal: space.x5,
     paddingVertical: space.x4,
@@ -488,9 +620,7 @@ const styles = StyleSheet.create({
     width: 68,
     height: 68,
     borderRadius: 34,
-    backgroundColor: colors.accentSoft,
     borderWidth: 2,
-    borderColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -1,18 +1,31 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Audio } from 'expo-av';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
+import { useSeasonal } from '../../lib/seasonal';
 import { searchOstLibrary, type OstTrack } from '../../lib/api/ost';
-import { EFFECTS, ENTRANCES, EXITS, FILTERS, STICKER_EMOJI, TEXT_PRESETS, TRANSITIONS, type FilterDef } from '../../lib/studio/catalogs';
-import { generateNariCut } from '../../lib/studio/nariCut';
+import {
+  EFFECTS,
+  ENTRANCES,
+  EXITS,
+  FILTERS,
+  STICKER_BADGES,
+  STICKER_EMOJI,
+  TEXT_PRESETS,
+  TRANSITIONS,
+} from '../../lib/studio/catalogs';
+import { applyTransitionToAll } from '../../lib/studio/operations';
 import { SPEEDS, uid, type ClipModel, type OverlayModel, type StudioProject } from '../../lib/studio/project';
+import { listEffectCategories, listTransitionCategories } from '../../lib/studio/registry';
+import { clipThumb } from '../../lib/studio/thumbs';
 import { startVoiceover, type VoiceTake } from '../../lib/studio/voiceover';
 import { Button } from '../ui/Button';
 import { Chip } from '../ui/Chip';
 import { Sheet } from '../ui/Sheet';
 import { Text } from '../ui/Text';
 import { TextField } from '../ui/TextField';
+import { AnimatedEffectPreview } from './AnimatedEffectPreview';
 import { Slider } from './Slider';
 
 export interface SheetProps {
@@ -25,9 +38,9 @@ export interface SheetProps {
 }
 
 const useClipTarget = (project: StudioProject, selectedClipId?: string | null) => {
-  const clip = project.clips.find((c) => c.id === selectedClipId) ?? null;
+  const clip = project.clips.find((c) => c.id === selectedClipId) ?? project.clips[0] ?? null;
   const apply = (fn: (c: ClipModel) => void, allIfNone = true) => (draft: StudioProject) => {
-    const target = draft.clips.find((c) => c.id === selectedClipId);
+    const target = draft.clips.find((c) => c.id === (selectedClipId ?? clip?.id));
     if (target) fn(target);
     else if (allIfNone) draft.clips.forEach(fn);
     return draft;
@@ -35,46 +48,58 @@ const useClipTarget = (project: StudioProject, selectedClipId?: string | null) =
   return { clip, apply };
 };
 
+function useSampleThumb(visible: boolean, clip: ClipModel | null): string | null {
+  const [sample, setSample] = useState<string | null>(null);
+  useEffect(() => {
+    if (!visible || !clip?.uri) return;
+    let alive = true;
+    clipThumb(clip.uri, Math.round((clip.inMs + clip.outMs) / 2), clip.still)
+      .then((u) => {
+        if (alive) setSample(u);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [visible, clip?.id, clip?.uri, clip?.inMs, clip?.outMs, clip?.still]);
+  return sample;
+}
+
 const Hint = ({ children }: { children: React.ReactNode }) => (
   <Text variant="caption" tone="secondary" style={styles.hint}>
     {children}
   </Text>
 );
 
-/** Representative swatch color for a filter grade (purely cosmetic, deterministic). */
-const swatchFor = (f: FilterDef): string => {
-  if (f.id === 'none') return colors.surface3;
-  const g = f.grade;
-  if (g.saturation <= -80) return '#8A8A93';
-  if (g.temperature >= 25) return '#FFB36B';
-  if (g.temperature <= -25) return '#7AA7FF';
-  if (g.tint >= 10) return '#FF9EC6';
-  if (g.tint <= -10) return '#8FE3B8';
-  if (g.fade >= 25) return '#E7D9BE';
-  if (g.saturation >= 30) return '#FF6FB5';
-  if (g.contrast >= 20) return '#9AA7C7';
-  return '#B9A7E8';
-};
-
-/* ── Filters ─────────────────────────────────────────────────────────────── */
+/* ── Filters (§10 — 25 presets with live thumbnail audition) ─────────────── */
 
 export function FilterSheet({ visible, onClose, project, update, selectedClipId }: SheetProps) {
+  useSeasonal();
   const { clip, apply } = useClipTarget(project, selectedClipId);
+  const sampleUri = useSampleThumb(visible, clip);
+  const [query, setQuery] = useState('');
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return q ? FILTERS.filter((f) => f.label.toLowerCase().includes(q)) : FILTERS;
+  }, [query]);
+
   return (
-    <Sheet visible={visible} onClose={onClose} title="Filters" subtitle={clip ? 'This clip' : 'Applies to every clip'} scroll>
+    <Sheet visible={visible} onClose={onClose} title="Filters" subtitle={clip ? 'Live preview on active clip · 25 looks' : 'Applies to every clip'} detent="full" scroll>
+      <TextField value={query} onChangeText={setQuery} placeholder="Search 25 film & drama filters…" leading="search" label="" />
       <View style={styles.grid}>
-        {FILTERS.map((f) => {
+        {items.map((f) => {
           const active = clip ? clip.filterId === f.id : project.clips.every((c) => c.filterId === f.id);
           return (
             <Pressable
               key={f.id}
               onPress={() => update(apply((c) => (c.filterId = f.id)))}
-              style={[styles.gridCard, active && styles.gridCardActive]}
+              style={[styles.gridCard, active && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
               accessibilityRole="button"
               accessibilityLabel={`Filter ${f.label}`}
               accessibilityState={{ selected: active }}
             >
-              <View style={[styles.swatch, { backgroundColor: swatchFor(f) }]} />
+              <AnimatedEffectPreview mode="filter" itemId={f.id} sampleUri={sampleUri} active={visible} width={96} height={58} />
               <Text variant="caption" numberOfLines={1} style={styles.gridLabel}>
                 {f.label}
               </Text>
@@ -82,51 +107,91 @@ export function FilterSheet({ visible, onClose, project, update, selectedClipId 
           );
         })}
       </View>
-      <Hint>Filters preview live on the stage above.</Hint>
+      <Hint>Switch clips on the timeline or tap Adjust for full 15-slider manual grading.</Hint>
       <Button label="Done" block size="lg" onPress={onClose} style={styles.doneBtn} />
     </Sheet>
   );
 }
 
-/* ── Transitions ─────────────────────────────────────────────────────────── */
+/* ── Transitions (§8 & §20 — 46 transitions + animated gallery) ─────────── */
 
 export function TransitionSheet({ visible, onClose, project, update, selectedClipId }: SheetProps) {
+  useSeasonal();
   const { clip, apply } = useClipTarget(project, selectedClipId);
+  const sampleUri = useSampleThumb(visible, clip);
+  const [cat, setCat] = useState<string>('All');
+  const [query, setQuery] = useState('');
+  const [favs, setFavs] = useState<string[]>([]);
+  const categories = useMemo(() => ['All', 'Favorites', ...listTransitionCategories()], []);
+
   const current = clip?.transitionOut;
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return TRANSITIONS.filter((t) => {
+      if (cat === 'Favorites' && !favs.includes(t.id)) return false;
+      if (cat !== 'All' && cat !== 'Favorites' && t.category !== cat) return false;
+      if (q && !t.label.toLowerCase().includes(q) && !t.category.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [cat, favs, query]);
+
+  const toggleFav = (id: string) =>
+    setFavs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
   return (
-    <Sheet visible={visible} onClose={onClose} title="Transition" subtitle={clip ? 'Joins this clip to the next' : 'Select a clip first'} scroll>
-      <View style={styles.list}>
-        {TRANSITIONS.map((t) => {
+    <Sheet visible={visible} onClose={onClose} title="Transitions" subtitle={clip ? 'Animated A→B cut preview · 46 styles' : 'Select a clip first'} detent="full" scroll>
+      <TextField value={query} onChangeText={setQuery} placeholder="Search transitions (iris, whip, glitch…)" leading="search" label="" />
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        {categories.map((c) => (
+          <Chip key={c} label={c} selected={cat === c} onPress={() => setCat(c)} />
+        ))}
+      </ScrollView>
+
+      <View style={styles.animGrid}>
+        {filtered.map((t) => {
           const active = current ? current.id === t.id : t.id === 'cut';
+          const isFav = favs.includes(t.id);
+          const selectTransition = () =>
+            update(
+              apply((c) => {
+                c.transitionOut = t.id === 'cut' ? null : { id: t.id, durationMs: current?.durationMs ?? t.defaultMs ?? 500 };
+              }),
+            );
           return (
-            <Pressable
+            <View
               key={t.id}
-              onPress={() =>
-                update(
-                  apply((c) => {
-                    c.transitionOut = t.id === 'cut' ? null : { id: t.id, durationMs: current?.durationMs ?? t.defaultMs ?? 500 };
-                  }),
-                )
-              }
-              style={[styles.row, active && styles.rowActive]}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
+              style={[styles.animCard, active && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
             >
-              <Ionicons name={t.icon as keyof typeof Ionicons.glyphMap} size={20} color={active ? colors.accent : colors.textSecondary} />
-              <View style={styles.rowBody}>
-                <Text variant="label">{t.label}</Text>
-                <Text variant="caption" tone="secondary">
-                  {t.id === 'cut' ? 'Hard cut, no overlap' : `~${Math.round(t.defaultMs / 100) / 10}s default`}
-                </Text>
+              <Pressable
+                onPress={selectTransition}
+                style={styles.animPreviewBtn}
+                accessibilityRole="button"
+                accessibilityLabel={`Transition ${t.label}`}
+                accessibilityState={{ selected: active }}
+              >
+                <AnimatedEffectPreview mode="transition" itemId={t.id} sampleUri={sampleUri} active={visible} width={144} height={82} />
+              </Pressable>
+              <View style={styles.animCardFoot}>
+                <Pressable onPress={selectTransition} style={{ flex: 1 }} accessibilityRole="button" accessibilityLabel={`Select transition ${t.label}`}>
+                  <Text variant="caption" numberOfLines={1}>{t.label}</Text>
+                  <Text variant="caption" tone="tertiary" style={styles.metaText}>
+                    {t.exportNative === 'preview-only' ? 'Web full · APK fade' : t.category}
+                  </Text>
+                </Pressable>
+                <Pressable onPress={() => toggleFav(t.id)} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Favorite ${t.label}`}>
+                  <Ionicons name={isFav ? 'heart' : 'heart-outline'} size={15} color={isFav ? colors.accent : colors.textTertiary} />
+                </Pressable>
               </View>
-              {active ? <Ionicons name="checkmark-circle" size={20} color={colors.accent} /> : null}
-            </Pressable>
+            </View>
           );
         })}
       </View>
+
       {current ? (
         <View style={styles.sliderBlock}>
-          <Text variant="label">Duration · {Math.round(current.durationMs / 100) / 10}s</Text>
+          <Text variant="label">Duration · {(current.durationMs / 1000).toFixed(1)}s</Text>
           <Slider
             value={current.durationMs}
             min={200}
@@ -141,6 +206,14 @@ export function TransitionSheet({ visible, onClose, project, update, selectedCli
               )
             }
           />
+          {project.clips.length > 1 ? (
+            <Button
+              label="Apply Transition to All Cuts"
+              variant="secondary"
+              size="sm"
+              onPress={() => update((d) => applyTransitionToAll(d, current))}
+            />
+          ) : null}
         </View>
       ) : null}
       <Button label="Done" block size="lg" onPress={onClose} style={styles.doneBtn} />
@@ -148,7 +221,137 @@ export function TransitionSheet({ visible, onClose, project, update, selectedCli
   );
 }
 
-/* ── Text overlays (+ keyframe controls) ────────────────────────────────── */
+/* ── Effects (§9 & §20 — 80+ animated effects + parameters + cost badges) ── */
+
+export function EffectsSheet({ visible, onClose, project, update, selectedClipId }: SheetProps) {
+  useSeasonal();
+  const { clip, apply } = useClipTarget(project, selectedClipId);
+  const sampleUri = useSampleThumb(visible, clip);
+  const [cat, setCat] = useState<string>('All');
+  const [query, setQuery] = useState('');
+  const [favs, setFavs] = useState<string[]>([]);
+  const categories = useMemo(() => ['All', 'Favorites', ...listEffectCategories()], []);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return EFFECTS.filter((e) => {
+      if (cat === 'Favorites' && !favs.includes(e.id)) return false;
+      if (cat !== 'All' && cat !== 'Favorites' && e.category !== cat) return false;
+      if (q && !e.label.toLowerCase().includes(q) && !e.category.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [cat, favs, query]);
+
+  const activeEffects = clip?.effects ?? [];
+
+  const toggleEffect = (id: string) => {
+    update(
+      apply((c) => {
+        if (c.effects.includes(id)) c.effects = c.effects.filter((x) => x !== id);
+        else if (c.effects.length < 3) c.effects = [...c.effects, id];
+      }),
+    );
+  };
+
+  const setParam = (id: string, key: 'intensity' | 'speed', val: number) => {
+    update(
+      apply((c) => {
+        c.effectParams = {
+          ...(c.effectParams ?? {}),
+          [id]: { ...(c.effectParams?.[id] ?? {}), [key]: val },
+        };
+      }),
+    );
+  };
+
+  return (
+    <Sheet visible={visible} onClose={onClose} title="Effects Gallery" subtitle="Animated preview on your clip · max 3 stacked" detent="full" scroll>
+      <TextField value={query} onChangeText={setQuery} placeholder="Search 80+ effects (rain, glitch, bokeh, flare…)" leading="search" label="" />
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        {categories.map((c) => (
+          <Chip key={c} label={c} selected={cat === c} onPress={() => setCat(c)} />
+        ))}
+      </ScrollView>
+
+      {activeEffects.length > 0 ? (
+        <View style={styles.activeEffectsBox}>
+          <Text variant="label">Active on Clip ({activeEffects.length}/3)</Text>
+          {activeEffects.map((fid) => {
+            const def = EFFECTS.find((x) => x.id === fid);
+            const p = clip?.effectParams?.[fid] ?? {};
+            return (
+              <View key={fid} style={styles.activeEffectItem}>
+                <View style={styles.activeEffectHead}>
+                  <Text variant="label">{def?.label ?? fid}</Text>
+                  <Pressable onPress={() => toggleEffect(fid)} hitSlop={8}>
+                    <Ionicons name="close-circle" size={18} color={colors.danger} />
+                  </Pressable>
+                </View>
+                <Text variant="caption" tone="tertiary">Intensity · {Math.round((p.intensity ?? 0.85) * 100)}%</Text>
+                <Slider value={p.intensity ?? 0.85} min={0.1} max={1.5} step={0.05} accessibilityLabel={`${fid} intensity`} onChange={(v) => setParam(fid, 'intensity', v)} />
+                <Text variant="caption" tone="tertiary">Motion Speed · {(p.speed ?? 1).toFixed(2)}×</Text>
+                <Slider value={p.speed ?? 1} min={0.25} max={2.5} step={0.05} accessibilityLabel={`${fid} speed`} onChange={(v) => setParam(fid, 'speed', v)} />
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      <View style={styles.animGrid}>
+        {filtered.map((e) => {
+          const active = clip ? clip.effects.includes(e.id) : project.clips.some((c) => c.effects.includes(e.id));
+          const isFav = favs.includes(e.id);
+          return (
+            <View
+              key={e.id}
+              style={[styles.animCard, active && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
+            >
+              <Pressable
+                onPress={() => toggleEffect(e.id)}
+                style={styles.animPreviewBtn}
+                accessibilityRole="button"
+                accessibilityLabel={`Effect ${e.label}`}
+                accessibilityState={{ selected: active }}
+              >
+                <AnimatedEffectPreview
+                  mode="effect"
+                  itemId={e.id}
+                  sampleUri={sampleUri}
+                  params={clip?.effectParams?.[e.id]}
+                  active={visible}
+                  width={144}
+                  height={82}
+                />
+              </Pressable>
+              <View style={styles.animCardFoot}>
+                <Pressable onPress={() => toggleEffect(e.id)} style={{ flex: 1 }} accessibilityRole="button" accessibilityLabel={`Toggle effect ${e.label}`}>
+                  <Text variant="caption" numberOfLines={1}>{e.label}</Text>
+                  <Text variant="caption" tone="tertiary" style={styles.metaText}>
+                    {e.cost === 'high' ? 'Heavy GPU' : e.cost === 'medium' ? 'Med' : 'Light'}
+                    {e.exportNative === 'preview-only' ? ' · Web export' : ''}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setFavs((p) => (p.includes(e.id) ? p.filter((x) => x !== e.id) : [...p, e.id]))}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Favorite ${e.label}`}
+                >
+                  <Ionicons name={isFav ? 'heart' : 'heart-outline'} size={15} color={isFav ? colors.accent : colors.textTertiary} />
+                </Pressable>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+
+      <Button label="Done" block size="lg" onPress={onClose} style={styles.doneBtn} />
+    </Sheet>
+  );
+}
+
+/* ── Text overlays (§11 & §12) ───────────────────────────────────────────── */
 
 interface TextSheetProps extends SheetProps {
   editing?: OverlayModel | null;
@@ -164,11 +367,13 @@ const presetStyleOf = (presetId: string) => {
     strokeWidth: p.strokeWidth,
     shadow: p.shadow,
     boxColor: p.boxColor ?? null,
+    letterSpacing: p.letterSpacing,
+    italic: p.italic,
     align: 'center' as const,
   };
 };
 
-export function TextSheet({ visible, onClose, project, update, editing }: TextSheetProps) {
+export function TextSheet({ visible, onClose, project, update, editing, currentMs = 0 }: TextSheetProps) {
   const [text, setText] = useState('');
   const [presetId, setPresetId] = useState(TEXT_PRESETS[0]!.id);
   const [entrance, setEntrance] = useState('pop');
@@ -208,11 +413,12 @@ export function TextSheet({ visible, onClose, project, update, editing }: TextSh
       }
       const total = draft.clips.reduce((s, c) => s + (c.outMs - c.inMs) / c.speed, 0) || 3000;
       const preset = TEXT_PRESETS.find((t) => t.id === presetId) ?? TEXT_PRESETS[0]!;
+      const startMs = Math.max(0, Math.min(currentMs, Math.max(0, total - 800)));
       draft.overlays.push({
         id: uid('o'),
         kind: 'text',
-        startMs: 0,
-        endMs: Math.min(4000, Math.max(1200, total * 0.6)),
+        startMs,
+        endMs: Math.min(total, startMs + 3200),
         x: 0.5,
         y: preset.y,
         scale: 1,
@@ -236,26 +442,20 @@ export function TextSheet({ visible, onClose, project, update, editing }: TextSh
 
   return (
     <Sheet visible={visible} onClose={onClose} title={editing ? 'Edit text' : 'Add text'} scroll>
-      <TextField value={text} onChangeText={setText} placeholder="Type a caption…" multiline multilineHeight={72} label="Text" />
-      <Text variant="label" style={styles.blockLabel}>
-        Style
-      </Text>
+      <TextField value={text} onChangeText={setText} placeholder="Type title, dialogue, or lyric…" multiline multilineHeight={72} label="Text" />
+      <Text variant="label" style={styles.blockLabel}>Style Preset (14 styles)</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
         {TEXT_PRESETS.map((t) => (
           <Chip key={t.id} label={t.label} selected={t.id === presetId} onPress={() => setPresetId(t.id)} />
         ))}
       </ScrollView>
-      <Text variant="label" style={styles.blockLabel}>
-        Entrance
-      </Text>
+      <Text variant="label" style={styles.blockLabel}>Entrance (13 presets)</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
         {ENTRANCES.map((e) => (
           <Chip key={e.id} label={e.label} selected={entrance === e.id} onPress={() => setEntrance(e.id)} />
         ))}
       </ScrollView>
-      <Text variant="label" style={styles.blockLabel}>
-        Exit
-      </Text>
+      <Text variant="label" style={styles.blockLabel}>Exit (11 presets)</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
         {EXITS.map((e) => (
           <Chip key={e.id} label={e.label} selected={exit === e.id} onPress={() => setExit(e.id)} />
@@ -269,19 +469,15 @@ export function TextSheet({ visible, onClose, project, update, editing }: TextSh
 
       {project.overlays.length ? (
         <>
-          <Text variant="label" style={styles.blockLabel}>
-            Overlays in this cut
-          </Text>
+          <Text variant="label" style={styles.blockLabel}>Overlays in this cut</Text>
           <View style={styles.list}>
             {project.overlays.map((o) => (
               <View key={o.id} style={styles.row}>
-                <Ionicons name={o.kind === 'text' ? 'text' : 'happy-outline'} size={18} color={colors.textSecondary} />
+                <Ionicons name={o.kind === 'text' ? 'text' : 'layers-outline'} size={18} color={colors.textSecondary} />
                 <View style={styles.rowBody}>
-                  <Text variant="label" numberOfLines={1}>
-                    {o.kind === 'text' ? o.text : o.emoji}
-                  </Text>
+                  <Text variant="label" numberOfLines={1}>{o.text || o.emoji || o.shape || 'Overlay'}</Text>
                   <Text variant="caption" tone="secondary">
-                    {Math.round(o.startMs / 100) / 10}s – {Math.round(o.endMs / 100) / 10}s
+                    {(o.startMs / 1000).toFixed(1)}s – {(o.endMs / 1000).toFixed(1)}s
                   </Text>
                 </View>
                 <Pressable onPress={() => removeOverlay(o.id)} accessibilityLabel="Delete overlay" hitSlop={8}>
@@ -296,10 +492,12 @@ export function TextSheet({ visible, onClose, project, update, editing }: TextSh
   );
 }
 
-/* ── Stickers ────────────────────────────────────────────────────────────── */
+/* ── Stickers (§13 — Emoji + Hallyu Badge Packs + Animated Loop) ─────────── */
 
 export function StickerSheet({ visible, onClose, project, update, currentMs = 0 }: SheetProps) {
   void project;
+  const [loop, setLoop] = useState<'none' | 'pulse' | 'float' | 'spin'>('pulse');
+
   const add = (emoji: string) => {
     update((draft) => {
       const total = draft.clips.reduce((s, c) => s + (c.outMs - c.inMs) / c.speed, 0);
@@ -313,17 +511,34 @@ export function StickerSheet({ visible, onClose, project, update, currentMs = 0 
         x: 0.5,
         y: 0.4,
         scale: 1,
-        rotation: -8,
+        rotation: emoji.length > 4 ? 0 : -6,
         opacity: 1,
+        loop: loop === 'none' ? null : loop,
         entrance: { type: 'pop', durationMs: 300 },
-        exit: { type: 'pop', durationMs: 300 },
+        exit: { type: 'fade', durationMs: 280 },
       });
       return draft;
     });
     onClose();
   };
+
   return (
-    <Sheet visible={visible} onClose={onClose} title="Stickers" subtitle="Drama-emoji, no assets to ship" scroll>
+    <Sheet visible={visible} onClose={onClose} title="Stickers & Hallyu Badges" subtitle="Animated stickers & community reaction packs" scroll>
+      <Text variant="label" style={styles.blockLabel}>Loop Motion</Text>
+      <View style={styles.chipWrap}>
+        {(['none', 'pulse', 'float', 'spin'] as const).map((l) => (
+          <Chip key={l} label={l === 'none' ? 'Static' : l[0]!.toUpperCase() + l.slice(1)} selected={loop === l} onPress={() => setLoop(l)} />
+        ))}
+      </View>
+
+      <Text variant="label" style={styles.blockLabel}>Hallyu Badge Stickers</Text>
+      <View style={styles.chipWrap}>
+        {STICKER_BADGES.map((b) => (
+          <Chip key={b} label={b} onPress={() => add(b)} />
+        ))}
+      </View>
+
+      <Text variant="label" style={styles.blockLabel}>Reaction Emoji</Text>
       <View style={styles.emojiGrid}>
         {STICKER_EMOJI.map((e) => (
           <Pressable key={e} onPress={() => add(e)} style={styles.emojiCell} accessibilityLabel={`Sticker ${e}`} accessibilityRole="button">
@@ -335,7 +550,7 @@ export function StickerSheet({ visible, onClose, project, update, currentMs = 0 
   );
 }
 
-/* ── Music / OST ─────────────────────────────────────────────────────────── */
+/* ── Legacy MusicSheet (kept for compatibility) ──────────────────────────── */
 
 export function MusicSheet({ visible, onClose, project, update }: SheetProps) {
   const [query, setQuery] = useState('');
@@ -350,7 +565,7 @@ export function MusicSheet({ visible, onClose, project, update }: SheetProps) {
       try {
         await s.unloadAsync();
       } catch {
-        /* already gone */
+        /* gone */
       }
     }
   };
@@ -406,12 +621,6 @@ export function MusicSheet({ visible, onClose, project, update }: SheetProps) {
     onClose();
   };
 
-  const removeTrack = (id: string) =>
-    update((draft) => {
-      draft.audio = draft.audio.filter((a) => a.id !== id);
-      return draft;
-    });
-
   return (
     <Sheet visible={visible} onClose={onClose} title="Music" subtitle="OST previews · 30s licensed clips" scroll>
       <TextField value={query} onChangeText={setQuery} placeholder="Search OST, K-pop, dramas…" leading="search" label="Search" />
@@ -423,44 +632,13 @@ export function MusicSheet({ visible, onClose, project, update }: SheetProps) {
               <Ionicons name="play" size={16} color={colors.accent} />
             </Pressable>
             <View style={styles.rowBody}>
-              <Text variant="label" numberOfLines={1}>
-                {t.title}
-              </Text>
-              <Text variant="caption" tone="secondary" numberOfLines={1}>
-                {t.artist}
-              </Text>
+              <Text variant="label" numberOfLines={1}>{t.title}</Text>
+              <Text variant="caption" tone="secondary" numberOfLines={1}>{t.artist}</Text>
             </View>
             <Chip label="Add" tone="accent" size="sm" onPress={() => addTrack(t)} />
           </View>
         ))}
-        {!results.length && !busy ? <Hint>Try “Queen of Tears”, “Dynamics”, or an artist you love.</Hint> : null}
       </View>
-
-      {project.audio.length ? (
-        <>
-          <Text variant="label" style={styles.blockLabel}>
-            In this cut
-          </Text>
-          <View style={styles.list}>
-            {project.audio.map((a) => (
-              <View key={a.id} style={styles.row}>
-                <Ionicons name={a.kind === 'voice' ? 'mic-outline' : 'musical-notes-outline'} size={18} color={colors.textSecondary} />
-                <View style={styles.rowBody}>
-                  <Text variant="label" numberOfLines={1}>
-                    {a.label}
-                  </Text>
-                  <Text variant="caption" tone="secondary">
-                    {Math.round(a.durationMs / 100) / 10}s
-                  </Text>
-                </View>
-                <Pressable onPress={() => removeTrack(a.id)} accessibilityLabel="Remove track" hitSlop={8}>
-                  <Ionicons name="trash-outline" size={18} color={colors.danger} />
-                </Pressable>
-              </View>
-            ))}
-          </View>
-        </>
-      ) : null}
     </Sheet>
   );
 }
@@ -488,40 +666,10 @@ export function SpeedSheet({ visible, onClose, project, update, selectedClipId }
   );
 }
 
-/* ── Effects ─────────────────────────────────────────────────────────────── */
-
-export function EffectsSheet({ visible, onClose, project, update, selectedClipId }: SheetProps) {
-  const { clip, apply } = useClipTarget(project, selectedClipId);
-  return (
-    <Sheet visible={visible} onClose={onClose} title="Effects" subtitle={clip ? 'This clip · max 3' : 'Applies to every clip'} scroll>
-      <View style={styles.chipWrap}>
-        {EFFECTS.map((e) => {
-          const active = clip ? clip.effects.includes(e.id) : project.clips.some((c) => c.effects.includes(e.id));
-          return (
-            <Chip
-              key={e.id}
-              label={e.label}
-              selected={active}
-              onPress={() =>
-                update(
-                  apply((c) => {
-                    if (c.effects.includes(e.id)) c.effects = c.effects.filter((x) => x !== e.id);
-                    else if (c.effects.length < 3) c.effects = [...c.effects, e.id];
-                  }),
-                )
-              }
-            />
-          );
-        })}
-      </View>
-      <Button label="Done" block size="lg" onPress={onClose} style={styles.doneBtn} />
-    </Sheet>
-  );
-}
-
 /* ── Voiceover ───────────────────────────────────────────────────────────── */
 
 export function VoiceSheet({ visible, onClose, update, currentMs = 0 }: SheetProps) {
+  useSeasonal();
   const [state, setState] = useState<'idle' | 'recording' | 'error'>('idle');
   const [takes, setTakes] = useState<(VoiceTake & { id: string })[]>([]);
   const recRef = useRef<Awaited<ReturnType<typeof startVoiceover>> | null>(null);
@@ -568,7 +716,7 @@ export function VoiceSheet({ visible, onClose, update, currentMs = 0 }: SheetPro
       <View style={styles.recRow}>
         <Pressable
           onPress={state === 'recording' ? () => void stop() : () => void start()}
-          style={[styles.recBtn, state === 'recording' && styles.recBtnActive]}
+          style={[styles.recBtn, state === 'recording' && { backgroundColor: colors.accent }]}
           accessibilityRole="button"
           accessibilityLabel={state === 'recording' ? 'Stop recording' : 'Start recording'}
         >
@@ -576,9 +724,7 @@ export function VoiceSheet({ visible, onClose, update, currentMs = 0 }: SheetPro
         </Pressable>
         <View style={styles.recBody}>
           <Text variant="label">{state === 'recording' ? 'Recording… tap to stop' : state === 'error' ? 'Mic permission needed' : 'Tap to record'}</Text>
-          <Text variant="caption" tone="secondary">
-            Takes are added at the playhead.
-          </Text>
+          <Text variant="caption" tone="secondary">Takes are added at the playhead.</Text>
         </View>
       </View>
       {takes.map((t) => (
@@ -586,9 +732,7 @@ export function VoiceSheet({ visible, onClose, update, currentMs = 0 }: SheetPro
           <Ionicons name="play-circle-outline" size={20} color={colors.textSecondary} />
           <View style={styles.rowBody}>
             <Text variant="label">Take</Text>
-            <Text variant="caption" tone="secondary">
-              {Math.round(t.durationMs / 100) / 10}s
-            </Text>
+            <Text variant="caption" tone="secondary">{(t.durationMs / 1000).toFixed(1)}s</Text>
           </View>
           <Chip label="Add" tone="accent" size="sm" onPress={() => addTake(t)} />
         </View>
@@ -597,48 +741,41 @@ export function VoiceSheet({ visible, onClose, update, currentMs = 0 }: SheetPro
   );
 }
 
-/* ── Chroma key ──────────────────────────────────────────────────────────── */
+/* ── Chroma key (§14 — live canvas chroma key on Web + FFmpeg colorkey on native) ── */
 
 export function ChromaSheet({ visible, onClose, project, update, selectedClipId }: SheetProps) {
+  useSeasonal();
   const { clip } = useClipTarget(project, selectedClipId);
   const key = clip?.chromaKey ?? { on: false, color: '#00b140', tolerance: 0.25 };
   const setColor = (color: string) =>
     update((draft) => {
-      const c = draft.clips.find((x) => x.id === selectedClipId);
+      const c = draft.clips.find((x) => x.id === selectedClipId) ?? draft.clips[0];
       if (c) c.chromaKey = { ...(c.chromaKey ?? { on: false, tolerance: 0.25 }), on: c.chromaKey?.on ?? false, color, tolerance: c.chromaKey?.tolerance ?? 0.25 };
-      else draft.clips.forEach((x) => (x.chromaKey = { ...(x.chromaKey ?? { on: false, tolerance: 0.25 }), on: x.chromaKey?.on ?? false, color, tolerance: x.chromaKey?.tolerance ?? 0.25 }));
       return draft;
     });
   const setOn = (on: boolean) =>
     update((draft) => {
-      const c = draft.clips.find((x) => x.id === selectedClipId);
-      const next = { ...(c?.chromaKey ?? key), on };
-      if (c) c.chromaKey = next;
-      else draft.clips.forEach((x) => (x.chromaKey = next));
+      const c = draft.clips.find((x) => x.id === selectedClipId) ?? draft.clips[0];
+      if (c) c.chromaKey = { ...(c.chromaKey ?? key), on };
       return draft;
     });
   const setTolerance = (tolerance: number) =>
     update((draft) => {
-      const c = draft.clips.find((x) => x.id === selectedClipId);
+      const c = draft.clips.find((x) => x.id === selectedClipId) ?? draft.clips[0];
       if (c) c.chromaKey = { ...(c.chromaKey ?? { on: false, color: '#00b140' }), on: c.chromaKey?.on ?? false, tolerance };
-      else draft.clips.forEach((x) => (x.chromaKey = { ...(x.chromaKey ?? { on: false, color: '#00b140' }), on: x.chromaKey?.on ?? false, tolerance }));
       return draft;
     });
 
   return (
-    <Sheet visible={visible} onClose={onClose} title="Chroma key" subtitle={clip ? 'This clip' : 'Applies to every clip'}>
+    <Sheet visible={visible} onClose={onClose} title="Chroma key" subtitle={clip ? 'This clip' : 'Select a clip'}>
       <View style={styles.switchRow}>
         <View style={styles.rowBody}>
           <Text variant="label">Green / blue screen</Text>
-          <Text variant="caption" tone="secondary">
-            Punch out the keyed color behind a subject.
-          </Text>
+          <Text variant="caption" tone="secondary">Keys out background color over the Canvas Background</Text>
         </View>
         <Switch value={key.on} onValueChange={setOn} trackColor={{ true: colors.accent }} />
       </View>
-      <Text variant="label" style={styles.blockLabel}>
-        Key color
-      </Text>
+      <Text variant="label" style={styles.blockLabel}>Key color</Text>
       <View style={styles.chipWrap}>
         {[
           ['#00b140', 'Green'],
@@ -652,112 +789,56 @@ export function ChromaSheet({ visible, onClose, project, update, selectedClipId 
         <Text variant="label">Tolerance · {Math.round(key.tolerance * 100)}%</Text>
         <Slider value={key.tolerance} min={0.05} max={0.6} step={0.05} accessibilityLabel="Chroma tolerance" onChange={setTolerance} />
       </View>
-      <Hint>Exported on native via ffmpeg. The web preview keeps the keyed area visible until the native engine lands.</Hint>
+      <Hint>Renders live on Web canvas preview and Web export; set a Canvas Background behind your subject.</Hint>
       <Button label="Done" block size="lg" onPress={onClose} style={styles.doneBtn} />
     </Sheet>
   );
 }
 
-/* ── Watermark ───────────────────────────────────────────────────────────── */
+/* ── Watermark & Optional Hallyu Metadata (§23 — Off by default) ────────── */
 
 export function WatermarkSheet({ visible, onClose, project, update }: SheetProps) {
+  useSeasonal();
+  const meta = project.hallyuMeta ?? {};
+  const setMeta = (patch: Partial<NonNullable<StudioProject['hallyuMeta']>>) =>
+    update((d) => ({ ...d, hallyuMeta: { ...(d.hallyuMeta ?? {}), ...patch } }));
+
   return (
-    <Sheet visible={visible} onClose={onClose} title="Hallyu watermark" subtitle="On by default, like CapCut">
+    <Sheet visible={visible} onClose={onClose} title="Branding & Hallyu Details" subtitle="Optional — never forced onto general projects" scroll>
       <View style={styles.switchRow}>
         <View style={styles.rowBody}>
-          <Text variant="label">Corner mark</Text>
-          <Text variant="caption" tone="secondary">
-            “Hallyu Cut” pill burned into preview and export.
-          </Text>
+          <Text variant="label">Hallyu Cut Corner Mark</Text>
+          <Text variant="caption" tone="secondary">Off by default — toggle on to include corner badge</Text>
         </View>
-        <Switch
-          value={project.watermark}
-          onValueChange={(v) =>
-            update((d) => {
-              d.watermark = v;
-              return d;
-            })
-          }
-          trackColor={{ true: colors.accent }}
-        />
+        <Switch value={project.watermark} onValueChange={(v) => update((d) => ({ ...d, watermark: v }))} trackColor={{ true: colors.accent }} />
       </View>
       <View style={styles.switchRow}>
         <View style={styles.rowBody}>
-          <Text variant="label">End card</Text>
-          <Text variant="caption" tone="secondary">
-            0.8s Hallyu “CUT IT. SHARE IT.” card after the last clip.
-          </Text>
+          <Text variant="label">Hallyu Outro Card</Text>
+          <Text variant="caption" tone="secondary">Optional 0.8s outro card after the final clip</Text>
         </View>
-        <Switch
-          value={project.outro}
-          onValueChange={(v) =>
-            update((d) => {
-              d.outro = v;
-              return d;
-            })
-          }
-          trackColor={{ true: colors.accent }}
-        />
+        <Switch value={project.outro} onValueChange={(v) => update((d) => ({ ...d, outro: v }))} trackColor={{ true: colors.accent }} />
+      </View>
+
+      <Text variant="label" style={styles.blockLabel}>Optional Drama / Film / Anime Info</Text>
+      <View style={{ gap: space.x2 }}>
+        <TextField value={meta.dramaTitle ?? ''} onChangeText={(v) => setMeta({ dramaTitle: v })} placeholder="e.g. Queen of Tears" label="Title" />
+        <View style={{ flexDirection: 'row', gap: space.x2 }}>
+          <View style={{ flex: 1 }}>
+            <TextField value={meta.season ?? ''} onChangeText={(v) => setMeta({ season: v })} placeholder="S1" label="Season" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <TextField value={meta.episode ?? ''} onChangeText={(v) => setMeta({ episode: v })} placeholder="Ep 12" label="Episode" />
+          </View>
+        </View>
+        <TextField value={meta.character ?? ''} onChangeText={(v) => setMeta({ character: v })} placeholder="Character or idol focus" label="Character / Artist" />
       </View>
       <Button label="Done" block size="lg" onPress={onClose} style={styles.doneBtn} />
     </Sheet>
   );
 }
 
-/* ── Nari Cut ────────────────────────────────────────────────────────────── */
-
-interface NariProps extends SheetProps {
-  onGenerated: (p: StudioProject) => void;
-}
-
-export function NariCutSheet({ visible, onClose, project, onGenerated }: NariProps) {
-  const [prompt, setPrompt] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const run = async () => {
-    if (!prompt.trim() || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await generateNariCut({ prompt, base: project });
-      onGenerated(next);
-      onClose();
-      setPrompt('');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Nari could not plan that edit.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Sheet visible={visible} onClose={onClose} title="Nari Cut" subtitle="Nari edits it — you keep the final call">
-      <TextField value={prompt} onChangeText={setPrompt} placeholder="Fast punchy fan edit with neon captions…" multiline multilineHeight={96} label="Describe the cut" />
-      <View style={styles.chipWrap}>
-        {['Punchy reaction edit', 'Slow romantic montage', 'Neon dance hype', 'Tear-jerker trailer'].map((q) => (
-          <Chip key={q} label={q} onPress={() => setPrompt(q)} />
-        ))}
-      </View>
-      {error ? (
-        <Text variant="caption" tone="danger" style={styles.hint}>
-          {error}
-        </Text>
-      ) : null}
-      <Button
-        label={busy ? 'Nari is cutting…' : 'Nari, cut it'}
-        block
-        size="lg"
-        icon="sparkles"
-        loading={busy}
-        disabled={!prompt.trim()}
-        onPress={() => void run()}
-        style={styles.doneBtn}
-      />
-      <Hint>Nari only sees clip lengths and your prompt — never the video bytes. Every decision lands as a normal edit you can tweak.</Hint>
-    </Sheet>
-  );
-}
+export { NariCutSheet } from './NariCutSheet';
 
 /* ── shared styles ───────────────────────────────────────────────────────── */
 
@@ -765,20 +846,49 @@ const styles = StyleSheet.create({
   hint: { marginTop: space.x3, textAlign: 'center' },
   doneBtn: { marginTop: space.x5 },
   blockLabel: { marginTop: space.x4, marginBottom: space.x2 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, marginTop: space.x3 },
   gridCard: {
-    width: '31%',
+    flexGrow: 1,
+    flexBasis: 108,
+    maxWidth: 148,
+    backgroundColor: colors.surface2,
+    borderRadius: radius.sm,
+    borderWidth: 1.5,
+    borderColor: colors.borderSubtle,
+    padding: space.x1 + 2,
+    alignItems: 'center',
+    gap: 6,
+  },
+  animGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, marginTop: space.x2 },
+  animCard: {
+    flexGrow: 1,
+    flexBasis: 160,
+    maxWidth: 210,
     backgroundColor: colors.surface2,
     borderRadius: radius.sm,
     borderWidth: 1.5,
     borderColor: colors.borderSubtle,
     padding: space.x2,
-    alignItems: 'center',
     gap: 6,
   },
-  gridCardActive: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
-  swatch: { width: '100%', height: 40, borderRadius: radius.xs },
+  animPreviewBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  animCardFoot: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  metaText: { fontSize: 10 },
   gridLabel: { textAlign: 'center' },
+  activeEffectsBox: {
+    backgroundColor: colors.surface2,
+    borderRadius: radius.sm,
+    padding: space.x3,
+    gap: space.x3,
+    marginTop: space.x2,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  activeEffectItem: { gap: 4, borderTopWidth: 1, borderColor: colors.borderSubtle, paddingTop: space.x2 },
+  activeEffectHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   list: { gap: space.x2, marginTop: space.x3 },
   row: {
     flexDirection: 'row',
@@ -789,10 +899,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.x3,
     paddingVertical: space.x3,
   },
-  rowActive: { borderWidth: 1.5, borderColor: colors.accent },
   rowBody: { flex: 1, gap: 2 },
   sliderBlock: { marginTop: space.x4, gap: space.x2 },
-  chipRow: { gap: space.x2, paddingVertical: space.x1 },
+  chipRow: { gap: space.x2, paddingVertical: space.x2 },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, marginTop: space.x2 },
   emojiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2 },
   emojiCell: {
@@ -823,7 +932,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  recBtnActive: { backgroundColor: colors.accent },
   recBody: { flex: 1, gap: 2 },
   switchRow: {
     flexDirection: 'row',

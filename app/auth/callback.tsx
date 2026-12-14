@@ -73,7 +73,11 @@ export default function AuthCallback() {
         try {
           window.close();
         } catch {
-          // Popup close can be blocked; fall through to restoring the session in-tab.
+          // Popup close can be blocked; show clean status below if opener handled the code.
+        }
+        if (window.opener && window.opener !== window) {
+          setMessage('Sign-in complete! You can return to the Hallyu tab.');
+          return;
         }
       }
 

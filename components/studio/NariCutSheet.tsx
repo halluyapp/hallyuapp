@@ -1,0 +1,448 @@
+import { Ionicons } from '@expo/vector-icons';
+import React, { useRef, useState } from 'react';
+import { Pressable, StyleSheet, Switch, View } from 'react-native';
+import { colors, radius, space } from '../../constants/theme';
+import { useSeasonal } from '../../lib/seasonal';
+import {
+  applyNariProposal,
+  planNariCut,
+  type NariEditProposal,
+  type NariTurnMessage,
+} from '../../lib/studio/nariCut';
+import { formatDuration, type StudioProject } from '../../lib/studio/project';
+import { Button } from '../ui/Button';
+import { Chip } from '../ui/Chip';
+import { Sheet } from '../ui/Sheet';
+import { Text } from '../ui/Text';
+import { TextField } from '../ui/TextField';
+
+interface Props {
+  visible: boolean;
+  onClose: () => void;
+  project: StudioProject;
+  update?: (fn: (draft: StudioProject) => StudioProject) => void;
+  selectedClipId?: string | null;
+  currentMs?: number;
+  onGenerated: (next: StudioProject) => void;
+}
+
+const QUICK_PROMPTS = [
+  'Punchy fan reaction cut',
+  'Warm K-Drama romance dissolve',
+  'Sync pace with fewer effects',
+  'Neon dance stage hype',
+];
+
+const FOLLOWUP_CHIPS = [
+  'Use fewer effects',
+  'Shorter tighter trim',
+  'Warm nostalgic color look',
+];
+
+/**
+ * Genuine Multimodal Nari Cut Co-Editor:
+ * - Explicit footage inspection consent toggle (real sampled JPEG frames + beat peaks)
+ * - Honest multimodal vs metadata_only reporting
+ * - Proposal review screen with individual per-clip / per-overlay approval toggles
+ * - Explicit opt-in Autopilot toggle + Cancel button + Nari Action Log
+ */
+export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) {
+  useSeasonal();
+  const [prompt, setPrompt] = useState('');
+  const [inspectFootage, setInspectFootage] = useState(true);
+  const [autopilot, setAutopilot] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState('Sampling frames…');
+  const [error, setError] = useState<string | null>(null);
+  const [proposal, setProposal] = useState<NariEditProposal | null>(null);
+  const [approvedClips, setApprovedClips] = useState<Set<string>>(new Set());
+  const [approvedOverlays, setApprovedOverlays] = useState<Set<number>>(new Set());
+  const [applyRatio, setApplyRatio] = useState(true);
+  const [turns, setTurns] = useState<NariTurnMessage[]>([]);
+
+  const abortRef = useRef<AbortController | null>(null);
+
+  const cancel = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setBusy(false);
+    setStage('Cancelled');
+  };
+
+  const runPlan = async (customPrompt?: string) => {
+    const pText = (customPrompt ?? prompt).trim();
+    if (!pText || busy) return;
+    setBusy(true);
+    setError(null);
+    setStage(inspectFootage ? 'Sampling frames from your clips…' : 'Reading timeline metadata…');
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    try {
+      const { proposal: plan } = await planNariCut({
+        prompt: pText,
+        base: project,
+        inspectFootage,
+        history: turns,
+        signal: ctrl.signal,
+        onStage: (s) => setStage(s),
+      });
+
+      const nextClips = new Set(plan.clipDecisions.map((c) => c.clipId));
+      const nextOverlays = new Set(plan.overlayDecisions.map((_, idx) => idx));
+      setTurns((prev) => [
+        ...prev.slice(-4),
+        { role: 'user', content: pText },
+        { role: 'assistant', content: plan.creativeDirection },
+      ]);
+
+      if (autopilot) {
+        const next = applyNariProposal(
+          project,
+          plan,
+          { clips: nextClips, overlays: nextOverlays, applyRatio: true },
+          'autopilot',
+          pText,
+        );
+        onGenerated(next);
+        setProposal(null);
+        onClose();
+        return;
+      }
+
+      setProposal(plan);
+      setApprovedClips(nextClips);
+      setApprovedOverlays(nextOverlays);
+      setApplyRatio(true);
+    } catch (e) {
+      if ((e as { name?: string })?.name === 'AbortError' || String(e).includes('Cancelled')) {
+        setError('Nari request cancelled.');
+      } else {
+        setError(e instanceof Error ? e.message : 'Nari could not build an edit plan.');
+      }
+    } finally {
+      setBusy(false);
+      abortRef.current = null;
+    }
+  };
+
+  const applySelected = () => {
+    if (!proposal) return;
+    const next = applyNariProposal(
+      project,
+      proposal,
+      { clips: approvedClips, overlays: approvedOverlays, applyRatio },
+      'review',
+      prompt || proposal.title,
+    );
+    onGenerated(next);
+    setProposal(null);
+    setPrompt('');
+    onClose();
+  };
+
+  const toggleClipApproval = (clipId: string) => {
+    setApprovedClips((prev) => {
+      const next = new Set(prev);
+      if (next.has(clipId)) next.delete(clipId);
+      else next.add(clipId);
+      return next;
+    });
+  };
+
+  const toggleOverlayApproval = (idx: number) => {
+    setApprovedOverlays((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+
+  const recentLogs = project.nariHistory ?? [];
+
+  return (
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      title="Nari Cut"
+      subtitle={proposal ? 'Review every proposed cut before applying' : 'Multimodal co-editor · you keep final approval'}
+      detent="full"
+      scroll
+    >
+      {proposal ? (
+        <>
+          {/* Analysis mode & compatibility */}
+          <View style={[styles.modeBanner, { borderColor: proposal.analysisMode === 'multimodal' ? colors.success : colors.warning }]}>
+            <Ionicons
+              name={proposal.analysisMode === 'multimodal' ? 'eye-outline' : 'document-text-outline'}
+              size={18}
+              color={proposal.analysisMode === 'multimodal' ? colors.success : colors.warning}
+            />
+            <View style={{ flex: 1 }}>
+              <Text variant="label">
+                {proposal.analysisMode === 'multimodal'
+                  ? `Multimodal · Inspected ${proposal.sampledFrameCount} sampled frames`
+                  : 'Metadata-only plan (no video frames read)'}
+              </Text>
+              {proposal.unavailableReason ? (
+                <Text variant="caption" tone="secondary">{proposal.unavailableReason}</Text>
+              ) : null}
+            </View>
+          </View>
+
+          <View style={styles.summaryCard}>
+            <Text variant="titleSmall">{proposal.title}</Text>
+            <Text variant="bodySmall" tone="secondary">{proposal.creativeDirection}</Text>
+            <View style={styles.metaRow}>
+              <Text variant="caption" tone="tertiary">Target {formatDuration(proposal.targetDurationMs)}</Text>
+              <Text variant="caption" tone="tertiary">·</Text>
+              <Text variant="caption" tone="tertiary">Ratio {proposal.ratio}</Text>
+            </View>
+            <Pressable onPress={() => setApplyRatio((v) => !v)} style={styles.checkRow}>
+              <Ionicons name={applyRatio ? 'checkbox' : 'square-outline'} size={18} color={colors.accent} />
+              <Text variant="caption">Switch canvas ratio to {proposal.ratio}</Text>
+            </Pressable>
+          </View>
+
+          {proposal.unsupportedOps.length > 0 ? (
+            <View style={styles.warnBox}>
+              <Text variant="label" tone="warm">Adjusted / Unsupported Requests</Text>
+              {proposal.unsupportedOps.map((u, i) => (
+                <Text key={i} variant="caption" tone="secondary">• {u}</Text>
+              ))}
+            </View>
+          ) : null}
+
+          {proposal.compatibilityNotes.length > 0 ? (
+            <View style={styles.warnBox}>
+              <Text variant="label">Engine Compatibility Notes</Text>
+              {proposal.compatibilityNotes.map((n, i) => (
+                <Text key={i} variant="caption" tone="secondary">• {n}</Text>
+              ))}
+            </View>
+          ) : null}
+
+          <Text variant="label" style={styles.secTitle}>
+            Clip Changes ({approvedClips.size}/{proposal.clipDecisions.length} selected)
+          </Text>
+          {proposal.clipDecisions.map((d) => {
+            const on = approvedClips.has(d.clipId);
+            return (
+              <Pressable
+                key={d.clipId}
+                onPress={() => toggleClipApproval(d.clipId)}
+                style={[styles.decCard, on && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
+              >
+                <View style={styles.decHead}>
+                  <Ionicons name={on ? 'checkbox' : 'square-outline'} size={18} color={on ? colors.accent : colors.textTertiary} />
+                  <Text variant="label" style={{ flex: 1 }}>Clip {d.index + 1}</Text>
+                  <Text variant="caption" tone="tertiary">{d.confidence} confidence</Text>
+                </View>
+                <Text variant="caption" tone="secondary">{d.reason}</Text>
+                <Text variant="caption" tone="tertiary">
+                  {[
+                    d.inMs !== undefined && d.outMs !== undefined ? `Trim ${d.inMs}–${d.outMs}ms` : null,
+                    d.speed ? `${d.speed}×` : null,
+                    d.filterId ? `Filter: ${d.filterId}` : null,
+                    d.effects?.length ? `FX: ${d.effects.join(', ')}` : null,
+                    d.transitionOut ? `Join: ${d.transitionOut.id}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || 'No parameter change'}
+                </Text>
+              </Pressable>
+            );
+          })}
+
+          {proposal.overlayDecisions.length > 0 ? (
+            <>
+              <Text variant="label" style={styles.secTitle}>
+                Overlays & Captions ({approvedOverlays.size}/{proposal.overlayDecisions.length})
+              </Text>
+              {proposal.overlayDecisions.map((o, idx) => {
+                const on = approvedOverlays.has(idx);
+                return (
+                  <Pressable
+                    key={`${o.text}-${idx}`}
+                    onPress={() => toggleOverlayApproval(idx)}
+                    style={[styles.decCard, on && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
+                  >
+                    <View style={styles.decHead}>
+                      <Ionicons name={on ? 'checkbox' : 'square-outline'} size={18} color={on ? colors.accent : colors.textTertiary} />
+                      <Text variant="label" numberOfLines={1} style={{ flex: 1 }}>
+                        “{o.text}”
+                      </Text>
+                      <Text variant="caption" tone="tertiary">{formatDuration(o.startMs)}</Text>
+                    </View>
+                    <Text variant="caption" tone="secondary">{o.reason}</Text>
+                  </Pressable>
+                );
+              })}
+            </>
+          ) : null}
+
+          {/* Follow-up refinement */}
+          <Text variant="label" style={styles.secTitle}>Refine Before Applying</Text>
+          <View style={styles.chipWrap}>
+            {FOLLOWUP_CHIPS.map((c) => (
+              <Chip key={c} label={c} onPress={() => void runPlan(c)} />
+            ))}
+          </View>
+
+          <View style={styles.actionRow}>
+            <Button label="Discard" variant="ghost" onPress={() => setProposal(null)} style={{ flex: 1 }} />
+            <Button
+              label={`Apply Selected (${approvedClips.size + approvedOverlays.size})`}
+              icon="checkmark"
+              onPress={applySelected}
+              style={{ flex: 2 }}
+            />
+          </View>
+        </>
+      ) : (
+        <>
+          <TextField
+            value={prompt}
+            onChangeText={setPrompt}
+            placeholder="Describe pacing, vibe, captions, or beat sync…"
+            multiline
+            multilineHeight={92}
+            label="Creative Direction"
+          />
+
+          <View style={styles.chipWrap}>
+            {QUICK_PROMPTS.map((q) => (
+              <Chip key={q} label={q} onPress={() => setPrompt(q)} />
+            ))}
+          </View>
+
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text variant="label">Inspect Sampled Clip Frames</Text>
+              <Text variant="caption" tone="secondary">
+                Extracts up to 4 lightweight frames + audio beats so Nari sees your actual footage.
+              </Text>
+            </View>
+            <Switch value={inspectFootage} onValueChange={setInspectFootage} trackColor={{ true: colors.accent }} />
+          </View>
+
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text variant="label">Continue without approval (Autopilot)</Text>
+              <Text variant="caption" tone="secondary">
+                Off by default: review every cut first. Turn on to apply directly with undo support.
+              </Text>
+            </View>
+            <Switch value={autopilot} onValueChange={setAutopilot} trackColor={{ true: colors.accent }} />
+          </View>
+
+          {busy ? (
+            <View style={styles.busyBox}>
+              <Text variant="label">{stage}</Text>
+              <Button label="Cancel" variant="ghost" size="sm" onPress={cancel} />
+            </View>
+          ) : null}
+
+          {error ? (
+            <Text variant="caption" tone="danger" style={{ marginTop: space.x2 }}>
+              {error}
+            </Text>
+          ) : null}
+
+          <Button
+            label={busy ? 'Planning…' : autopilot ? 'Plan & Apply (Autopilot)' : 'Plan Edit for Review'}
+            block
+            size="lg"
+            icon="sparkles"
+            loading={busy}
+            disabled={!prompt.trim() || busy}
+            onPress={() => void runPlan()}
+            style={{ marginTop: space.x4 }}
+          />
+
+          {recentLogs.length > 0 ? (
+            <View style={styles.logBox}>
+              <Text variant="caption" tone="tertiary" style={{ fontWeight: '700' }}>Recent Nari Actions</Text>
+              {recentLogs.slice(0, 4).map((l) => (
+                <Text key={l.id} variant="caption" tone="secondary" numberOfLines={1}>
+                  • [{l.analysisMode === 'multimodal' ? 'Vision' : 'Meta'}] {l.summary} — “{l.prompt}”
+                </Text>
+              ))}
+            </View>
+          ) : null}
+        </>
+      )}
+    </Sheet>
+  );
+}
+
+const styles = StyleSheet.create({
+  modeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    borderWidth: 1,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface2,
+    padding: space.x3,
+    marginBottom: space.x3,
+  },
+  summaryCard: {
+    backgroundColor: colors.surface2,
+    borderRadius: radius.sm,
+    padding: space.x3,
+    gap: 6,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  metaRow: { flexDirection: 'row', gap: 6 },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
+  warnBox: {
+    marginTop: space.x2,
+    backgroundColor: colors.surface2,
+    borderRadius: radius.sm,
+    padding: space.x3,
+    gap: 3,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  secTitle: { marginTop: space.x3, marginBottom: space.x2 },
+  decCard: {
+    backgroundColor: colors.surface2,
+    borderWidth: 1.5,
+    borderColor: colors.borderSubtle,
+    borderRadius: radius.sm,
+    padding: space.x3,
+    gap: 4,
+    marginBottom: space.x2,
+  },
+  decHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, marginTop: space.x2 },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
+    backgroundColor: colors.surface2,
+    borderRadius: radius.sm,
+    padding: space.x3,
+    marginTop: space.x3,
+  },
+  busyBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface2,
+    borderRadius: radius.sm,
+    padding: space.x3,
+    marginTop: space.x3,
+  },
+  actionRow: { flexDirection: 'row', gap: space.x2, marginTop: space.x4 },
+  logBox: {
+    marginTop: space.x4,
+    backgroundColor: colors.surface2,
+    borderRadius: radius.sm,
+    padding: space.x3,
+    gap: 4,
+  },
+});

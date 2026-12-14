@@ -98,7 +98,8 @@ export default function RootLayout() {
           .then((regs) => Promise.all(regs.map((r) => r.unregister())))
           .catch(() => {});
       } else {
-        const basePath = (process.env.EXPO_PUBLIC_BASE_PATH ?? '').trim().replace(/\/$/, '');
+        const rawBasePath = (process.env.EXPO_PUBLIC_BASE_PATH ?? '').trim().replace(/\/$/, '');
+        const basePath = rawBasePath.startsWith('/') ? rawBasePath : '';
         const swUrl = `${basePath}/sw.js`;
         navigator.serviceWorker
           .register(swUrl, { scope: `${basePath}/`, updateViaCache: 'none' })

@@ -1,16 +1,13 @@
 /**
- * Hallyu Cut — the StudioProject model and its pure timeline math.
+ * Hallyu Cut — StudioProject v2 model & deterministic timeline math.
  *
- * One JSON document is the whole edit: clips, overlays, audio, export settings. Every
- * consumer (preview, export engines, Nari Cut, drafts) reads this same structure, and all
- * timing decisions come from the functions below so preview and export can never disagree.
- *
- * Product rules encoded here:
- *   • There is NO duration cap on a cut — length is governed only by the physical limits
- *     (the 100 MB storage ceiling and the member's monthly byte budget), never by an
- *     arbitrary seconds limit.
- *   • Watermark defaults ON, CapCut-style: a corner mark plus an optional branded outro card.
+ * One serialisable JSON document is the entire edit: clips, overlays, captions,
+ * audio tracks, canvas background, masks, keyframes, template provenance, and
+ * Nari action history. Preview, timeline, export engines, and drafts all consume
+ * these exact pure functions so preview and export never disagree.
  */
+
+import type { BlendMode, MaskShape, SpeedPoint } from './registry';
 
 export type StudioRatio = '9:16' | '1:1' | '4:5' | '16:9';
 
@@ -25,41 +22,91 @@ export const SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
 export interface GradeParams {
   /** -100..100 */
   exposure: number;
+  /** -100..100 */
+  brightness?: number;
   contrast: number;
   saturation: number;
   /** -100 (cool) .. 100 (warm) */
   temperature: number;
   tint: number;
+  /** -100..100 */
+  highlights?: number;
+  shadows?: number;
+  whites?: number;
+  blacks?: number;
+  /** 0..100 */
+  sharpen?: number;
   /** 0..100 */
   vignette: number;
   grain: number;
   /** 0..100 lifted blacks / milky film look */
   fade: number;
+  /** -180..180 optional hue rotation */
+  hslShift?: number;
 }
 
 export const NEUTRAL_GRADE: GradeParams = {
   exposure: 0,
+  brightness: 0,
   contrast: 0,
   saturation: 0,
   temperature: 0,
   tint: 0,
+  highlights: 0,
+  shadows: 0,
+  whites: 0,
+  blacks: 0,
+  sharpen: 0,
   vignette: 0,
   grain: 0,
   fade: 0,
+  hslShift: 0,
 };
+
+export interface ClipCrop {
+  /** Normalized 0..1 sub-rect of the source frame. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ClipMask {
+  shape: MaskShape;
+  /** Normalized center (0..1). */
+  x: number;
+  y: number;
+  /** Normalized width & height (0..1). */
+  w: number;
+  h: number;
+  /** Degrees */
+  rotation: number;
+  /** Softness 0..100 */
+  feather: number;
+  invert: boolean;
+}
+
+export type ClipFitMode = 'cover' | 'contain' | 'fill';
 
 export interface ClipModel {
   id: string;
-  /** Local file URI (native) or blob:/http URL (web) — never uploaded raw. */
+  /** Local file URI (native) or blob:/http URL (web). */
   uri: string;
-  /** Still image presented as a Ken Burns slide (gallery photos). */
+  label?: string;
+  /** Still image presented as a slide / Ken Burns frame. */
   still?: boolean;
+  /** Flagged if local file or blob URL becomes unreachable and needs relink. */
+  missing?: boolean;
   sourceDurationMs: number;
   /** Trim window inside the source. */
   inMs: number;
   outMs: number;
-  /** 0.25–4×. */
+  /** 0.25–4× constant speed multiplier. */
   speed: number;
+  /** Optional velocity speed-ramp curve across the source window. */
+  speedRamp?: { presetId: string; points: SpeedPoint[] } | null;
+  reverse?: boolean;
+  preservePitch?: boolean;
   /** 0..1 of source audio. */
   volume: number;
   muted: boolean;
@@ -69,18 +116,31 @@ export interface ClipModel {
   grade: GradeParams | null;
   /** Effect ids active across this clip. */
   effects: string[];
+  /** Per-effect adjustable parameter values (e.g. intensity, speed). */
+  effectParams?: Record<string, Record<string, number>>;
   rotate: 0 | 90 | 180 | 270;
   flipH: boolean;
   flipV: boolean;
+  fitMode?: ClipFitMode;
+  crop?: ClipCrop | null;
+  /** Normalized pan (-0.5..0.5) & zoom scale (0.25..3) on stage. */
+  tx?: number;
+  ty?: number;
+  scale?: number;
+  opacity?: number;
+  fadeInMs?: number;
+  fadeOutMs?: number;
   /** Ken Burns zoom, timeline-normalized: start/end scale (1 = fit). */
   kenBurns: { from: number; to: number } | null;
   /** Transition INTO the next clip (null/undefined = hard cut). */
-  transitionOut: { id: string; durationMs: number } | null;
-  /** Chroma key (green/blue screen) — rendered by the native engine; preview best-effort. */
-  chromaKey?: { on: boolean; color: string; tolerance: number } | null;
+  transitionOut: { id: string; durationMs: number; intensity?: number } | null;
+  mask?: ClipMask | null;
+  blendMode?: BlendMode;
+  /** Chroma key (green/blue screen). */
+  chromaKey?: { on: boolean; color: string; tolerance: number; edgeSoftness?: number; spill?: number } | null;
 }
 
-export type KeyframeEase = 'linear' | 'smooth' | 'snap';
+export type KeyframeEase = 'linear' | 'ease-in' | 'ease-out' | 'smooth' | 'snap';
 
 export interface OverlayKeyframe {
   /** Absolute ms from project start. */
@@ -98,17 +158,33 @@ export interface OverlayStyle {
   color: string;
   fontSize: number;
   weight: '400' | '500' | '600' | '700' | '800';
+  fontFamily?: string;
+  gradientTo?: string;
   stroke?: string;
   strokeWidth?: number;
   shadow?: boolean;
   italic?: boolean;
   boxColor?: string | null;
+  padding?: number;
+  letterSpacing?: number;
+  lineHeight?: number;
+  maxWidth?: number;
   align: 'left' | 'center' | 'right';
 }
 
+export interface CaptionWord {
+  word: string;
+  startMs: number;
+  endMs: number;
+}
+
+export type OverlayKind = 'text' | 'sticker' | 'image' | 'video' | 'shape' | 'caption';
+export type ShapeKind = 'rect' | 'circle' | 'pill' | 'arrow' | 'bubble' | 'frame';
+export type PipLayoutMode = 'free' | 'pip-tr' | 'pip-tl' | 'pip-br' | 'pip-bl' | 'split-h' | 'split-v';
+
 export interface OverlayModel {
   id: string;
-  kind: 'text' | 'sticker';
+  kind: OverlayKind;
   /** Timeline window. */
   startMs: number;
   endMs: number;
@@ -118,8 +194,23 @@ export interface OverlayModel {
   scale: number;
   rotation: number;
   opacity: number;
+  layer?: number;
+  hidden?: boolean;
+  locked?: boolean;
   text?: string;
   emoji?: string;
+  /** Media overlay URI (image or video PiP/split-screen). */
+  uri?: string;
+  sourceInMs?: number;
+  sourceDurationMs?: number;
+  layoutMode?: PipLayoutMode;
+  /** Graphic shape kind & appearance. */
+  shape?: ShapeKind;
+  shapeColor?: string;
+  shapeBorder?: string;
+  /** Caption speaker label & per-word karaoke timings. */
+  speaker?: string;
+  words?: CaptionWord[];
   style?: OverlayStyle;
   entrance?: { type: string; durationMs: number } | null;
   exit?: { type: string; durationMs: number } | null;
@@ -134,26 +225,86 @@ export interface AudioTrackModel {
   uri: string;
   label: string;
   startMs: number;
+  /** Trim offset inside audio source (ms). */
+  inMs?: number;
   sourceDurationMs: number;
-  /** Span of the source used, starting at 0. */
+  /** Span of audio placed on the timeline (ms). */
   durationMs: number;
   volume: number;
+  muted?: boolean;
   fadeInMs: number;
   fadeOutMs: number;
   loop: boolean;
+  /** Reduce music volume when voiceover/dialogue plays. */
+  ducking?: boolean;
+  /** Pitch shift multiplier (0.75..1.5), best-effort per engine. */
+  pitch?: number;
+  sfxCategory?: string;
+  beatMarkersMs?: number[];
+  sourceAttrib?: string;
+}
+
+export interface CanvasBackground {
+  type: 'solid' | 'gradient' | 'blur' | 'image';
+  color?: string;
+  color2?: string;
+  angle?: number;
+  uri?: string;
+}
+
+export interface TrackSettings {
+  lockedTracks?: ('video' | 'overlay' | 'audio')[];
+  mutedTracks?: ('video' | 'audio')[];
+  hiddenTracks?: ('overlay')[];
+}
+
+export interface MediaAssetRef {
+  id: string;
+  uri: string;
+  name?: string;
+  still?: boolean;
+  durationMs?: number;
+  missing?: boolean;
+}
+
+export interface HallyuMeta {
+  world?: string;
+  dramaTitle?: string;
+  season?: string;
+  episode?: string;
+  character?: string;
+  captionDraft?: string;
+}
+
+export interface NariActionLogEntry {
+  id: string;
+  at: number;
+  prompt: string;
+  mode: 'review' | 'autopilot';
+  summary: string;
+  analysisMode: 'multimodal' | 'metadata_only';
+  status: 'applied' | 'undone' | 'cancelled' | 'error';
 }
 
 export interface StudioProject {
-  v: 1;
-  /** Cut name shown in the editor header ("Untitled Cut" by default). */
+  /** Schema version (1 = legacy, 2 = full Hallyu Cut). */
+  v: 1 | 2;
+  id?: string;
   name?: string;
   ratio: StudioRatio;
   quality: '720p' | '1080p';
-  fps: 30;
-  /** CapCut-style: burned corner mark during playback. */
+  fps: 24 | 30 | 60;
+  /** Optional Hallyu corner mark — off by default for general projects (§23). */
   watermark: boolean;
-  /** Branded outro card at the end. */
+  /** Optional branded outro card — off by default unless user enables it. */
   outro: boolean;
+  templateId?: string | null;
+  previewQuality?: 'full' | 'proxy';
+  background?: CanvasBackground;
+  tracks?: TrackSettings;
+  mediaPool?: MediaAssetRef[];
+  hallyuMeta?: HallyuMeta | null;
+  nariHistory?: NariActionLogEntry[];
   clips: ClipModel[];
   overlays: OverlayModel[];
   audio: AudioTrackModel[];
@@ -168,12 +319,21 @@ export function uid(prefix = 'c'): string {
 export function emptyProject(): StudioProject {
   const now = Date.now();
   return {
-    v: 1,
+    v: 2,
+    id: uid('proj'),
+    name: 'Untitled Cut',
     ratio: '9:16',
     quality: '1080p',
     fps: 30,
-    watermark: true,
-    outro: true,
+    watermark: false,
+    outro: false,
+    templateId: null,
+    previewQuality: 'full',
+    background: { type: 'solid', color: '#000000' },
+    tracks: { lockedTracks: [], mutedTracks: [], hiddenTracks: [] },
+    mediaPool: [],
+    hallyuMeta: null,
+    nariHistory: [],
     clips: [],
     overlays: [],
     audio: [],
@@ -182,7 +342,80 @@ export function emptyProject(): StudioProject {
   };
 }
 
-/** Output pixel size for a ratio/quality pair. Master canvas is always portrait-based. */
+/** Upgrade v1 or partial draft JSON safely into a complete StudioProject v2. */
+export function migrateProject(raw: unknown): StudioProject {
+  if (!raw || typeof raw !== 'object') return emptyProject();
+  const src = raw as Partial<StudioProject>;
+  const base = emptyProject();
+  const clips: ClipModel[] = Array.isArray(src.clips)
+    ? src.clips.map((c) => ({
+        ...c,
+        speed: Number.isFinite(c.speed) && c.speed > 0 ? c.speed : 1,
+        volume: Number.isFinite(c.volume) ? Math.min(1, Math.max(0, c.volume)) : 1,
+        muted: Boolean(c.muted),
+        filterId: typeof c.filterId === 'string' ? c.filterId : 'none',
+        grade: c.grade ? { ...NEUTRAL_GRADE, ...c.grade } : null,
+        effects: Array.isArray(c.effects) ? [...c.effects] : [],
+        rotate: c.rotate === 90 || c.rotate === 180 || c.rotate === 270 ? c.rotate : 0,
+        flipH: Boolean(c.flipH),
+        flipV: Boolean(c.flipV),
+        fitMode: c.fitMode ?? 'cover',
+        opacity: c.opacity ?? 1,
+        kenBurns: c.kenBurns ?? null,
+        transitionOut: c.transitionOut ?? null,
+      }))
+    : [];
+
+  const overlays: OverlayModel[] = Array.isArray(src.overlays)
+    ? src.overlays.map((o) => ({
+        ...o,
+        kind: o.kind ?? 'text',
+        opacity: o.opacity ?? 1,
+        scale: o.scale ?? 1,
+        rotation: o.rotation ?? 0,
+      }))
+    : [];
+
+  const audio: AudioTrackModel[] = Array.isArray(src.audio)
+    ? src.audio.map((a) => ({
+        ...a,
+        inMs: a.inMs ?? 0,
+        volume: Number.isFinite(a.volume) ? Math.min(1, Math.max(0, a.volume)) : 0.75,
+        fadeInMs: a.fadeInMs ?? 0,
+        fadeOutMs: a.fadeOutMs ?? 0,
+        loop: Boolean(a.loop),
+      }))
+    : [];
+
+  return {
+    ...base,
+    ...src,
+    v: 2,
+    id: src.id || base.id,
+    name: src.name || 'Untitled Cut',
+    ratio: src.ratio === '1:1' || src.ratio === '4:5' || src.ratio === '16:9' ? src.ratio : '9:16',
+    quality: src.quality === '720p' ? '720p' : '1080p',
+    fps: src.fps === 24 || src.fps === 60 ? src.fps : 30,
+    // Preserve explicit legacy watermark/outro values on existing v1 projects
+    watermark: typeof src.watermark === 'boolean' ? src.watermark : false,
+    outro: typeof src.outro === 'boolean' ? src.outro : false,
+    background: src.background ?? base.background,
+    tracks: {
+      lockedTracks: src.tracks?.lockedTracks ?? [],
+      mutedTracks: src.tracks?.mutedTracks ?? [],
+      hiddenTracks: src.tracks?.hiddenTracks ?? [],
+    },
+    mediaPool: Array.isArray(src.mediaPool) ? src.mediaPool : [],
+    nariHistory: Array.isArray(src.nariHistory) ? src.nariHistory : [],
+    clips,
+    overlays,
+    audio,
+    createdAt: src.createdAt ?? base.createdAt,
+    updatedAt: src.updatedAt ?? base.updatedAt,
+  };
+}
+
+/** Output pixel size for a ratio/quality pair. */
 export function canvasSize(project: StudioProject): { width: number; height: number } {
   const long = project.quality === '720p' ? 1280 : 1920;
   switch (project.ratio) {
@@ -197,9 +430,48 @@ export function canvasSize(project: StudioProject): { width: number; height: num
   }
 }
 
-/** Playback duration of one clip after its speed multiplier. */
+/* ── Speed curves & clip duration ────────────────────────────────────────── */
+
+function sampleCurveSpeed(points: SpeedPoint[], u: number): number {
+  if (points.length === 0) return 1;
+  const sorted = [...points].sort((a, b) => a.t - b.t);
+  if (u <= sorted[0]!.t) return Math.max(0.25, sorted[0]!.speed);
+  if (u >= sorted[sorted.length - 1]!.t) return Math.max(0.25, sorted[sorted.length - 1]!.speed);
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i]!;
+    const b = sorted[i + 1]!;
+    if (u >= a.t && u <= b.t) {
+      const span = Math.max(1e-6, b.t - a.t);
+      const frac = (u - a.t) / span;
+      return Math.max(0.25, a.speed + (b.speed - a.speed) * frac);
+    }
+  }
+  return 1;
+}
+
+const RAMP_STEPS = 32;
+
+export function effectiveSpeedAt(clip: ClipModel, normalizedProgress: number): number {
+  const pts = clip.speedRamp?.points;
+  if (!pts || pts.length < 2) return clip.speed;
+  const u = Math.max(0, Math.min(1, normalizedProgress));
+  return sampleCurveSpeed(pts, u);
+}
+
+/** Playback duration of one clip after constant speed or velocity speed-ramp integration. */
 export function clipDurationMs(clip: ClipModel): number {
-  return Math.max(1, Math.round((clip.outMs - clip.inMs) / clip.speed));
+  const sourceSpan = Math.max(1, clip.outMs - clip.inMs);
+  const pts = clip.speedRamp?.points;
+  if (!pts || pts.length < 2) {
+    return Math.max(1, Math.round(sourceSpan / Math.max(0.25, clip.speed)));
+  }
+  const du = 1 / RAMP_STEPS;
+  let total = 0;
+  for (let i = 0; i < RAMP_STEPS; i++) {
+    const s = sampleCurveSpeed(pts, (i + 0.5) * du);
+    total += (sourceSpan * du) / s;
+  }
+  return Math.max(1, Math.round(total));
 }
 
 export interface TimelineWindow {
@@ -209,7 +481,7 @@ export interface TimelineWindow {
   startMs: number;
   durationMs: number;
   /** Transition INTO this clip from the previous one, if any. */
-  transitionIn: { id: string; durationMs: number } | null;
+  transitionIn: { id: string; durationMs: number; intensity?: number } | null;
 }
 
 export interface Timeline {
@@ -224,7 +496,7 @@ export interface Timeline {
 export function buildTimeline(project: StudioProject): Timeline {
   const windows: TimelineWindow[] = [];
   let cursor = 0;
-  let prevTransition: { id: string; durationMs: number } | null = null;
+  let prevTransition: { id: string; durationMs: number; intensity?: number } | null = null;
   project.clips.forEach((clip, index) => {
     const durationMs = clipDurationMs(clip);
     const overlap = prevTransition ? Math.min(prevTransition.durationMs, Math.floor(durationMs * 0.4)) : 0;
@@ -240,9 +512,60 @@ export function totalDurationMs(project: StudioProject): number {
   return buildTimeline(project).totalMs;
 }
 
-/** Source time (ms) a clip should show at a given timeline position. */
+/** Source time (ms) a clip should show at a given timeline offset within the clip. */
 export function sourceTimeAt(clip: ClipModel, elapsedInClipMs: number): number {
-  return Math.min(clip.outMs, clip.inMs + elapsedInClipMs * clip.speed);
+  const sourceSpan = Math.max(1, clip.outMs - clip.inMs);
+  const pts = clip.speedRamp?.points;
+  let forwardOffset = 0;
+
+  if (!pts || pts.length < 2) {
+    forwardOffset = Math.min(sourceSpan, Math.max(0, elapsedInClipMs * clip.speed));
+  } else {
+    const du = 1 / RAMP_STEPS;
+    let remaining = Math.max(0, elapsedInClipMs);
+    let srcProgress = 0;
+    for (let i = 0; i < RAMP_STEPS; i++) {
+      const s = sampleCurveSpeed(pts, (i + 0.5) * du);
+      const stepOutMs = (sourceSpan * du) / s;
+      if (remaining <= stepOutMs) {
+        srcProgress += du * (remaining / stepOutMs);
+        remaining = 0;
+        break;
+      }
+      remaining -= stepOutMs;
+      srcProgress += du;
+    }
+    if (remaining > 0) srcProgress = 1;
+    forwardOffset = Math.min(sourceSpan, Math.max(0, srcProgress * sourceSpan));
+  }
+
+  return clip.reverse
+    ? Math.max(clip.inMs, clip.outMs - forwardOffset)
+    : Math.min(clip.outMs, clip.inMs + forwardOffset);
+}
+
+/** Convert a source timestamp inside `clip` back to elapsed playback ms. */
+export function timelineMsForSourceTime(clip: ClipModel, sourceMs: number): number {
+  const clamped = Math.min(clip.outMs, Math.max(clip.inMs, sourceMs));
+  const targetRatio = (clamped - clip.inMs) / Math.max(1, clip.outMs - clip.inMs);
+  const pts = clip.speedRamp?.points;
+  if (!pts || pts.length < 2) {
+    return (clamped - clip.inMs) / Math.max(0.25, clip.speed);
+  }
+  const sourceSpan = Math.max(1, clip.outMs - clip.inMs);
+  const du = 1 / RAMP_STEPS;
+  let outMs = 0;
+  for (let i = 0; i < RAMP_STEPS; i++) {
+    const startU = i * du;
+    const endU = (i + 1) * du;
+    const s = sampleCurveSpeed(pts, (i + 0.5) * du);
+    if (targetRatio <= endU) {
+      outMs += (sourceSpan * Math.max(0, targetRatio - startU)) / s;
+      break;
+    }
+    outMs += (sourceSpan * du) / s;
+  }
+  return outMs;
 }
 
 export interface ProjectIssue {
@@ -258,9 +581,12 @@ export function validateProject(project: StudioProject): ProjectIssue[] {
   const issues: ProjectIssue[] = [];
   if (project.clips.length === 0) issues.push({ level: 'error', message: 'Add at least one clip.' });
   for (const [i, clip] of project.clips.entries()) {
+    if (clip.missing) issues.push({ level: 'error', message: `Clip ${i + 1} source media is missing — relink it before exporting.` });
     if (clip.outMs - clip.inMs < 200) issues.push({ level: 'error', message: `Clip ${i + 1} is too short after trimming.` });
     if (clip.outMs > clip.sourceDurationMs + 50) issues.push({ level: 'error', message: `Clip ${i + 1} trims past its end.` });
-    if (!(SPEEDS as readonly number[]).includes(clip.speed)) issues.push({ level: 'error', message: `Clip ${i + 1} has an unsupported speed.` });
+    if (!clip.speedRamp && !(SPEEDS as readonly number[]).includes(clip.speed)) {
+      issues.push({ level: 'error', message: `Clip ${i + 1} has an unsupported speed.` });
+    }
     if (clip.transitionOut && clip.transitionOut.durationMs > 0) {
       const cap = Math.floor(clipDurationMs(clip) * 0.4);
       if (clip.transitionOut.durationMs > cap) {
@@ -289,10 +615,6 @@ export interface BudgetReport {
   nearLimit: boolean;
 }
 
-/**
- * Estimate the exported file size from the timeline length and quality ladder.
- * This — not a seconds cap — is what bounds a cut.
- */
 export function estimateExportBytes(project: StudioProject): BudgetReport {
   const seconds = totalDurationMs(project) / 1000;
   const video = BITRATE_BPS[project.quality] * seconds;
@@ -306,7 +628,7 @@ export function estimateExportBytes(project: StudioProject): BudgetReport {
   };
 }
 
-/** Human duration, m:ss (or h:mm:ss for long cuts — no cap, remember). */
+/** Human duration, m:ss (or h:mm:ss for long cuts). */
 export function formatDuration(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
   const h = Math.floor(total / 3600);

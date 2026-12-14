@@ -4,6 +4,8 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, space } from '../../constants/theme';
 import type { OperatorActiveModelInfo, OperatorModelOption } from '../../lib/api/operator';
+import { withAlpha } from '../../lib/motion';
+import { useSeasonal } from '../../lib/seasonal';
 import { Sheet } from '../ui/Sheet';
 import { Text } from '../ui/Text';
 
@@ -27,6 +29,7 @@ export function AiModelSelectorSheet({
   onSelect: (provider: string, model: string) => void;
 }) {
   const insets = useSafeAreaInsets();
+  useSeasonal();
 
   return (
     <Sheet
@@ -105,7 +108,10 @@ export function AiModelSelectorSheet({
                         onPress={() => onSelect(opt.provider, mod)}
                         accessibilityRole="button"
                         accessibilityState={{ selected: isCurrent }}
-                        style={[styles.modelRow, isCurrent && styles.modelRowSelected]}
+                        style={[
+                          styles.modelRow,
+                          isCurrent && { borderColor: colors.accent, backgroundColor: withAlpha(colors.accent, 0.08) },
+                        ]}
                       >
                         <View style={{ flex: 1, gap: 2 }}>
                           <Text variant="bodySmall" style={{ fontWeight: isCurrent ? '700' : '500' }}>
@@ -117,7 +123,7 @@ export function AiModelSelectorSheet({
                           </Text>
                         </View>
                         {isCurrent ? (
-                          <View style={styles.activeTag}>
+                          <View style={[styles.activeTag, { backgroundColor: colors.accentSoft }]}>
                             <Text variant="caption" style={{ color: colors.accentText, fontWeight: '700', fontSize: 11 }}>
                               ACTIVE
                             </Text>

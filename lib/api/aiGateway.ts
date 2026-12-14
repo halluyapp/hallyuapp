@@ -1,21 +1,11 @@
-// Raw AI providers in-app, through Rork's Vercel AI Gateway proxy.
-//
-// Base: `${EXPO_PUBLIC_TOOLKIT_URL}/v2/vercel` (OpenAI-compatible paths as on
-// ai-gateway.vercel.sh). Bearer: EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY — safe to
-// hold in the app bundle because Rork injects delegated auth for this project.
-//
-// Error rules (never retried): 401, 402 INSUFFICIENT_BALANCE, 413
-// FUNCTION_PAYLOAD_TOO_LARGE. 429 counts per project: honor `Retry-After`.
-// 5xx and network faults: at most 2 retries. One `idempotency-key` per user
-// action, made once before the loop.
+// All Nari AI requests flow through `operator-voice` (Direct Google Gemini default ->
+// Coarena automatic fallback) using server-side credentials.
+// Error rules (never retried): 401, 402, 413.
+// 429 honors `Retry-After`. 5xx and network faults: at most 2 retries.
 
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from '../../constants/keys';
 import { createSseParser, deltaFromPayload, summarizeToolEventsFallback } from '../ai/parsers';
 import { ensureBackendSessionToken } from './client';
-
-const TOOLKIT_URL = process.env.EXPO_PUBLIC_TOOLKIT_URL || 'https://toolkit.rork.com';
-const BASE = `${TOOLKIT_URL}/v2/vercel`;
-const API_KEY = process.env.EXPO_PUBLIC_RORK_TOOLKIT_SECRET_KEY ?? '';
 
 export interface GatewayImageAttachment {
   mimeType: string;
@@ -27,14 +17,14 @@ export interface GatewayMessage {
   content: string;
 }
 
-/** Curated six-model line-up for Nari Chat (verified against live Rork catalog). */
+/** Curated six-model line-up for Nari Chat (Direct Gemini default + Coarena models). */
 export const NARI_MODELS: Array<{ id: string; label: string; blurb: string; vision?: boolean; audio?: boolean }> = [
-  { id: 'anthropic/claude-haiku-4.5', label: 'Claude Haiku 4.5', blurb: 'Fast & sharp · default' },
-  { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', blurb: 'Deepest quality · 1M context' },
-  { id: 'openai/gpt-5', label: 'GPT-5', blurb: 'OpenAI flagship · vision', vision: true },
-  { id: 'openai/gpt-5-mini', label: 'GPT-5 mini', blurb: 'OpenAI · quick' },
-  { id: 'google/gemini-3.8-flash', label: 'Gemini 3.8 Flash', blurb: 'Google · vision & audio', vision: true, audio: true },
-  { id: 'google/gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro', blurb: 'Google · deep vision', vision: true },
+  { id: 'gemini:gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', blurb: 'Google Direct · fast & sharp · default', vision: true, audio: true },
+  { id: 'gemini:gemini-3-flash-preview', label: 'Gemini 3 Flash', blurb: 'Google Direct · deep reasoning & vision', vision: true },
+  { id: 'coarena:gpt-6-luna', label: 'GPT-6 Luna (Coarena)', blurb: 'Coarena · fast fallback & vision', vision: true },
+  { id: 'coarena:deepseek-v4-1-flash-1017', label: 'DeepSeek V4.1 Flash', blurb: 'Coarena · reasoning & vision', vision: true },
+  { id: 'coarena:gemini-3-8-flash', label: 'Gemini 3.8 Flash', blurb: 'Coarena · multimodal & tools', vision: true },
+  { id: 'coarena:grok-4-7', label: 'Grok 4.7', blurb: 'Coarena · creative & witty', vision: true },
 ];
 
 export const NARI_DEFAULT_MODEL = NARI_MODELS[0].id;
@@ -67,7 +57,7 @@ export interface ChatParams {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
-  /** Stable per user action (one send); retries reuse it so billing stays single. */
+  /** Stable per user action (one send); retries reuse it. */
   idempotencyKey?: string;
 }
 
@@ -77,26 +67,6 @@ async function resolveGatewayTarget(stream: boolean, params: ChatParams, idempot
   body: string;
   isEdgeProxy: boolean;
 }> {
-  if (API_KEY && !params.images?.length) {
-    return {
-      url: `${BASE}/v1/chat/completions`,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(stream ? { Accept: 'text/event-stream' } : {}),
-        Authorization: `Bearer ${API_KEY}`,
-        'idempotency-key': idempotencyKey,
-      },
-      body: JSON.stringify({
-        model: params.model,
-        max_tokens: params.maxTokens ?? (stream ? 2048 : 1024),
-        temperature: params.temperature ?? 0.7,
-        ...(stream ? { stream: true } : {}),
-        messages: [{ role: 'system', content: params.system }, ...params.history],
-      }),
-      isEdgeProxy: false,
-    };
-  }
-
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
     throw new GatewayError(0, 'AI gateway is not configured on this build.');
   }

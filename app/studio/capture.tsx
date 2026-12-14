@@ -4,8 +4,7 @@ import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
-import { colors, radius, space } from '../../constants/theme';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { AudioSheet } from '../../components/studio/AudioSheet';
 import { Button } from '../../components/ui/Button';
 import { Chip } from '../../components/ui/Chip';
@@ -13,20 +12,27 @@ import { Screen } from '../../components/ui/Screen';
 import { Sheet } from '../../components/ui/Sheet';
 import { Text } from '../../components/ui/Text';
 import { useToast } from '../../components/ui/Toast';
+import { colors, radius, space } from '../../constants/theme';
+import { useSeasonal } from '../../lib/seasonal';
+import { createStarterClips } from '../../lib/studio/demoCut';
+import { relinkClipUri } from '../../lib/studio/operations';
 import { probeDurationMs, STILL_DURATION_MS } from '../../lib/studio/probe';
 import { emptyProject, uid, type ClipModel } from '../../lib/studio/project';
-import { clipThumb } from '../../lib/studio/thumbs';
 import { getStudioProject, startStudioProject, updateStudioProject, useStudioProject } from '../../lib/studio/session';
+import { clipThumb } from '../../lib/studio/thumbs';
 
 const TIMER_STEPS = [0, 3, 10] as const;
 const SPEED_STEPS = [0.5, 1, 2] as const;
 
 /**
- * Capture, rebuilt to the locked mockup: full-bleed camera with thirds grid and
- * focus reticle, flash/settings circles up top, the flip/timer/speed/grid pill on
- * the right, the clip tray with duration thumbs, and Import · record ring · Sound.
+ * Capture & Media Pool:
+ * - Camera capture with flash, facing flip, countdown timer, speed & grid
+ * - Gallery multi-import (videos & photos)
+ * - Missing-media relink banner & per-clip relink
+ * - Instant sample clip option when testing on browsers without local files
  */
 export default function StudioCapture() {
+  useSeasonal();
   const router = useRouter();
   const params = useLocalSearchParams<{ mode?: string }>();
   const toast = useToast();
@@ -50,12 +56,12 @@ export default function StudioCapture() {
   const recPromiseRef = useRef<Promise<{ uri?: string } | null> | null>(null);
   const recStartedRef = useRef(0);
   const speedRef = useRef(SPEED_STEPS[speedIdx]);
+  speedRef.current = SPEED_STEPS[speedIdx];
 
   useEffect(() => {
     if (!getStudioProject()) startStudioProject(emptyProject());
   }, []);
 
-  // Hub can hand us straight into the gallery.
   const autoGallery = useRef(false);
   useEffect(() => {
     if (params.mode === 'gallery' && !autoGallery.current) {
@@ -65,7 +71,6 @@ export default function StudioCapture() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.mode]);
 
-  // Recording elapsed ticker.
   useEffect(() => {
     if (!recording) {
       setElapsed(0);
@@ -101,16 +106,48 @@ export default function StudioCapture() {
         rotate: 0,
         flipH: false,
         flipV: false,
+        fitMode: 'cover',
         kenBurns: opts.still ? { from: 1, to: 1.08 } : null,
         transitionOut: null,
       };
-      updateStudioProject((p) => ({ ...p, clips: [...p.clips, clip] }));
+      updateStudioProject((p) => ({
+        ...p,
+        clips: [...p.clips, clip],
+        mediaPool: [...(p.mediaPool ?? []), { id: clip.id, uri, still: opts.still, durationMs }],
+      }));
       setSelectedId(clip.id);
     } catch {
       toast.show({ message: 'Could not read that clip', tone: 'danger' });
     } finally {
       setBusy(false);
     }
+  };
+
+  const relinkClip = async (clipId: string) => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      toast.show({ message: 'Library access is needed to relink media', tone: 'danger' });
+      return;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.All,
+      allowsMultipleSelection: false,
+      quality: 1,
+    });
+    const asset = res.assets?.[0];
+    if (res.canceled || !asset) return;
+    const dur = asset.type === 'image' ? STILL_DURATION_MS : await probeDurationMs(asset.uri, false);
+    updateStudioProject((p) => relinkClipUri(p, clipId, asset.uri, dur));
+    toast.show({ message: 'Media relinked', tone: 'success' });
+  };
+
+  const addSampleClip = () => {
+    ensureProject();
+    const samples = createStarterClips(1, 3000);
+    const sample = samples[0]!;
+    updateStudioProject((p) => ({ ...p, clips: [...p.clips, sample] }));
+    setSelectedId(sample.id);
+    toast.show({ message: 'Added sample scene clip', tone: 'success' });
   };
 
   const beginRecording = async () => {
@@ -180,29 +217,40 @@ export default function StudioCapture() {
   };
 
   const clips = project?.clips ?? [];
+  const missingClips = clips.filter((c) => c.missing);
   const showPermission = camPerm?.granted === false;
 
   return (
     <Screen style={styles.screen}>
+      {/* Missing media warning */}
+      {missingClips.length > 0 ? (
+        <View style={styles.missingBanner}>
+          <Ionicons name="warning-outline" size={16} color="#fff" />
+          <Text variant="caption" style={{ color: '#fff', flex: 1 }}>
+            {missingClips.length} clip(s) missing source file — tap Relink to restore
+          </Text>
+          <Pressable onPress={() => void relinkClip(missingClips[0]!.id)} style={styles.relinkBtn}>
+            <Text variant="caption" style={{ color: '#fff', fontWeight: '700' }}>Relink</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {/* Camera */}
       <View style={styles.cameraBox}>
         {showPermission ? (
           <View style={styles.permissionCard}>
             <Ionicons name="camera-outline" size={44} color={colors.textSecondary} />
-            <Text variant="titleSmall" style={styles.permTitle}>
-              Camera access
-            </Text>
+            <Text variant="titleSmall" style={styles.permTitle}>Camera access</Text>
             <Text variant="bodySmall" tone="secondary" align="center">
-              Hallyu needs the camera to record your reaction clips. Import works either way.
+              Allow camera access to record, or import videos & photos from your gallery.
             </Text>
             <Button label="Enable camera" icon="camera" onPress={() => void requestCamPerm()} style={styles.permBtn} />
             <Button label="Import from gallery" variant="ghost" size="sm" onPress={() => void pickFromGallery()} />
+            <Button label="Add sample scene" variant="ghost" size="sm" onPress={addSampleClip} />
           </View>
         ) : (
           <>
             <CameraView ref={camRef} style={StyleSheet.absoluteFill} facing={facing} mode="video" flash={flash} />
-
-            {/* Thirds grid */}
             {grid ? (
               <View pointerEvents="none" style={StyleSheet.absoluteFill}>
                 {[1, 2].map((i) => (
@@ -213,13 +261,9 @@ export default function StudioCapture() {
                 ))}
               </View>
             ) : null}
-
-            {/* Focus reticle */}
             <View pointerEvents="none" style={styles.reticle}>
               <View style={styles.reticleBox} />
             </View>
-
-            {/* Countdown */}
             {countdown !== null ? (
               <View style={styles.countdownWrap} pointerEvents="none">
                 <Text style={styles.countdownText}>{countdown}</Text>
@@ -235,6 +279,10 @@ export default function StudioCapture() {
           <Ionicons name="chevron-back" size={22} color="#fff" />
         </Pressable>
         <View style={{ flex: 1 }} />
+        <Pressable onPress={addSampleClip} style={styles.samplePill} accessibilityRole="button" accessibilityLabel="Add sample scene">
+          <Ionicons name="sparkles-outline" size={14} color="#fff" />
+          <Text variant="caption" style={{ color: '#fff', fontWeight: '700' }}>Sample</Text>
+        </Pressable>
         <Pressable
           onPress={() => setFlash((f) => (f === 'off' ? 'on' : f === 'on' ? 'auto' : 'off'))}
           style={styles.circleBtn}
@@ -242,7 +290,7 @@ export default function StudioCapture() {
           accessibilityLabel={`Flash ${flash}`}
         >
           <Ionicons name={flash === 'off' ? 'flash-off' : 'flash'} size={20} color={flash === 'off' ? '#fff' : colors.accent} />
-          {flash === 'auto' ? <Text style={styles.tinyBadge}>A</Text> : null}
+          {flash === 'auto' ? <Text style={[styles.tinyBadge, { color: colors.accent }]}>A</Text> : null}
         </Pressable>
         <Pressable onPress={() => setSettingsOpen(true)} style={styles.circleBtn} accessibilityRole="button" accessibilityLabel="Camera settings">
           <Ionicons name="settings-outline" size={20} color="#fff" />
@@ -256,15 +304,9 @@ export default function StudioCapture() {
         </Pressable>
         <Pressable onPress={() => setTimerIdx((i) => (i + 1) % TIMER_STEPS.length)} style={styles.pillItem} accessibilityLabel={`Timer ${TIMER_STEPS[timerIdx]} seconds`}>
           <Ionicons name="stopwatch-outline" size={22} color={TIMER_STEPS[timerIdx] ? colors.accent : '#fff'} />
-          {TIMER_STEPS[timerIdx] ? <Text style={styles.pillLabel}>{TIMER_STEPS[timerIdx]}s</Text> : null}
+          {TIMER_STEPS[timerIdx] ? <Text style={[styles.pillLabel, { color: colors.accent }]}>{TIMER_STEPS[timerIdx]}s</Text> : null}
         </Pressable>
-        <Pressable
-          onPress={() => {
-            setSpeedIdx((i) => (i + 1) % SPEED_STEPS.length);
-          }}
-          style={styles.pillItem}
-          accessibilityLabel={`Record speed ${SPEED_STEPS[speedIdx]}×`}
-        >
+        <Pressable onPress={() => setSpeedIdx((i) => (i + 1) % SPEED_STEPS.length)} style={styles.pillItem} accessibilityLabel={`Record speed ${SPEED_STEPS[speedIdx]}×`}>
           <Text style={styles.pillSpeed}>{SPEED_STEPS[speedIdx]}×</Text>
         </Pressable>
         <Pressable onPress={() => setGrid((g) => !g)} style={styles.pillItem} accessibilityLabel="Toggle grid">
@@ -275,22 +317,28 @@ export default function StudioCapture() {
       {/* Clip tray */}
       {clips.length ? (
         <View style={styles.tray}>
-          <Pressable onPress={() => router.push('/studio/edit')} style={styles.nextPill} accessibilityRole="button" accessibilityLabel="Next: edit the cut">
-            <Text variant="label" tone="onAccent">
-              Next
-            </Text>
+          <Pressable
+            onPress={() => router.push('/studio/edit')}
+            style={[styles.nextPill, { backgroundColor: colors.accent }]}
+            accessibilityRole="button"
+            accessibilityLabel="Next: edit the cut"
+          >
+            <Text variant="label" tone="onAccent">Edit ({clips.length})</Text>
             <Ionicons name="arrow-forward" size={14} color={colors.onAccent} />
           </Pressable>
-          {clips.map((c, i) => (
-            <TrayTile
-              key={c.id}
-              uri={c.uri}
-              index={i}
-              selected={selectedId === c.id}
-              onSelect={() => setSelectedId(selectedId === c.id ? null : c.id)}
-              onRemove={() => removeClip(c.id)}
-            />
-          ))}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.x2, alignItems: 'center' }}>
+            {clips.map((c, i) => (
+              <TrayTile
+                key={c.id}
+                clip={c}
+                index={i}
+                selected={selectedId === c.id}
+                onSelect={() => setSelectedId(selectedId === c.id ? null : c.id)}
+                onRemove={() => removeClip(c.id)}
+                onRelink={() => void relinkClip(c.id)}
+              />
+            ))}
+          </ScrollView>
           {busy ? (
             <View style={styles.busyPill}>
               <ActivityIndicator size="small" color={colors.accent} />
@@ -299,27 +347,25 @@ export default function StudioCapture() {
         </View>
       ) : null}
 
-      {/* Bottom controls: Import · record ring · Sound */}
+      {/* Bottom controls */}
       <View style={styles.bottomBar}>
         <Pressable onPress={() => void pickFromGallery()} style={styles.sideAction} accessibilityRole="button" accessibilityLabel="Import from gallery">
           <View style={styles.sideCircle}>
             <Ionicons name="images-outline" size={24} color="#fff" />
           </View>
-          <Text variant="caption" tone="secondary">
-            Import
-          </Text>
+          <Text variant="caption" tone="secondary">Import</Text>
         </Pressable>
 
         <Pressable
           onPress={recording ? stopRecording : () => void beginRecording()}
-          style={[styles.recordRing, recording && styles.recordRingActive]}
+          style={[styles.recordRing, recording && { borderColor: colors.accent }]}
           accessibilityRole="button"
           accessibilityLabel={recording ? 'Stop recording' : 'Start recording'}
         >
-          {recording ? <View style={styles.recordStop} /> : <View style={styles.recordDot} />}
+          {recording ? <View style={[styles.recordStop, { backgroundColor: colors.accent }]} /> : <View style={[styles.recordDot, { backgroundColor: colors.accent }]} />}
         </Pressable>
         {recording ? (
-          <View style={styles.elapsedPill}>
+          <View style={[styles.elapsedPill, { backgroundColor: colors.accent }]}>
             <Text variant="caption" tone="onMedia" numeric style={styles.elapsedText}>
               {String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}
             </Text>
@@ -330,82 +376,92 @@ export default function StudioCapture() {
           <View style={styles.sideCircle}>
             <Ionicons name="musical-notes-outline" size={24} color="#fff" />
           </View>
-          <Text variant="caption" tone="secondary">
-            Sound
-          </Text>
+          <Text variant="caption" tone="secondary">Sound</Text>
         </Pressable>
       </View>
 
-      {/* Settings sheet */}
       <Sheet visible={settingsOpen} onClose={() => setSettingsOpen(false)} title="Camera settings">
-        <Text variant="label" style={styles.settingLabel}>
-          Flash
-        </Text>
+        <Text variant="label" style={styles.settingLabel}>Flash</Text>
         <View style={styles.chipRow}>
           {(['off', 'on', 'auto'] as const).map((f) => (
             <Chip key={f} label={f[0]!.toUpperCase() + f.slice(1)} selected={flash === f} onPress={() => setFlash(f)} />
           ))}
         </View>
-        <Text variant="label" style={styles.settingLabel}>
-          Grid lines
-        </Text>
+        <Text variant="label" style={styles.settingLabel}>Grid lines</Text>
         <View style={styles.chipRow}>
           <Chip label="On" selected={grid} onPress={() => setGrid(true)} />
           <Chip label="Off" selected={!grid} onPress={() => setGrid(false)} />
         </View>
-        <Text variant="caption" tone="tertiary" style={styles.settingHint}>
-          Recordings are never length-capped — only your 100 MB storage ceiling and monthly budget apply.
-        </Text>
       </Sheet>
 
-      {/* Sound sheet (pre-edit soundtrack) */}
       <AudioSheet visible={soundOpen} onClose={() => setSoundOpen(false)} project={project ?? emptyProject()} update={(fn) => updateStudioProject(fn)} currentMs={0} />
     </Screen>
   );
 }
 
 function TrayTile({
-  uri,
+  clip,
   index,
   selected,
   onSelect,
   onRemove,
+  onRelink,
 }: {
-  uri: string;
+  clip: ClipModel;
   index: number;
   selected: boolean;
   onSelect: () => void;
   onRemove: () => void;
+  onRelink: () => void;
 }) {
-  const [thumb, setThumb] = useState<string | null>(null);
+  const [thumb, setThumb] = useState<string | null>(clip.still ? clip.uri : null);
   useEffect(() => {
+    if (clip.still) {
+      setThumb(clip.uri);
+      return;
+    }
     let alive = true;
-    clipThumb(uri, 400).then((v) => {
+    clipThumb(clip.uri, 400, clip.still).then((v) => {
       if (alive) setThumb(v);
     });
     return () => {
       alive = false;
     };
-  }, [uri]);
+  }, [clip.uri, clip.still]);
+
   return (
-    <Pressable onPress={onSelect} style={[styles.trayTile, selected && styles.trayTileSelected]} accessibilityLabel={`Clip ${index + 1}`}>
-      {thumb ? <Image source={{ uri: thumb }} style={StyleSheet.absoluteFill} contentFit="cover" /> : <View style={styles.trayFallback} />}
-      <View style={styles.trayIndex}>
-        <Text variant="caption" tone="onMedia" style={styles.trayIndexText}>
-          {index + 1}
-        </Text>
-      </View>
+    <View style={[styles.trayTile, selected && { borderColor: colors.accent }, clip.missing && { borderColor: colors.danger }]}>
+      <Pressable onPress={clip.missing ? onRelink : onSelect} style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={`Clip ${index + 1}`}>
+        {thumb ? <Image source={{ uri: thumb }} style={StyleSheet.absoluteFill} contentFit="cover" /> : <View style={styles.trayFallback} />}
+        <View style={styles.trayIndex}>
+          <Text variant="caption" tone="onMedia" style={styles.trayIndexText}>{clip.missing ? '!' : index + 1}</Text>
+        </View>
+      </Pressable>
       {selected ? (
-        <Pressable onPress={onRemove} style={styles.trayRemove} hitSlop={8} accessibilityLabel="Remove clip">
+        <Pressable onPress={onRemove} style={[styles.trayRemove, { backgroundColor: colors.accent }]} hitSlop={8} accessibilityRole="button" accessibilityLabel="Remove clip">
           <Ionicons name="close" size={12} color="#fff" />
         </Pressable>
       ) : null}
-    </Pressable>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { backgroundColor: '#000' },
+  missingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    backgroundColor: colors.danger,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x2,
+  },
+  relinkBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radius.full,
+    backgroundColor: 'rgba(0,0,0,0.28)',
+  },
   cameraBox: { flex: 1, margin: space.x3, borderRadius: radius.lg, overflow: 'hidden', backgroundColor: '#000', justifyContent: 'center' },
   gridLine: { position: 'absolute', backgroundColor: 'rgba(255,255,255,0.28)' },
   reticle: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
@@ -436,7 +492,7 @@ const styles = StyleSheet.create({
     right: space.x5,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.x3,
+    gap: space.x2,
     zIndex: 10,
   },
   circleBtn: {
@@ -447,7 +503,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tinyBadge: { position: 'absolute', bottom: 3, right: 6, color: colors.accent, fontSize: 9, fontWeight: '800' },
+  samplePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(20,20,24,0.68)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.18)',
+  },
+  tinyBadge: { position: 'absolute', bottom: 3, right: 6, fontSize: 9, fontWeight: '800' },
   rightPill: {
     position: 'absolute',
     right: space.x5,
@@ -460,21 +527,19 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   pillItem: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.x3, paddingVertical: space.x1, gap: 2 },
-  pillLabel: { color: colors.accent, fontSize: 9, fontWeight: '800' },
+  pillLabel: { fontSize: 9, fontWeight: '800' },
   pillSpeed: { color: '#fff', fontSize: 14, fontWeight: '800' },
   tray: {
     flexDirection: 'row',
     gap: space.x2,
     paddingHorizontal: space.x4,
-    paddingVertical: space.x3,
+    paddingVertical: space.x2,
     alignItems: 'center',
-    flexWrap: 'wrap',
   },
   nextPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: colors.accent,
     borderRadius: radius.full,
     paddingHorizontal: space.x4,
     paddingVertical: space.x2,
@@ -482,14 +547,13 @@ const styles = StyleSheet.create({
   },
   trayTile: {
     width: 54,
-    height: 74,
+    height: 70,
     borderRadius: radius.sm,
     overflow: 'hidden',
     borderWidth: 2,
     borderColor: 'transparent',
     backgroundColor: colors.surface2,
   },
-  trayTileSelected: { borderColor: colors.accent },
   trayFallback: { flex: 1, backgroundColor: colors.surface2 },
   trayIndex: { position: 'absolute', left: 3, top: 3, backgroundColor: 'rgba(10,10,12,0.7)', borderRadius: 4, paddingHorizontal: 4 },
   trayIndexText: { color: '#fff', fontSize: 9 },
@@ -500,7 +564,6 @@ const styles = StyleSheet.create({
     width: 18,
     height: 18,
     borderRadius: 9,
-    backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -539,16 +602,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'transparent',
   },
-  recordRingActive: { borderColor: colors.accent },
-  recordDot: { width: 62, height: 62, borderRadius: 31, backgroundColor: colors.accent },
-  recordStop: { width: 30, height: 30, borderRadius: 7, backgroundColor: colors.accent },
+  recordDot: { width: 62, height: 62, borderRadius: 31 },
+  recordStop: { width: 30, height: 30, borderRadius: 7 },
   elapsedPill: {
     position: 'absolute',
     top: -14,
     alignSelf: 'center',
     left: '50%',
     marginLeft: -30,
-    backgroundColor: colors.accent,
     borderRadius: radius.full,
     paddingHorizontal: space.x2,
     paddingVertical: 2,
@@ -558,5 +619,4 @@ const styles = StyleSheet.create({
   elapsedText: { color: '#fff', fontSize: 11, fontWeight: '800' },
   settingLabel: { marginTop: space.x3, marginBottom: space.x2 },
   chipRow: { flexDirection: 'row', gap: space.x2, flexWrap: 'wrap' },
-  settingHint: { marginTop: space.x4, textAlign: 'center' },
 });

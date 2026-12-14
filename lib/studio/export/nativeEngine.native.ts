@@ -101,6 +101,7 @@ export const nativeEngine: ExportEngine = {
         durationMs: project.clips.reduce((sum, c) => sum + (c.outMs - c.inMs) / c.speed, 0),
         width: 0,
         height: 0,
+        container: 'mp4',
       };
     } finally {
       clearInterval(timer);

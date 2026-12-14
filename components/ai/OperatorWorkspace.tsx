@@ -26,7 +26,9 @@ import {
 import { cancelVoiceNote, startVoiceNote, stopVoiceNote, voiceApi } from '../../lib/api/voice';
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp, useLayout } from '../../lib/hooks';
+import { withAlpha } from '../../lib/motion';
 import { hasAdminAccess } from '../../lib/roles';
+import { useSeasonal } from '../../lib/seasonal';
 import { Markdown } from '../ui/Markdown';
 import { Sheet } from '../ui/Sheet';
 import { EmptyState, ErrorState } from '../ui/States';
@@ -59,6 +61,7 @@ export function OperatorWorkspace({
   const insets = useSafeAreaInsets();
   const toast = useToast();
   const { me } = useApp();
+  useSeasonal();
   const isWide = width >= 840;
   const canSwitchModel = hasAdminAccess(me.role);
 
@@ -313,7 +316,7 @@ export function OperatorWorkspace({
           setMessages([]);
           onPicked?.();
         }}
-        style={styles.newSessionBtn}
+        style={[styles.newSessionBtn, { backgroundColor: colors.accentSoft, borderColor: withAlpha(colors.accent, 0.3) }]}
       >
         <Ionicons name="add-circle-outline" size={16} color={colors.accent} />
         <Text variant="label" style={{ color: colors.accentText }}>
@@ -340,7 +343,10 @@ export function OperatorWorkspace({
                   setSelectedConvId(conv.id);
                   onPicked?.();
                 }}
-                style={[styles.sessionRow, active && styles.sessionRowActive]}
+                style={[
+                  styles.sessionRow,
+                  active && { borderColor: colors.accent, backgroundColor: withAlpha(colors.accent, 0.08) },
+                ]}
               >
                 <Text variant="label" numberOfLines={1} tone={active ? 'primary' : 'secondary'}>
                   {conv.subject || conv.channel.replace(/_/g, ' ')}
@@ -373,7 +379,10 @@ export function OperatorWorkspace({
           <Pressable
             key={t.key}
             onPress={() => setInspectorTab(t.key)}
-            style={[styles.inspectorTab, inspectorTab === t.key && styles.inspectorTabActive]}
+            style={[
+              styles.inspectorTab,
+              inspectorTab === t.key && { backgroundColor: colors.accentSoft, borderWidth: 1, borderColor: withAlpha(colors.accent, 0.35) },
+            ]}
           >
             <Text variant="caption" tone={inspectorTab === t.key ? 'primary' : 'secondary'} style={{ fontWeight: '700', fontSize: 11 }}>
               {t.label}
@@ -481,7 +490,7 @@ export function OperatorWorkspace({
                     <Pressable
                       key={t.id}
                       onPress={() => setSelectedTaskId(t.id)}
-                      style={[styles.miniTaskRow, active && styles.miniTaskRowActive]}
+                      style={[styles.miniTaskRow, active && { borderWidth: 1, borderColor: colors.accent }]}
                     >
                       <Text variant="caption" tone="primary" numberOfLines={1} style={{ flex: 1, fontWeight: '600' }}>
                         {t.department ? t.department.replace(/_/g, ' ') : t.task_type}
@@ -552,7 +561,7 @@ export function OperatorWorkspace({
             onPress={() => void openModelSelector()}
             accessibilityRole="button"
             accessibilityLabel="Choose Operator model"
-            style={styles.modelChip}
+            style={[styles.modelChip, { backgroundColor: colors.accentSoft, borderColor: withAlpha(colors.accent, 0.3) }]}
           >
             <Ionicons name="sparkles" size={13} color={colors.accentText} />
             <Text variant="caption" style={{ color: colors.accentText, fontWeight: '700', fontSize: 11 }}>
@@ -591,7 +600,7 @@ export function OperatorWorkspace({
               <Pressable
                 key={dept.slug}
                 onPress={() => setDepartment(dept.slug)}
-                style={[styles.deptChip, active && styles.deptChipActive]}
+                style={[styles.deptChip, active && { backgroundColor: colors.accent, borderColor: colors.accent }]}
               >
                 <Text
                   variant="caption"
@@ -640,7 +649,7 @@ export function OperatorWorkspace({
             messages.map((m) => {
               const isStaff = m.direction === 'inbound' || m.author_type === 'staff';
               return (
-                <View key={m.id} style={[styles.msgBlock, isStaff ? styles.msgMine : styles.msgTheirs]}>
+                <View key={m.id} style={[styles.msgBlock, isStaff ? [styles.msgMine, { backgroundColor: colors.accent }] : styles.msgTheirs]}>
                   <View style={styles.msgHeader}>
                     <Text variant="caption" tone="tertiary" style={{ fontSize: 10 }}>
                       {isStaff ? `@${me.handle}` : 'Hallyu Operator'} · {timeAgo(m.created_at)}
@@ -699,7 +708,7 @@ export function OperatorWorkspace({
             disabled={sending || !draft.trim()}
             accessibilityRole="button"
             accessibilityLabel="Delegate to Operator"
-            style={[styles.sendBtn, (!draft.trim() || sending) && { opacity: 0.45 }]}
+            style={[styles.sendBtn, { backgroundColor: colors.accent }, (!draft.trim() || sending) && { opacity: 0.45 }]}
           >
             {sending ? (
               <ActivityIndicator size="small" color={colors.onAccent} />

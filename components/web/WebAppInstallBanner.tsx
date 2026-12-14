@@ -6,6 +6,8 @@ import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { colors, fonts, radius, space } from '../../constants/theme';
 import { isStandaloneWebApp, registerDevicePushToken } from '../../lib/api/pushToken';
 import { getWebAppBaseUrl, LATEST_SLIM_APK_CDN_URL } from '../../lib/links';
+import { withAlpha } from '../../lib/motion';
+import { useSeasonal } from '../../lib/seasonal';
 import { Button } from '../ui/Button';
 import { Sheet } from '../ui/Sheet';
 import { Text } from '../ui/Text';
@@ -47,6 +49,7 @@ function isCriOSOrInAppFallback(ua: string): boolean {
  */
 export function WebAppInstallBanner() {
   const toast = useToast();
+  useSeasonal();
   const [dismissed, setDismissed] = useState(false);
   const [iosGuideOpen, setIosGuideOpen] = useState(false);
   const env = useMemo(() => detectWebEnvironment(), []);
@@ -61,12 +64,12 @@ export function WebAppInstallBanner() {
     return (
       <View style={styles.host}>
         <LinearGradient
-          colors={['rgba(225,29,72,0.18)', colors.surface1]}
+          colors={[withAlpha(colors.accent, 0.18), colors.surface1]}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
-          style={styles.banner}
+          style={[styles.banner, { borderColor: withAlpha(colors.accent, 0.32) }]}
         >
-          <View style={styles.iconCircle}>
+          <View style={[styles.iconCircle, { backgroundColor: withAlpha(colors.accent, 0.14) }]}>
             <Ionicons name="notifications" size={18} color={colors.accent} />
           </View>
           <View style={{ flex: 1 }}>
@@ -90,7 +93,7 @@ export function WebAppInstallBanner() {
                 });
               }
             }}
-            style={styles.ctaPill}
+            style={[styles.ctaPill, { backgroundColor: colors.accent }]}
           >
             <Text variant="label" tone="onAccent">
               Enable
@@ -110,12 +113,12 @@ export function WebAppInstallBanner() {
     <>
       <View style={styles.host}>
         <LinearGradient
-          colors={['rgba(225,29,72,0.2)', colors.surface1]}
+          colors={[withAlpha(colors.accent, 0.2), colors.surface1]}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
-          style={styles.banner}
+          style={[styles.banner, { borderColor: withAlpha(colors.accent, 0.32) }]}
         >
-          <View style={styles.iconCircle}>
+          <View style={[styles.iconCircle, { backgroundColor: withAlpha(colors.accent, 0.14) }]}>
             <Ionicons
               name={isIos ? 'phone-portrait-outline' : 'logo-android'}
               size={18}
@@ -133,7 +136,7 @@ export function WebAppInstallBanner() {
             </Text>
           </View>
           {isIos ? (
-            <Pressable onPress={() => setIosGuideOpen(true)} style={styles.ctaPill}>
+            <Pressable onPress={() => setIosGuideOpen(true)} style={[styles.ctaPill, { backgroundColor: colors.accent }]}>
               <Text variant="label" tone="onAccent">
                 Install
               </Text>
@@ -142,7 +145,7 @@ export function WebAppInstallBanner() {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <Pressable
                 onPress={() => void Linking.openURL(LATEST_SLIM_APK_CDN_URL)}
-                style={styles.ctaPill}
+                style={[styles.ctaPill, { backgroundColor: colors.accent }]}
               >
                 <Text variant="label" tone="onAccent">
                   Android APK
@@ -199,7 +202,7 @@ export function WebAppInstallBanner() {
           ) : null}
 
           <View style={styles.stepCard}>
-            <View style={styles.stepBadge}>
+            <View style={[styles.stepBadge, { backgroundColor: colors.accent }]}>
               <Text variant="label" tone="onAccent">
                 1
               </Text>
@@ -214,7 +217,7 @@ export function WebAppInstallBanner() {
           </View>
 
           <View style={styles.stepCard}>
-            <View style={styles.stepBadge}>
+            <View style={[styles.stepBadge, { backgroundColor: colors.accent }]}>
               <Text variant="label" tone="onAccent">
                 2
               </Text>

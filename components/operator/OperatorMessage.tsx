@@ -8,6 +8,7 @@ import type { AgentToolEvent } from '../../lib/api/aiGateway';
 import { timeAgo } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
 import type { DirectMessage } from '../../lib/model';
+import { useSeasonal } from '../../lib/seasonal';
 import { CitationsAndLinksCard, VoiceReplyButton } from '../ai/AiRichCards';
 import { NariOrb } from '../nari/NariOrb';
 import { Markdown } from '../ui/Markdown';
@@ -122,6 +123,7 @@ export function NariTurn({
   showHeader: boolean;
 }) {
   const toast = useToast();
+  useSeasonal();
   const [done, setDone] = useState(!streaming && !liveStreaming);
   const [copied, setCopied] = useState(false);
   const [undoneIds, setUndoneIds] = useState<Set<string>>(() => new Set());
@@ -175,7 +177,7 @@ export function NariTurn({
                       onUndo(undoId);
                     }}
                     hitSlop={6}
-                    style={styles.undoBtn}
+                    style={[styles.undoBtn, { backgroundColor: colors.accentSoft }]}
                     accessibilityRole="button"
                     accessibilityLabel={`Undo ${ev.tool}`}
                   >

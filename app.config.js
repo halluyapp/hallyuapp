@@ -1,4 +1,5 @@
 /* eslint-env node */
+require('./scripts/sanitize-env.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -20,7 +21,8 @@ module.exports = ({ config }) => {
     10,
   );
   const appVersion = (process.env.EXPO_PUBLIC_APP_VERSION || config.version || '1.0.0').trim();
-  const basePath = (process.env.EXPO_PUBLIC_BASE_PATH || '').trim();
+  const rawBasePath = (process.env.EXPO_PUBLIC_BASE_PATH || '').trim();
+  const basePath = rawBasePath.startsWith('/') ? rawBasePath : '';
 
   const existingPermissions = Array.isArray(config.android?.permissions)
     ? config.android.permissions
