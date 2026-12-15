@@ -483,6 +483,7 @@ function Home() {
               <>
                 <IconButton icon="search-outline" label="Search" onPress={() => router.push('/search')} />
                 <IconButton icon="flame-outline" label={t('home.liveEvents')} onPress={() => router.push('/events')} />
+                <IconButton icon="trophy-outline" label="Hallyu Awards" onPress={() => router.push('/awards')} />
                 {!guest ? (
                   <View style={{ position: 'relative' }}>
                     <IconButton
