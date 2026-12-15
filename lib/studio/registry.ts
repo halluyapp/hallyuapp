@@ -359,6 +359,13 @@ export const SPEED_CURVE_PRESETS: SpeedCurvePreset[] = [
   { id: 'fast-in-slow-out', label: 'Fast-in / Slow-out', points: [{ t: 0, speed: 2.5 }, { t: 0.45, speed: 1 }, { t: 1, speed: 0.5 }], support: webFullNativeApprox() },
   { id: 'slow-in-fast-out', label: 'Slow-in / Fast-out', points: [{ t: 0, speed: 0.5 }, { t: 0.55, speed: 1 }, { t: 1, speed: 2.5 }], support: webFullNativeApprox() },
   { id: 'pulse', label: 'Pulse', points: [{ t: 0, speed: 1 }, { t: 0.25, speed: 2 }, { t: 0.5, speed: 0.5 }, { t: 0.75, speed: 2 }, { t: 1, speed: 1 }], support: webFullNativeApprox() },
+  { id: 'montage', label: 'Montage', points: [{ t: 0, speed: 1 }, { t: 0.2, speed: 0.5 }, { t: 0.4, speed: 3.5 }, { t: 0.6, speed: 3.5 }, { t: 0.8, speed: 0.5 }, { t: 1, speed: 1 }], support: webFullNativeApprox() },
+  { id: 'hero', label: 'Hero', points: [{ t: 0, speed: 2.5 }, { t: 0.38, speed: 3 }, { t: 0.48, speed: 0.3 }, { t: 0.62, speed: 0.3 }, { t: 0.72, speed: 3 }, { t: 1, speed: 2.5 }], support: webFullNativeApprox() },
+  { id: 'bullet', label: 'Bullet', points: [{ t: 0, speed: 3 }, { t: 0.35, speed: 3 }, { t: 0.45, speed: 0.15 }, { t: 0.65, speed: 0.15 }, { t: 0.75, speed: 3 }, { t: 1, speed: 3 }], support: webFullNativeApprox() },
+  { id: 'jump-cut', label: 'Jump cut', points: [{ t: 0, speed: 1 }, { t: 0.42, speed: 1 }, { t: 0.5, speed: 8 }, { t: 0.58, speed: 1 }, { t: 1, speed: 1 }], support: webFullNativeApprox() },
+  { id: 'flash-in', label: 'Flash in', points: [{ t: 0, speed: 8 }, { t: 0.3, speed: 3 }, { t: 0.55, speed: 1 }, { t: 1, speed: 1 }], support: webFullNativeApprox() },
+  { id: 'flash-out', label: 'Flash out', points: [{ t: 0, speed: 1 }, { t: 0.45, speed: 1 }, { t: 0.7, speed: 3 }, { t: 1, speed: 8 }], support: webFullNativeApprox() },
+  { id: 'velocity', label: 'Velocity', points: [{ t: 0, speed: 0.4 }, { t: 0.3, speed: 0.4 }, { t: 0.42, speed: 5 }, { t: 0.58, speed: 5 }, { t: 0.7, speed: 0.4 }, { t: 1, speed: 0.4 }], support: webFullNativeApprox() },
   { id: 'beat-hit', label: 'Beat-hit', points: [{ t: 0, speed: 0.75 }, { t: 0.3, speed: 3 }, { t: 0.5, speed: 0.5 }, { t: 1, speed: 1.25 }], support: webFullNativeApprox() },
 ];
 

@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { CreateSheet, CREATE_TYPES } from '../../components/create/CreateSheet';
@@ -28,6 +28,9 @@ import {
 } from '../../lib/studio/drafts';
 import { clipDurationMs, formatDuration, type StudioProject } from '../../lib/studio/project';
 import { startStudioProject } from '../../lib/studio/session';
+import { probeDurationMs, STILL_DURATION_MS } from '../../lib/studio/probe';
+import { applyUserTemplate, deleteUserTemplate, listUserTemplates, type UserTemplate } from '../../lib/studio/userTemplates';
+import * as ImagePicker from 'expo-image-picker';
 
 const CHIP_EMOJI: Record<string, string> = {
   reaction: '😍',
@@ -101,6 +104,51 @@ export default function StudioHub() {
     startStudioProject(buildProjectFromTemplate(tpl));
     toast.show({ message: `Loaded “${tpl.label}” template — swap clips or tweak anything`, tone: 'success' });
     router.push('/studio/edit');
+  };
+
+  const [myTemplates, setMyTemplates] = useState<UserTemplate[]>([]);
+  const [fillingTpl, setFillingTpl] = useState(false);
+  const [tplToDelete, setTplToDelete] = useState<UserTemplate | null>(null);
+  useFocusEffect(
+    React.useCallback(() => {
+      void listUserTemplates().then(setMyTemplates);
+    }, []),
+  );
+
+  // "Use template": pick your clips, they drop into the slots in order.
+  const fillTemplate = async (t: UserTemplate) => {
+    haptic.light();
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      toast.show({ message: 'Photo library access is needed to use a template', tone: 'danger' });
+      return;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.All,
+      allowsMultipleSelection: true,
+      orderedSelection: true,
+      selectionLimit: t.slots.length,
+      quality: 1,
+    });
+    if (res.canceled || !res.assets?.length) return;
+    setFillingTpl(true);
+    try {
+      const media = [];
+      for (const a of res.assets) {
+        const still = a.type === 'image';
+        media.push({ uri: a.uri, still, durationMs: still ? STILL_DURATION_MS : await probeDurationMs(a.uri, false) });
+      }
+      startStudioProject(applyUserTemplate(t, media));
+      toast.show({
+        message: media.length < t.slots.length ? `Filled ${t.slots.length} slots with your ${media.length} clips (reused in order)` : `“${t.name}” ready with your clips`,
+        tone: 'success',
+      });
+      router.push('/studio/edit');
+    } catch (err) {
+      toast.show({ message: (err as Error)?.message || 'Could not use this template', tone: 'danger' });
+    } finally {
+      setFillingTpl(false);
+    }
   };
 
   const resumeCut = (d: StudioDraft) => {
@@ -316,6 +364,43 @@ export default function StudioHub() {
           </>
         ) : null}
 
+        {/* My templates — saved from your own edits */}
+        {myTemplates.length ? (
+          <>
+            <Text variant="titleSmall" style={styles.section}>
+              My templates ({myTemplates.length})
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.draftRail}>
+              {myTemplates.map((t) => (
+                <Pressable
+                  key={t.id}
+                  onPress={() => void fillTemplate(t)}
+                  onLongPress={() => setTplToDelete(t)}
+                  disabled={fillingTpl}
+                  style={({ pressed }) => [styles.tplCard, pressed && { opacity: 0.9 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Use template ${t.name}`}
+                  accessibilityHint="Pick your clips to drop them into this edit. Long-press to delete."
+                >
+                  <View style={styles.tplHeader}>
+                    <View style={[styles.tplBadge, { backgroundColor: colors.accentSoft }]}>
+                      <Text variant="caption" style={{ color: colors.accent, fontWeight: '700' }}>Mine</Text>
+                    </View>
+                    <Ionicons name="albums-outline" size={15} color={colors.accent} />
+                  </View>
+                  <Text variant="label" numberOfLines={1}>{t.name}</Text>
+                  <Text variant="caption" tone="secondary" numberOfLines={2}>
+                    {t.slots.length} {t.slots.length === 1 ? 'clip' : 'clips'} · {formatDuration(t.totalMs)}
+                  </Text>
+                  <Text variant="caption" tone="accent" style={{ marginTop: 'auto', fontWeight: '700' }}>
+                    Use template
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </>
+        ) : null}
+
         {/* 20 Editable Templates */}
         <Text variant="titleSmall" style={styles.section}>
           Templates ({templates.length})
@@ -424,6 +509,21 @@ export default function StudioHub() {
         confirmLabel="Save"
       >
         <TextField value={renameText} onChangeText={setRenameText} placeholder="Cut title" label="Draft Name" maxLength={40} />
+      </Dialog>
+
+      <Dialog
+        visible={Boolean(tplToDelete)}
+        title="Delete template?"
+        onCancel={() => setTplToDelete(null)}
+        onConfirm={() => {
+          const t = tplToDelete;
+          setTplToDelete(null);
+          if (!t) return;
+          void deleteUserTemplate(t.id).then(() => listUserTemplates().then(setMyTemplates));
+        }}
+        confirmLabel="Delete"
+      >
+        <Text variant="bodySmall" tone="secondary">Delete “{tplToDelete?.name}” from this device? Edits you already made with it stay.</Text>
       </Dialog>
 
       <Dialog

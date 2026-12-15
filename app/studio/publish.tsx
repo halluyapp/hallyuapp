@@ -21,13 +21,15 @@ import { cleanupUnpublishedPost, insertPost } from '../../lib/api/social';
 import { useAuth } from '../../lib/auth';
 import { extractHashtags, extractMentions, uid } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
-import { makePoster } from '../../lib/media';
+import { makePoster, saveImage } from '../../lib/media';
+import * as Sharing from 'expo-sharing';
 import type { Drama, SpoilerLevel } from '../../lib/model';
 import { runAtomicPostPublishPipeline } from '../../lib/publishPipeline';
 import { useSeasonal } from '../../lib/seasonal';
 import { SPOILER_LABEL } from '../../lib/spoiler';
 import { newPost } from '../../lib/store';
 import { clearAutosaveSnapshot, deleteStudioDraft, saveStudioDraft } from '../../lib/studio/drafts';
+import { saveUserTemplate } from '../../lib/studio/userTemplates';
 import { ExportError, type ExportResult } from '../../lib/studio/export/engine';
 import { RenderSurface } from '../../components/studio/stage/RenderSurface';
 import { nativeEngine } from '../../lib/studio/export/nativeEngine';
@@ -62,6 +64,8 @@ export default function StudioPublish() {
   const { state, me } = useApp();
   const auth = useAuth();
 
+  const [tplName, setTplName] = useState('');
+  const [savingTpl, setSavingTpl] = useState(false);
   const [caption, setCaption] = useState(() => project?.hallyuMeta?.captionDraft ?? '');
   const [spoiler, setSpoiler] = useState<SpoilerLevel>('none');
   const [drama, setDrama] = useState<Drama | null>(null);
@@ -147,6 +151,20 @@ export default function StudioPublish() {
     toast.show({ message: 'Cancelling as soon as the current step finishes', tone: 'default' });
   };
 
+  const saveAsTemplate = async () => {
+    if (!project) return;
+    setSavingTpl(true);
+    try {
+      const t = await saveUserTemplate(project, tplName || project.name || 'My template');
+      toast.show({ message: `Template “${t.name}” saved — ${t.slots.length} clip slots`, icon: 'albums', tone: 'success' });
+      setTplName('');
+    } catch (err) {
+      toast.show({ message: (err as Error)?.message || 'Could not save the template', tone: 'danger' });
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
   const saveDraft = async () => {
     try {
       await saveStudioDraft(project, covers[coverIdx] ?? undefined);
@@ -165,6 +183,19 @@ export default function StudioPublish() {
     document.body.appendChild(a);
     a.click();
     a.remove();
+  };
+
+  // Share sheet → TikTok, Reels, WhatsApp, anything installed.
+  const shareFile = async (uri: string, mime: string) => {
+    try {
+      if (Platform.OS === 'web' || !(await Sharing.isAvailableAsync())) {
+        toast.show({ message: 'Sharing isn’t available on this device', tone: 'default' });
+        return;
+      }
+      await Sharing.shareAsync(uri, { mimeType: mime, dialogTitle: 'Share your Hallyu Cut', UTI: 'public.mpeg-4' });
+    } catch {
+      toast.show({ message: 'Could not open the share sheet', tone: 'danger' });
+    }
   };
 
   const runValidatedExport = async (allowWebmFallback: boolean): Promise<{ result: ExportResult; validation: ExportValidationResult }> => {
@@ -220,13 +251,27 @@ export default function StudioPublish() {
     abortRef.current = { aborted: false };
     try {
       const { result } = await runValidatedExport(true);
-      if (Platform.OS === 'web') triggerDownload(result.uri, result.container);
-      haptic.success();
-      toast.show({
-        message: `Exported (${fmtBytes(result.bytes)} · ${result.container.toUpperCase()})`,
-        icon: 'checkmark-circle',
-        tone: 'success',
-      });
+      if (Platform.OS === 'web') {
+        triggerDownload(result.uri, result.container);
+        haptic.success();
+        toast.show({ message: `Exported (${fmtBytes(result.bytes)} · ${result.container.toUpperCase()})`, icon: 'checkmark-circle', tone: 'success' });
+      } else {
+        setStageTitle('Saving to your gallery');
+        let saved = false;
+        try {
+          saved = (await saveImage(result.uri, `cut-${project.id}-${result.bytes}`)).saved;
+        } catch (err) {
+          toast.show({ message: (err as Error)?.message || 'Could not save to the gallery', tone: 'danger' });
+        }
+        haptic.success();
+        toast.show({
+          message: saved ? `Saved to your gallery (${fmtBytes(result.bytes)})` : `Exported (${fmtBytes(result.bytes)})`,
+          icon: 'checkmark-circle',
+          tone: 'success',
+          actionLabel: 'Share',
+          onAction: () => void shareFile(result.uri, result.mime),
+        });
+      }
     } catch (e) {
       const why = e instanceof ExportError ? e.message : (e as { message?: string })?.message || 'Export failed';
       if (!String(why).toLowerCase().includes('cancel')) {
@@ -545,19 +590,44 @@ export default function StudioPublish() {
                 icon="download-outline"
                 onPress={() => triggerDownload(lastExport.result.uri, lastExport.result.container)}
               />
-            ) : null}
+            ) : (
+              <Button
+                label="Share to TikTok, Reels, WhatsApp…"
+                size="sm"
+                variant="secondary"
+                icon="share-outline"
+                onPress={() => void shareFile(lastExport.result.uri, lastExport.result.mime)}
+              />
+            )}
           </View>
         ) : null}
 
         {/* Export Locally (Works even without login & uses WebM fallback when needed) */}
         <Button
-          label={publishing ? 'Exporting…' : 'Export & Save to Device'}
+          label={publishing ? 'Exporting…' : Platform.OS === 'web' ? 'Export & Download' : 'Export & Save to Gallery'}
           variant="secondary"
           icon="download-outline"
           block
           disabled={publishing || !localSupport.ok}
           onPress={() => void exportLocally()}
         />
+
+        {/* Save as template — others (or you) drop in new clips and get the same edit */}
+        <View style={styles.card}>
+          <Text variant="label">Save as template</Text>
+          <Text variant="caption" tone="tertiary">
+            Keeps your cuts, speed curves, effects, transitions, text and keyframes. Use it later from Studio → My templates with new clips.
+          </Text>
+          <TextField value={tplName} onChangeText={setTplName} placeholder={project.name || 'Template name'} maxLength={40} />
+          <Button
+            label={savingTpl ? 'Saving…' : `Save template (${project.clips.filter((c) => !c.missing).length} slots)`}
+            size="sm"
+            variant="secondary"
+            icon="albums-outline"
+            disabled={savingTpl}
+            onPress={() => void saveAsTemplate()}
+          />
+        </View>
 
         {/* Community Publish Section */}
         <View style={styles.card}>

@@ -17,7 +17,9 @@ export const HARD_MAX_BYTES = 100 * 1024 * 1024;
 export const BITRATE_BPS: Record<'720p' | '1080p', number> = { '720p': 2_500_000, '1080p': 4_500_000 };
 export const AUDIO_BITRATE_BPS = 128_000;
 
-export const SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
+export const SPEEDS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 10] as const;
+export const MIN_SPEED = 0.1;
+export const MAX_SPEED = 10;
 
 export interface GradeParams {
   /** -100..100 */
@@ -132,6 +134,10 @@ export interface ClipModel {
   fadeOutMs?: number;
   /** Ken Burns zoom, timeline-normalized: start/end scale (1 = fit). */
   kenBurns: { from: number; to: number } | null;
+  /** Free rotation in degrees (two-finger twist on the stage). */
+  spin?: number;
+  /** Clip keyframes — position / scale / rotation / opacity over the clip's playback. */
+  keyframes?: ClipKeyframe[];
   /** Transition INTO the next clip (null/undefined = hard cut). */
   transitionOut: { id: string; durationMs: number; intensity?: number } | null;
   mask?: ClipMask | null;
@@ -141,6 +147,17 @@ export interface ClipModel {
 }
 
 export type KeyframeEase = 'linear' | 'ease-in' | 'ease-out' | 'smooth' | 'snap';
+
+export interface ClipKeyframe {
+  /** Ms from the start of the clip's playback window (timeline time, after speed). */
+  atMs: number;
+  ease?: KeyframeEase;
+  tx?: number;
+  ty?: number;
+  scale?: number;
+  spin?: number;
+  opacity?: number;
+}
 
 export interface OverlayKeyframe {
   /** Absolute ms from project start. */
@@ -378,6 +395,7 @@ export function migrateProject(raw: unknown): StudioProject {
         opacity: c.opacity ?? 1,
         kenBurns: c.kenBurns ?? null,
         transitionOut: c.transitionOut ?? null,
+        keyframes: Array.isArray(c.keyframes) ? c.keyframes.filter((k) => Number.isFinite(k?.atMs)) : undefined,
       }))
     : [];
 
@@ -478,13 +496,13 @@ function sampleCurveSpeed(points: SpeedPoint[], u: number): number {
     if (u >= a.t && u <= b.t) {
       const span = Math.max(1e-6, b.t - a.t);
       const frac = (u - a.t) / span;
-      return Math.max(0.25, a.speed + (b.speed - a.speed) * frac);
+      return Math.max(MIN_SPEED, Math.min(MAX_SPEED, a.speed + (b.speed - a.speed) * frac));
     }
   }
   return 1;
 }
 
-const RAMP_STEPS = 32;
+const RAMP_STEPS = 48;
 
 export function effectiveSpeedAt(clip: ClipModel, normalizedProgress: number): number {
   const pts = clip.speedRamp?.points;
@@ -498,7 +516,7 @@ export function clipDurationMs(clip: ClipModel): number {
   const sourceSpan = Math.max(1, clip.outMs - clip.inMs);
   const pts = clip.speedRamp?.points;
   if (!pts || pts.length < 2) {
-    return Math.max(1, Math.round(sourceSpan / Math.max(0.25, clip.speed)));
+    return Math.max(1, Math.round(sourceSpan / Math.max(MIN_SPEED, clip.speed)));
   }
   const du = 1 / RAMP_STEPS;
   let total = 0;
@@ -579,13 +597,21 @@ export function sourceTimeAt(clip: ClipModel, elapsedInClipMs: number): number {
     : Math.min(clip.outMs, clip.inMs + forwardOffset);
 }
 
+/** Instantaneous playback rate (source ms per timeline ms) — drives <video>.playbackRate so curves play smoothly. */
+export function instantRateAt(clip: ClipModel, elapsedInClipMs: number): number {
+  if (!clip.speedRamp?.points || clip.speedRamp.points.length < 2) return clip.speed;
+  const a = sourceTimeAt({ ...clip, reverse: false }, Math.max(0, elapsedInClipMs));
+  const b = sourceTimeAt({ ...clip, reverse: false }, Math.max(0, elapsedInClipMs) + 40);
+  return Math.max(MIN_SPEED, Math.min(MAX_SPEED, (b - a) / 40 || clip.speed));
+}
+
 /** Convert a source timestamp inside `clip` back to elapsed playback ms. */
 export function timelineMsForSourceTime(clip: ClipModel, sourceMs: number): number {
   const clamped = Math.min(clip.outMs, Math.max(clip.inMs, sourceMs));
   const targetRatio = (clamped - clip.inMs) / Math.max(1, clip.outMs - clip.inMs);
   const pts = clip.speedRamp?.points;
   if (!pts || pts.length < 2) {
-    return (clamped - clip.inMs) / Math.max(0.25, clip.speed);
+    return (clamped - clip.inMs) / Math.max(MIN_SPEED, clip.speed);
   }
   const sourceSpan = Math.max(1, clip.outMs - clip.inMs);
   const du = 1 / RAMP_STEPS;
@@ -619,7 +645,7 @@ export function validateProject(project: StudioProject): ProjectIssue[] {
     if (clip.missing) issues.push({ level: 'error', message: `Clip ${i + 1} source media is missing — relink it before exporting.` });
     if (clip.outMs - clip.inMs < 200) issues.push({ level: 'error', message: `Clip ${i + 1} is too short after trimming.` });
     if (clip.outMs > clip.sourceDurationMs + 50) issues.push({ level: 'error', message: `Clip ${i + 1} trims past its end.` });
-    if (!clip.speedRamp && !(SPEEDS as readonly number[]).includes(clip.speed)) {
+    if (!clip.speedRamp && !(clip.speed >= MIN_SPEED && clip.speed <= MAX_SPEED)) {
       issues.push({ level: 'error', message: `Clip ${i + 1} has an unsupported speed.` });
     }
     if (clip.transitionOut && clip.transitionOut.durationMs > 0) {

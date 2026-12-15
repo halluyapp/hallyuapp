@@ -54,7 +54,9 @@ import {
   type StudioProject,
   type StudioRatio,
 } from '../../lib/studio/project';
-import { OUTRO_MS } from '../../lib/studio/render/frame';
+import { OUTRO_MS, overlayStateAt } from '../../lib/studio/render/frame';
+import { keyframeNear, toggleKeyframe } from '../../lib/studio/keyframes';
+import { snapTick } from '../../lib/studio/haptics';
 import { playback, usePlaying, useTimeMs } from '../../lib/studio/playback';
 import { getStudioProject, updateStudioProject, useStudioProject } from '../../lib/studio/session';
 import { clipThumb } from '../../lib/studio/thumbs';
@@ -470,6 +472,31 @@ export default function StudioEdit() {
     }
   };
 
+  // CapCut ◆: add a keyframe at the playhead (capturing the current look) or remove the one that's there.
+  const kfHere = keyframeNear(project, selection, timeMs);
+  const toggleKf = () => {
+    const sel = selection;
+    if (!sel || (sel.kind !== 'clip' && sel.kind !== 'overlay')) return;
+    let ovState: { x: number; y: number; scale: number; rotation: number; opacity: number } | null = null;
+    if (sel.kind === 'overlay') {
+      const o = project.overlays.find((x) => x.id === sel.id);
+      if (o && (timeMs < o.startMs || timeMs > o.endMs)) {
+        toast.show({ message: 'Move the playhead over this layer first', tone: 'default' });
+        return;
+      }
+      const st = o ? overlayStateAt(o, timeMs) : null;
+      if (st) ovState = { x: st.x, y: st.y, scale: st.scale, rotation: st.rotation, opacity: st.opacity };
+    }
+    const res = toggleKeyframe(project, sel, timeMs, ovState);
+    commit(() => res.project);
+    snapTick();
+    toast.show({
+      message: res.added ? 'Keyframe added — move, pinch or twist on the preview to animate' : 'Keyframe removed',
+      icon: 'diamond',
+      tone: res.added ? 'success' : 'default',
+    });
+  };
+
   const runTool = (key: string) => {
     const sel = selection;
     switch (key) {
@@ -526,6 +553,13 @@ export default function StudioEdit() {
         return;
       case 'proxy':
         toggleProxy();
+        return;
+      case 'keyframes':
+        if (sel?.kind === 'clip' || sel?.kind === 'overlay') {
+          toggleKf();
+          return;
+        }
+        openTab(key);
         return;
       case 'replace-media':
         router.push('/studio/capture');
@@ -594,6 +628,7 @@ export default function StudioEdit() {
           muted={mutedPreview}
           splitCompare={splitCompare}
           selectedOverlayId={selectedOverlayId}
+          selectedClipId={selectedClipId}
           onSelectOverlay={(id) => {
             // Tap selects; tapping the selected layer again opens its editor.
             if (id && id === selectedOverlayId) {
@@ -632,6 +667,11 @@ export default function StudioEdit() {
           <Pressable onPress={() => setMutedPreview((m) => !m)} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel={mutedPreview ? 'Unmute preview' : 'Mute preview'}>
             <Ionicons name={mutedPreview ? 'volume-mute-outline' : 'volume-high-outline'} size={20} color={mutedPreview ? colors.textSecondary : colors.textPrimary} />
           </Pressable>
+          {selection && (selection.kind === 'clip' || selection.kind === 'overlay') ? (
+            <Pressable onPress={toggleKf} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel={kfHere ? 'Remove keyframe' : 'Add keyframe'}>
+              <Ionicons name={kfHere ? 'diamond' : 'diamond-outline'} size={19} color={kfHere ? colors.accent : colors.textPrimary} />
+            </Pressable>
+          ) : null}
           <Pressable onPress={undo} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel="Undo" disabled={!undoStack.current.length}>
             <Ionicons name="arrow-undo" size={20} color={undoStack.current.length ? colors.textPrimary : colors.textDisabled} />
           </Pressable>

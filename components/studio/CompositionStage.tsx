@@ -6,6 +6,7 @@ import { colors, radius } from '../../constants/theme';
 import { useSeasonal } from '../../lib/seasonal';
 import { snapTick } from '../../lib/studio/haptics';
 import { canvasSize, type OverlayModel, type StudioProject, type Timeline } from '../../lib/studio/project';
+import { clipElapsedAt, clipStateAt, writeClipTransform, writeOverlayTransform } from '../../lib/studio/keyframes';
 import { overlayStateAt } from '../../lib/studio/render/frame';
 import { RenderSurface } from './stage/RenderSurface';
 
@@ -18,6 +19,8 @@ interface Props {
   splitCompare?: boolean;
   style?: StyleProp<ViewStyle>;
   selectedOverlayId?: string | null;
+  /** When a clip is selected (and no text/sticker), stage gestures move / scale / rotate the clip itself. */
+  selectedClipId?: string | null;
   onSelectOverlay?: (id: string | null) => void;
   update?: (fn: (draft: StudioProject) => StudioProject) => void;
   onGestureStart?: () => void;
@@ -72,8 +75,10 @@ export function CompositionStage(props: Props) {
   const editable = Boolean(selected && selectedState && props.update && !selected.locked && !overlaysLocked);
 
   // Latest values for gesture callbacks (gestures are created once).
-  const live = useRef({ props, box, selected, selectedState, editable, timeMs });
-  live.current = { props, box, selected, selectedState, editable, timeMs };
+  const selectedClip = !selected && props.selectedClipId ? (project.clips.find((c) => c.id === props.selectedClipId) ?? null) : null;
+  const clipActive = Boolean(selectedClip && props.update && !project.tracks?.lockedTracks?.includes('video'));
+  const live = useRef({ props, box, selected, selectedState, editable, timeMs, selectedClip, clipActive });
+  live.current = { props, box, selected, selectedState, editable, timeMs, selectedClip, clipActive };
 
   const hitTest = (px: number, py: number): string | null => {
     const { box: b } = live.current;
@@ -92,24 +97,52 @@ export function CompositionStage(props: Props) {
     return null;
   };
 
-  const patch = (fn: (o: OverlayModel) => void) => {
+  const patch = (values: Partial<{ x: number; y: number; scale: number; rotation: number }>) => {
     const id = live.current.selected?.id;
     const upd = live.current.props.update;
+    const t = live.current.timeMs;
     if (!id || !upd) return;
     upd((draft) => {
       const o = draft.overlays.find((x) => x.id === id);
-      if (o) fn(o);
+      const st = o ? overlayStateAt(o, t) : null;
+      if (o && st) writeOverlayTransform(o, t, { x: st.x, y: st.y, scale: st.scale, rotation: st.rotation, opacity: st.opacity }, values);
       return draft;
     });
   };
 
-  const g = useRef({ x: 0, y: 0, scale: 1, rotation: 0, started: false, snapV: false, snapH: false, active: false });
+  const patchClip = (values: Partial<{ tx: number; ty: number; scale: number; spin: number }>) => {
+    const cur = live.current;
+    const id = cur.selectedClip?.id;
+    const upd = cur.props.update;
+    if (!id || !upd) return;
+    upd((draft) => {
+      const c = draft.clips.find((x) => x.id === id);
+      const el = clipElapsedAt(draft, id, cur.timeMs);
+      if (c && el !== null) writeClipTransform(c, el, values);
+      return draft;
+    });
+  };
+
+  const g = useRef({ x: 0, y: 0, scale: 1, rotation: 0, started: false, snapV: false, snapH: false, active: false, mode: 'overlay' as 'overlay' | 'clip' });
+
+  const beginClip = () => {
+    const cur = live.current;
+    if (!cur.clipActive || !cur.selectedClip) return false;
+    if (!g.current.active) {
+      const el = clipElapsedAt(cur.props.project, cur.selectedClip.id, cur.timeMs) ?? 0;
+      const st = clipStateAt(cur.selectedClip, el);
+      g.current = { ...g.current, x: st.tx, y: st.ty, scale: st.scale, rotation: st.spin, active: true, snapV: false, snapH: false, mode: 'clip' };
+      cur.props.onGestureStart?.();
+    }
+    return true;
+  };
 
   const begin = () => {
+    if (!live.current.selected && live.current.clipActive) return beginClip();
     const st = live.current.selectedState;
     if (!st) return false;
     if (!g.current.active) {
-      g.current = { ...g.current, x: st.x, y: st.y, scale: st.scale, rotation: st.rotation, active: true, snapV: false, snapH: false };
+      g.current = { ...g.current, x: st.x, y: st.y, scale: st.scale, rotation: st.rotation, active: true, snapV: false, snapH: false, mode: 'overlay' };
       live.current.props.onGestureStart?.();
     }
     return true;
@@ -140,11 +173,29 @@ export function CompositionStage(props: Props) {
           g.current.started = false;
           return;
         }
+        if (!hit && !cur.selected && cur.clipActive) {
+          g.current.started = beginClip();
+          return;
+        }
         g.current.started = Boolean(cur.editable && hit) && begin();
       })
       .onUpdate((e) => {
         if (!g.current.started) return;
         const b = live.current.box;
+        if (g.current.mode === 'clip') {
+          let tx = g.current.x + e.translationX / b.w;
+          let ty = g.current.y + e.translationY / b.h;
+          const v = Math.abs(tx) < SNAP;
+          const h = Math.abs(ty) < SNAP;
+          if (v) tx = 0;
+          if (h) ty = 0;
+          if ((v && !g.current.snapV) || (h && !g.current.snapH)) snapTick();
+          if (v !== g.current.snapV || h !== g.current.snapH) setGuides({ v, h });
+          g.current.snapV = v;
+          g.current.snapH = h;
+          patchClip({ tx: Number(tx.toFixed(4)), ty: Number(ty.toFixed(4)) });
+          return;
+        }
         let nx = Math.max(0.02, Math.min(0.98, g.current.x + e.translationX / b.w));
         let ny = Math.max(0.02, Math.min(0.98, g.current.y + e.translationY / b.h));
         const v = Math.abs(nx - 0.5) < SNAP;
@@ -155,36 +206,35 @@ export function CompositionStage(props: Props) {
         if (v !== g.current.snapV || h !== g.current.snapH) setGuides({ v, h });
         g.current.snapV = v;
         g.current.snapH = h;
-        patch((o) => {
-          o.x = Number(nx.toFixed(4));
-          o.y = Number(ny.toFixed(4));
-        });
+        patch({ x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) });
       })
       .onFinalize(end);
 
     const pinch = Gesture.Pinch()
       .runOnJS(true)
       .onStart(() => {
-        if (live.current.editable) begin();
+        if (live.current.editable || (!live.current.selected && live.current.clipActive)) begin();
       })
       .onUpdate((e) => {
         if (!g.current.active) return;
         const s = Math.max(0.2, Math.min(6, g.current.scale * e.scale));
-        patch((o) => (o.scale = Number(s.toFixed(3))));
+        if (g.current.mode === 'clip') patchClip({ scale: Number(s.toFixed(3)) });
+        else patch({ scale: Number(s.toFixed(3)) });
       })
       .onFinalize(end);
 
     const rotate = Gesture.Rotation()
       .runOnJS(true)
       .onStart(() => {
-        if (live.current.editable) begin();
+        if (live.current.editable || (!live.current.selected && live.current.clipActive)) begin();
       })
       .onUpdate((e) => {
         if (!g.current.active) return;
         let deg = g.current.rotation + (e.rotation * 180) / Math.PI;
         const near = Math.round(deg / 90) * 90;
         if (Math.abs(deg - near) < 4) deg = near;
-        patch((o) => (o.rotation = Math.round(deg)));
+        if (g.current.mode === 'clip') patchClip({ spin: Math.round(deg) });
+        else patch({ rotation: Math.round(deg) });
       })
       .onFinalize(end);
 
@@ -203,10 +253,12 @@ export function CompositionStage(props: Props) {
         </GestureDetector>
         {guides.v ? <View pointerEvents="none" style={[styles.guideV, { left: box.w / 2 - 0.5 }]} /> : null}
         {guides.h ? <View pointerEvents="none" style={[styles.guideH, { top: box.h / 2 - 0.5 }]} /> : null}
+        {clipActive ? <View pointerEvents="none" style={styles.clipFrame} /> : null}
         {editable && selected && selectedState ? (
           <SelectionChrome
             overlay={selected}
             state={selectedState}
+            timeMs={timeMs}
             box={box}
             onGestureStart={props.onGestureStart}
             update={props.update!}
@@ -253,6 +305,7 @@ function estimateBox(o: OverlayModel, scale: number, box: Box): { w: number; h: 
 function SelectionChrome({
   overlay,
   state,
+  timeMs,
   box,
   update,
   onGestureStart,
@@ -260,6 +313,7 @@ function SelectionChrome({
 }: {
   overlay: OverlayModel;
   state: { x: number; y: number; scale: number; rotation: number; opacity: number };
+  timeMs: number;
   box: Box;
   update: (fn: (draft: StudioProject) => StudioProject) => void;
   onGestureStart?: () => void;
@@ -268,8 +322,8 @@ function SelectionChrome({
   const est = estimateBox(overlay, state.scale, box);
   const cx = state.x * box.w;
   const cy = state.y * box.h;
-  const live = useRef({ id: overlay.id, cx, cy, scale: state.scale, rotation: state.rotation, update, onGestureStart });
-  live.current = { id: overlay.id, cx, cy, scale: state.scale, rotation: state.rotation, update, onGestureStart };
+  const live = useRef({ id: overlay.id, cx, cy, scale: state.scale, rotation: state.rotation, update, onGestureStart, timeMs });
+  live.current = { id: overlay.id, cx, cy, scale: state.scale, rotation: state.rotation, update, onGestureStart, timeMs };
   const start = useRef({ dist: 1, angle: 0, scale: 1, rotation: 0 });
 
   // One-finger scale + rotate from the corner handle (CapCut's bottom-right knob).
@@ -298,9 +352,14 @@ function SelectionChrome({
           if (Math.abs(rot - near) < 4) rot = near;
           l.update((draft) => {
             const o = draft.overlays.find((x) => x.id === l.id);
-            if (o) {
-              o.scale = Number(s.toFixed(3));
-              o.rotation = Math.round(rot);
+            const st = o ? overlayStateAt(o, l.timeMs) : null;
+            if (o && st) {
+              writeOverlayTransform(
+                o,
+                l.timeMs,
+                { x: st.x, y: st.y, scale: st.scale, rotation: st.rotation, opacity: st.opacity },
+                { scale: Number(s.toFixed(3)), rotation: Math.round(rot) },
+              );
             }
             return draft;
           });
@@ -358,5 +417,6 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   guideV: { position: 'absolute', top: 0, bottom: 0, width: 1, backgroundColor: colors.accent },
+  clipFrame: { ...StyleSheet.absoluteFillObject, borderWidth: 2, borderColor: '#fff', borderRadius: radius.sm },
   guideH: { position: 'absolute', left: 0, right: 0, height: 1, backgroundColor: colors.accent },
 });

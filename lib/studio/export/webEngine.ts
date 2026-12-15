@@ -11,6 +11,7 @@ import {
   canvasSize,
   estimateExportBytes,
   HARD_MAX_BYTES,
+  instantRateAt,
   sourceTimeAt,
   type OverlayModel,
   type StudioProject,
@@ -276,12 +277,21 @@ export const webEngine: ExportEngine = {
           } else if (playingId !== id || ch.video.paused) {
             try {
               if (Math.abs(ch.video.currentTime - expected) > 0.3) ch.video.currentTime = expected;
-              ch.video.playbackRate = clip.speed;
+              ch.video.playbackRate = Math.max(0.0625, Math.min(16, instantRateAt(clip, Math.max(0, elapsed))));
               void ch.video.play();
             } catch {
               /* ignore */
             }
             playingId = id;
+          } else if (clip.speedRamp && Math.abs(ch.video.playbackRate - instantRateAt(clip, Math.max(0, elapsed))) > 0.02) {
+            ch.video.playbackRate = Math.max(0.0625, Math.min(16, instantRateAt(clip, Math.max(0, elapsed))));
+            if (Math.abs(ch.video.currentTime - expected) > 0.15) {
+              try {
+                ch.video.currentTime = expected;
+              } catch {
+                /* ignore */
+              }
+            }
           } else if (Math.abs(ch.video.currentTime - expected) > 0.4) {
             try {
               ch.video.currentTime = expected;

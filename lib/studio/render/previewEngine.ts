@@ -11,7 +11,7 @@
  * drifts from the picture. Stills / reversed clips fall back to the wall clock.
  */
 
-import { buildTimeline, canvasSize, sourceTimeAt, timelineMsForSourceTime, type OverlayModel, type StudioProject, type Timeline } from '../project';
+import { buildTimeline, canvasSize, instantRateAt, sourceTimeAt, timelineMsForSourceTime, type OverlayModel, type StudioProject, type Timeline } from '../project';
 import { drawFrame, OUTRO_MS, type FrameAssets } from './frame';
 
 export interface PreviewEngineEvents {
@@ -294,12 +294,12 @@ export class PreviewEngine {
       v.volume = clipMuted ? 0 : Math.min(1, Math.max(0, w?.clip.volume ?? 1));
       const reverse = Boolean(w?.clip.reverse);
       if (playing && !reverse) {
-        const rate = Math.max(0.25, Math.min(4, w ? w.clip.speed : 1));
+        const rate = w ? Math.max(0.0625, Math.min(16, instantRateAt(w.clip, Math.max(0, t - w.startMs)))) : 1;
         if (Math.abs(v.playbackRate - rate) > 0.01) v.playbackRate = rate;
         if (v.paused) {
           if (Math.abs(v.currentTime - expected) > 0.25) this.safeSeek(v, expected);
           void v.play().catch(() => undefined);
-        } else if (Math.abs(v.currentTime - expected) > 0.5) {
+        } else if (Math.abs(v.currentTime - expected) > (w?.clip.speedRamp ? 0.18 : 0.5)) {
           this.safeSeek(v, expected);
         }
       } else {

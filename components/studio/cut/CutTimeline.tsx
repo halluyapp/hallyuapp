@@ -580,6 +580,13 @@ function ClipBlock({
             {clip.reverse ? <Ionicons name="play-back" size={10} color="#fff" /> : null}
             {clip.muted ? <Ionicons name="volume-mute" size={10} color="#fff" /> : null}
           </View>
+          {clip.keyframes?.length ? (
+            <View style={StyleSheet.absoluteFill} pointerEvents="none">
+              {clip.keyframes.map((k, i) => (
+                <View key={i} style={[styles.kfDiamond, { left: Math.max(0, Math.min(blockW - 9, k.atMs * px - 4.5)) }]} />
+              ))}
+            </View>
+          ) : null}
         </View>
       </GestureDetector>
       {selected ? (
@@ -820,6 +827,13 @@ const LayerBar = memo(function LayerBar({ item, ctx, selected }: { item: LayerIt
               ))}
             </View>
           ) : null}
+          {item.kind === 'overlay' && item.model.keyframes?.length ? (
+            <View style={StyleSheet.absoluteFill} pointerEvents="none">
+              {item.model.keyframes.map((k, i) => (
+                <View key={i} style={[styles.kfDiamond, { left: Math.max(0, Math.min(w - 9, (k.atMs - item.startMs) * ctx.px - 4.5)) }]} />
+              ))}
+            </View>
+          ) : null}
           {item.kind === 'audio' && item.model.beatMarkersMs?.length ? (
             <View style={StyleSheet.absoluteFill} pointerEvents="none">
               {item.model.beatMarkersMs.map((b) => {
@@ -864,6 +878,7 @@ function useAudioPeaks(uri: string | null, seed: string): number[] | null {
 }
 
 const styles = StyleSheet.create({
+  kfDiamond: { position: 'absolute', bottom: 3, width: 9, height: 9, backgroundColor: '#fff', borderWidth: 1, borderColor: '#000', transform: [{ rotate: '45deg' }] },
   wrap: { flex: 1, backgroundColor: '#0B0B0D', overflow: 'hidden' },
   flex: { flex: 1 },
   tick: { position: 'absolute', top: 0, height: RULER_H, justifyContent: 'center' },

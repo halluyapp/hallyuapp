@@ -13,6 +13,7 @@
  *   • Optional Hallyu watermark & outro card (respecting user preference)
  */
 
+import { clipStateAt } from '../keyframes';
 import { effectiveGrade, gradeToFilter } from '../catalogs';
 import type { ClipModel, OverlayModel, StudioProject, Timeline, TimelineEffectModel } from '../project';
 import { drawVideoEffect, getNoisePattern, hashNoise, resolveEffectTransform } from './effects';
@@ -142,12 +143,13 @@ function drawSource(
 
   const progress = clamp01(elapsedMs / Math.max(1, clip.outMs - clip.inMs));
   const zoom = clip.kenBurns ? lerp(clip.kenBurns.from, clip.kenBurns.to, progress) : 1;
-  const userScale = clip.scale ?? 1;
+  const kf = clipStateAt(clip, elapsedMs);
+  const userScale = kf.scale;
   const kX = fitMode === 'fill' ? scaleX * zoom * userScale * style.scale : baseScale * zoom * userScale * style.scale;
   const kY = fitMode === 'fill' ? scaleY * zoom * userScale * style.scale : baseScale * zoom * userScale * style.scale;
 
   // Clip fade-in / fade-out envelope
-  let clipAlpha = style.alpha * (clip.opacity ?? 1);
+  let clipAlpha = style.alpha * kf.opacity;
   if ((clip.fadeInMs ?? 0) > 0 && elapsedMs < clip.fadeInMs!) {
     clipAlpha *= clamp01(elapsedMs / clip.fadeInMs!);
   }
@@ -188,10 +190,11 @@ function drawSource(
     ctx.clip(m.invert ? 'evenodd' : 'nonzero');
   }
 
-  const userTx = (clip.tx ?? 0) * W;
-  const userTy = (clip.ty ?? 0) * H;
+  const userTx = kf.tx * W;
+  const userTy = kf.ty * H;
   ctx.translate(W / 2 + style.tx + userTx, H / 2 + style.ty + userTy);
   if (style.rot) ctx.rotate((style.rot * Math.PI) / 180);
+  if (kf.spin) ctx.rotate((kf.spin * Math.PI) / 180);
   if (clip.rotate) ctx.rotate((clip.rotate * Math.PI) / 180);
   if (style.flipH || clip.flipH) ctx.scale(-1, 1);
   if (style.flipV || clip.flipV) ctx.scale(1, -1);

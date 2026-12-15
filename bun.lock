@@ -32,6 +32,7 @@
         "expo-router": "~3.5.23",
         "expo-screen-orientation": "~7.0.5",
         "expo-secure-store": "~13.0.1",
+        "expo-sharing": "~12.0.1",
         "expo-splash-screen": "^0.27.7",
         "expo-status-bar": "~1.12.1",
         "expo-system-ui": "~3.0.7",
@@ -1147,6 +1148,8 @@
     "expo-screen-orientation": ["expo-screen-orientation@7.0.5", "", { "peerDependencies": { "expo": "*" } }, "sha512-1j0MzVzYpjKQo4BWowQ3ZYwC3OnddX/8k06C8VYTAxMyd8ou1k+rG4tm+GIV2n2RSzc3g7cfPlQwSYr3/SGmbg=="],
 
     "expo-secure-store": ["expo-secure-store@13.0.2", "", { "peerDependencies": { "expo": "*" } }, "sha512-3QYgoneo8p8yeeBPBiAfokNNc2xq6+n8+Ob4fAlErEcf4H7Y72LH+K/dx0nQyWau2ZKZUXBxyyfuHFyVKrEVLg=="],
+
+    "expo-sharing": ["expo-sharing@12.0.1", "", { "peerDependencies": { "expo": "*" } }, "sha512-wBT+WeXwapj/9NWuLJO01vi9bdlchYu/Q/xD8slL/Ls4vVYku8CPqzkTtDFcjLrjtlJqyeHsdQXwKLvORmBIew=="],
 
     "expo-splash-screen": ["expo-splash-screen@0.27.7", "", { "dependencies": { "@expo/prebuild-config": "7.0.9" }, "peerDependencies": { "expo": "*" } }, "sha512-s+eGcG185878nixlrjhhLD6UDYrvoqBUaBkIEozBVWFg3pkdsKpONPiUAco4XR3h7I/9ODq4quN28RJLFO+s0Q=="],
 

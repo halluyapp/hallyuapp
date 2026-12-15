@@ -3,7 +3,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
-import Svg, { Polyline } from 'react-native-svg';
 import { colors, radius, space } from '../../constants/theme';
 import { GatewayError } from '../../lib/api/aiGateway';
 import { useSeasonal } from '../../lib/seasonal';
@@ -23,8 +22,12 @@ import {
   parseSubtitlesToOverlays,
   type CopiedClipAttributes,
 } from '../../lib/studio/operations';
+import { SpeedCurveEditor } from './cut/SpeedCurveEditor';
 import {
+  buildTimeline,
+  clipDurationMs,
   NEUTRAL_GRADE,
+  sourceTimeAt,
   SPEEDS,
   uid,
   type ClipFitMode,
@@ -442,9 +445,10 @@ export function SpeedRampSheet({ visible, onClose, project, update, selectedClip
   if (!clip) return null;
 
   const activePreset = SPEED_CURVE_PRESETS.find((p) => p.id === (clip.speedRamp?.presetId ?? 'none')) ?? SPEED_CURVE_PRESETS[0]!;
-  const svgPoints = activePreset.points
-    .map((pt) => `${(pt.t * 280).toFixed(1)},${(58 - Math.min(4, Math.max(0.25, pt.speed)) * 12).toFixed(1)}`)
-    .join(' ');
+  const win = buildTimeline(project).windows.find((w) => w.clip.id === clip.id);
+  const playheadT = win && currentMs >= win.startMs && currentMs <= win.startMs + win.durationMs
+    ? (sourceTimeAt({ ...clip, reverse: false }, currentMs - win.startMs) - clip.inMs) / Math.max(1, clip.outMs - clip.inMs)
+    : undefined;
 
   const handleFreeze = async () => {
     const thumb = await clipThumb(clip.uri, currentMs, clip.still);
@@ -484,11 +488,13 @@ export function SpeedRampSheet({ visible, onClose, project, update, selectedClip
       </View>
 
       <View style={styles.curveBox}>
-        <Svg width="100%" height={64} viewBox="0 0 280 64">
-          <Polyline points={svgPoints} fill="none" stroke={colors.accent} strokeWidth={3} />
-        </Svg>
+        <SpeedCurveEditor
+          points={clip.speedRamp?.points ?? [{ t: 0, speed: clip.speed }, { t: 1, speed: clip.speed }]}
+          playheadT={playheadT}
+          onChange={(pts) => update(apply((c) => { c.speedRamp = { presetId: 'custom', points: pts }; }))}
+        />
         <Text variant="caption" tone="tertiary" style={{ textAlign: 'center' }}>
-          {clip.speedRamp ? `Curve: ${activePreset.label} (frame-stepped without artificial optical-flow blur)` : `Constant ${clip.speed}× speed`}
+          {clip.speedRamp ? `${clip.speedRamp.presetId === 'custom' ? 'Custom curve' : activePreset.label} · ${(clipDurationMs(clip) / 1000).toFixed(1)}s` : `Constant ${clip.speed}× · ${(clipDurationMs(clip) / 1000).toFixed(1)}s`}
         </Text>
       </View>
 
