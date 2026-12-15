@@ -1,9 +1,9 @@
 /**
- * Native (device) export — placeholder resolution for web bundles.
+ * Native (device) export — Web bundle stub.
  *
- * The real runner lives in `nativeEngine.native.ts` (metro picks it for iOS/Android)
- * and talks to ffmpeg-kit through an optional, late-bound require so the JavaScript
- * bundle never hard-depends on a native binary. On web this file answers honestly.
+ * The real runner lives in `nativeEngine.native.ts` (Metro picks it for iOS/Android)
+ * and invokes AndroidX Media3 Transformer / iOS AVFoundation (`HallyuNativeExport`)
+ * or FFmpegKit. On web this module answers honestly while `webEngine` performs exports.
  */
 
 import type { ExportEngine } from './engine';
@@ -13,10 +13,10 @@ export const nativeEngine: ExportEngine = {
   supports() {
     return {
       ok: false,
-      notes: ['On-device export ships with the native build (M7) — export from the web app meanwhile.'],
+      notes: ['On-device Media3/AVFoundation export runs on iOS and Android builds — using WebCodecs on web.'],
     };
   },
   export() {
-    return Promise.reject(new Error('On-device export ships with the native build (M7).'));
+    return Promise.reject(new Error('On-device export runs on iOS and Android native builds.'));
   },
 };

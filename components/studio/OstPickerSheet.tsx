@@ -4,7 +4,7 @@ import { Image as ExpoImage } from 'expo-image';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { colors, fonts, radius, space } from '../../constants/theme';
-import { OST_QUICK_MOODS, type OstTrack, searchOstLibrary } from '../../lib/api/ost';
+import { OST_QUICK_MOODS, type OstTrack, searchMusicCatalog } from '../../lib/api/ost';
 import { haptic } from '../../lib/hooks';
 import { Sheet } from '../ui/Sheet';
 import { Text } from '../ui/Text';
@@ -67,7 +67,7 @@ export function OstPickerSheet({ visible, initialQuery, selectedId, onClose, onS
       setLoading(true);
       setError(null);
       try {
-        const list = await searchOstLibrary(q, controller.signal);
+        const list = await searchMusicCatalog(q, { mode: 'all', signal: controller.signal });
         if (!controller.signal.aborted) {
           setTracks(list);
         }

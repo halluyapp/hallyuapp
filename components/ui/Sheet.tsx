@@ -1,10 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Animated, BackHandler, Dimensions, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, motion, radius, space } from '../../constants/theme';
 import { springs } from '../../lib/motion';
 import { Text } from './Text';
+
+const SheetDockContext = createContext(false);
+
+/**
+ * When wrapped around Studio workbench parameter trays, `<Sheet>` renders
+ * inline inside the docked tray panel instead of spawning a blocking Modal over
+ * the video preview stage.
+ */
+export function SheetDockProvider({ docked = true, children }: { docked?: boolean; children: React.ReactNode }) {
+  return <SheetDockContext.Provider value={docked}>{children}</SheetDockContext.Provider>;
+}
 
 export interface SheetProps {
   visible: boolean;
@@ -13,6 +24,7 @@ export interface SheetProps {
   subtitle?: string;
   detent?: 'content' | 'half' | 'full';
   blocking?: boolean; // scrim tap / back does not close
+  docked?: boolean; // explicit override to render inline in workbench tray
   children: React.ReactNode;
   footer?: React.ReactNode;
   scroll?: boolean;
@@ -20,10 +32,13 @@ export interface SheetProps {
 }
 
 /**
- * Bottom sheet: surface.2, top radius lg, 32×4 handle, overlay scrim.
- * Springs in (gentle), slides out in 160ms. Drag on the handle pill to dismiss, with reliable Android keyboard lift.
+ * Bottom sheet (or docked CapCut-style parameter tray when inside `SheetDockProvider`):
+ * surface.2, top radius lg, 32×4 handle, overlay scrim in modal mode, inline scroll tray in docked mode.
  */
-export function Sheet({ visible, onClose, title, subtitle, detent = 'content', blocking, children, footer, scroll = true, headerRight }: SheetProps) {
+export function Sheet({ visible, onClose, title, subtitle, detent = 'content', blocking, docked, children, footer, scroll = true, headerRight }: SheetProps) {
+  const ctxDocked = useContext(SheetDockContext);
+  const isDocked = docked ?? ctxDocked;
+
   const insets = useSafeAreaInsets();
   const screenH = Dimensions.get('window').height;
   const [mounted, setMounted] = useState(visible);
@@ -39,6 +54,10 @@ export function Sheet({ visible, onClose, title, subtitle, detent = 'content', b
   }, [y, scrim, screenH]);
 
   useEffect(() => {
+    if (isDocked) {
+      setMounted(visible);
+      return;
+    }
     if (visible) {
       setMounted(true);
       y.setValue(screenH);
@@ -51,10 +70,10 @@ export function Sheet({ visible, onClose, title, subtitle, detent = 'content', b
       close();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible]);
+  }, [visible, isDocked]);
 
   useEffect(() => {
-    if (!mounted || Platform.OS !== 'android') return;
+    if (isDocked || !mounted || Platform.OS !== 'android') return;
     const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
       setAndroidKeyboardH(Math.max(0, e.endCoordinates.height));
     });
@@ -65,16 +84,16 @@ export function Sheet({ visible, onClose, title, subtitle, detent = 'content', b
       showSub.remove();
       hideSub.remove();
     };
-  }, [mounted]);
+  }, [mounted, isDocked]);
 
   useEffect(() => {
-    if (!mounted) return;
+    if (isDocked || !mounted) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (!blocking) onClose();
       return true;
     });
     return () => sub.remove();
-  }, [mounted, blocking, onClose]);
+  }, [mounted, blocking, onClose, isDocked]);
 
   const pan = useRef(
     PanResponder.create({
@@ -88,6 +107,46 @@ export function Sheet({ visible, onClose, title, subtitle, detent = 'content', b
       },
     }),
   ).current;
+
+  if (isDocked) {
+    if (!visible) return null;
+    return (
+      <View style={styles.dockedRoot} accessibilityLabel={title ? `${title} tray` : 'Parameter tray'}>
+        {title ? (
+          <View style={styles.dockedHeader}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text variant="label" numberOfLines={1} style={styles.dockedTitle}>{title}</Text>
+              {subtitle ? (
+                <Text variant="caption" tone="secondary" numberOfLines={1} style={{ marginTop: 1, fontSize: 11 }}>
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
+            {headerRight ??
+              (!blocking ? (
+                <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close tray" style={styles.dockedClose}>
+                  <Ionicons name="close" size={18} color={colors.textPrimary} />
+                </Pressable>
+              ) : null)}
+          </View>
+        ) : null}
+        {scroll ? (
+          <ScrollView
+            bounces={false}
+            keyboardShouldPersistTaps="handled"
+            style={{ flex: 1 }}
+            contentContainerStyle={styles.dockedBody}
+            showsVerticalScrollIndicator={false}
+          >
+            {children}
+          </ScrollView>
+        ) : (
+          <View style={[styles.dockedBody, { flex: 1 }]}>{children}</View>
+        )}
+        {footer ? <View style={styles.dockedFooter}>{footer}</View> : null}
+      </View>
+    );
+  }
 
   if (!mounted) return null;
   const availableH = Math.max(260, screenH - insets.top - androidKeyboardH - 16);
@@ -174,5 +233,42 @@ const styles = StyleSheet.create({
   close: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', marginRight: -8 },
   body: { paddingHorizontal: space.margin, paddingTop: space.x2, paddingBottom: space.x2 },
   footer: { paddingHorizontal: space.margin, paddingTop: space.x3 },
+  dockedRoot: {
+    flex: 1,
+    backgroundColor: colors.surface1,
+    borderTopWidth: 1,
+    borderColor: colors.borderSubtle,
+    overflow: 'hidden',
+  },
+  dockedHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.x2,
+    paddingHorizontal: space.x3,
+    paddingVertical: 8,
+    backgroundColor: colors.surface2,
+    borderBottomWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  dockedTitle: { fontSize: 13, fontWeight: '700' },
+  dockedClose: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.surface3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dockedBody: {
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x2,
+  },
+  dockedFooter: {
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x2,
+    borderTopWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.x4, minHeight: 52, paddingVertical: space.x2, paddingHorizontal: space.x1, borderRadius: radius.sm },
 });

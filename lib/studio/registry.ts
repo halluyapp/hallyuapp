@@ -308,7 +308,7 @@ export const EFFECT_REGISTRY: EffectRegistryEntry[] = [
 
 /* ── 3. Masks (§14) ──────────────────────────────────────────────────────── */
 
-export type MaskShape = 'none' | 'rect' | 'circle' | 'linear' | 'radial' | 'split';
+export type MaskShape = 'none' | 'rect' | 'circle' | 'heart' | 'star' | 'mirror' | 'linear' | 'radial' | 'split';
 
 export interface MaskDef {
   id: MaskShape;
@@ -319,11 +319,14 @@ export interface MaskDef {
 
 export const MASK_REGISTRY: MaskDef[] = [
   { id: 'none', label: 'No mask', icon: 'close-circle-outline', support: fullWebNative() },
-  { id: 'rect', label: 'Rectangle', icon: 'square-outline', support: webFullNativeApprox('Native export crops rectangular inset.') },
-  { id: 'circle', label: 'Circle', icon: 'ellipse-outline', support: webFullNativePreviewOnly('Circle mask exports cleanly on Web.') },
-  { id: 'linear', label: 'Linear', icon: 'remove-outline', support: webFullNativePreviewOnly('Linear wipe mask exports cleanly on Web.') },
-  { id: 'radial', label: 'Radial', icon: 'radio-button-on-outline', support: webFullNativePreviewOnly('Radial mask exports cleanly on Web.') },
-  { id: 'split', label: 'Split', icon: 'albums-outline', support: webFullNativeApprox() },
+  { id: 'linear', label: 'Linear', icon: 'remove-outline', support: webFullNativeApprox('Feathered linear wipe mask.') },
+  { id: 'circle', label: 'Circle', icon: 'ellipse-outline', support: webFullNativeApprox('Feathered circle mask.') },
+  { id: 'rect', label: 'Rectangle', icon: 'square-outline', support: webFullNativeApprox('Feathered rectangle mask.') },
+  { id: 'heart', label: 'Heart', icon: 'heart-outline', support: webFullNativeApprox('Feathered heart mask.') },
+  { id: 'star', label: 'Star', icon: 'star-outline', support: webFullNativeApprox('Feathered star mask.') },
+  { id: 'mirror', label: 'Mirror', icon: 'swap-horizontal-outline', support: webFullNativeApprox('Feathered dual-mirror split mask.') },
+  { id: 'radial', label: 'Radial', icon: 'radio-button-on-outline', support: webFullNativeApprox('Feathered radial iris mask.') },
+  { id: 'split', label: 'Split', icon: 'albums-outline', support: webFullNativeApprox('Half-frame split mask.') },
 ];
 
 export type BlendMode = 'normal' | 'screen' | 'multiply' | 'overlay' | 'lighten' | 'darken';
@@ -355,6 +358,11 @@ export interface SpeedCurvePreset {
 
 export const SPEED_CURVE_PRESETS: SpeedCurvePreset[] = [
   { id: 'none', label: 'Constant', points: [{ t: 0, speed: 1 }, { t: 1, speed: 1 }], support: fullWebNative() },
+  { id: 'montage', label: 'Montage', points: [{ t: 0, speed: 0.6 }, { t: 0.25, speed: 2.2 }, { t: 0.55, speed: 0.65 }, { t: 0.8, speed: 2.4 }, { t: 1, speed: 0.8 }], support: webFullNativeApprox() },
+  { id: 'hero', label: 'Hero', points: [{ t: 0, speed: 1.8 }, { t: 0.35, speed: 0.4 }, { t: 0.68, speed: 0.45 }, { t: 1, speed: 2.2 }], support: webFullNativeApprox() },
+  { id: 'bullet', label: 'Bullet', points: [{ t: 0, speed: 3 }, { t: 0.3, speed: 0.3 }, { t: 0.72, speed: 0.3 }, { t: 1, speed: 2.8 }], support: webFullNativeApprox() },
+  { id: 'jump-cut', label: 'Jump Cut', points: [{ t: 0, speed: 1 }, { t: 0.45, speed: 3.5 }, { t: 0.55, speed: 1 }, { t: 0.85, speed: 3.5 }, { t: 1, speed: 1 }], support: webFullNativeApprox() },
+  { id: 'flash', label: 'Flash', points: [{ t: 0, speed: 0.5 }, { t: 0.2, speed: 3.2 }, { t: 0.42, speed: 0.5 }, { t: 1, speed: 1.1 }], support: webFullNativeApprox() },
   { id: 'smooth-ramp', label: 'Smooth ramp', points: [{ t: 0, speed: 0.5 }, { t: 0.5, speed: 1.75 }, { t: 1, speed: 0.5 }], support: webFullNativeApprox() },
   { id: 'fast-in-slow-out', label: 'Fast-in / Slow-out', points: [{ t: 0, speed: 2.5 }, { t: 0.45, speed: 1 }, { t: 1, speed: 0.5 }], support: webFullNativeApprox() },
   { id: 'slow-in-fast-out', label: 'Slow-in / Fast-out', points: [{ t: 0, speed: 0.5 }, { t: 0.55, speed: 1 }, { t: 1, speed: 2.5 }], support: webFullNativeApprox() },

@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AppState, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { AudioSheet } from '../../components/studio/AudioSheet';
 import { CompositionStage } from '../../components/studio/CompositionStage';
 import { InspectorSheet } from '../../components/studio/InspectorSheet';
@@ -14,7 +15,7 @@ import {
   SpeedRampSheet,
   TransformCropSheet,
 } from '../../components/studio/StudioSheetsExtra';
-import { CutTimeline, type CutSelection } from '../../components/studio/cut/CutTimeline';
+import { Timeline } from '../../components/studio/Timeline';
 import {
   ChromaSheet,
   EffectsSheet,
@@ -27,6 +28,7 @@ import {
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Screen } from '../../components/ui/Screen';
+import { SheetDockProvider } from '../../components/ui/Sheet';
 import { Text } from '../../components/ui/Text';
 import { TextField } from '../../components/ui/TextField';
 import { useToast } from '../../components/ui/Toast';
@@ -34,19 +36,20 @@ import { colors, radius, space } from '../../constants/theme';
 import { useSeasonal } from '../../lib/seasonal';
 import { saveAutosaveSnapshot, saveStudioDraft } from '../../lib/studio/drafts';
 import {
-  duplicateAudioTrack,
   duplicateClip,
-  duplicateOverlay,
   extractAudioFromClip,
-  splitAudioTrackAt,
   reorderClip,
+  replaceClipMedia,
   rippleDeleteClip,
+  slideClip,
+  slipClip,
   splitClipAtPlayhead,
+  toggleClipReverse,
   type CopiedClipAttributes,
 } from '../../lib/studio/operations';
+import { probeDurationMs } from '../../lib/studio/probe';
 import {
   buildTimeline,
-  cloneProject,
   emptyProject,
   uid,
   type GradeParams,
@@ -54,12 +57,12 @@ import {
   type StudioProject,
   type StudioRatio,
 } from '../../lib/studio/project';
-import { OUTRO_MS, overlayStateAt } from '../../lib/studio/render/frame';
-import { keyframeNear, toggleKeyframe } from '../../lib/studio/keyframes';
-import { snapTick } from '../../lib/studio/haptics';
-import { playback, usePlaying, useTimeMs } from '../../lib/studio/playback';
-import { getStudioProject, updateStudioProject, useStudioProject } from '../../lib/studio/session';
+import { OUTRO_MS } from '../../lib/studio/render/frame';
+import type { TelemetrySnapshot } from '../../lib/studio/render/perfBenchmark';
+import { getStudioProject, updateStudioProject } from '../../lib/studio/session';
+import { studioEngine, useStudioEngine } from '../../lib/studio/studioEngine';
 import { clipThumb } from '../../lib/studio/thumbs';
+import { formatTimecodeWithFrames } from '../../lib/studio/timelineMath';
 
 type SheetKey =
   | 'filters'
@@ -79,125 +82,74 @@ type SheetKey =
   | 'nari'
   | 'inspector';
 
-const RATIOS: StudioRatio[] = ['9:16', '1:1', '4:5', '16:9'];
-const RATIO_LABEL: Record<StudioRatio, string> = { '9:16': '9:16 vertical', '1:1': '1:1 square', '4:5': '4:5 feed', '16:9': '16:9 wide' };
-
-type Tool = { key: string; icon: keyof typeof Ionicons.glyphMap; label: string; danger?: boolean };
-
-// Nothing selected — CapCut's main row.
-const MAIN_TOOLS: Tool[] = [
-  { key: 'media', icon: 'cut-outline', label: 'Edit' },
-  { key: 'audio', icon: 'musical-notes-outline', label: 'Audio' },
-  { key: 'text', icon: 'text', label: 'Text' },
-  { key: 'stickers', icon: 'happy-outline', label: 'Stickers' },
-  { key: 'overlay', icon: 'albums-outline', label: 'Overlay' },
-  { key: 'effects', icon: 'sparkles-outline', label: 'Effects' },
-  { key: 'filters', icon: 'color-filter-outline', label: 'Filters' },
-  { key: 'adjust', icon: 'options-outline', label: 'Adjust' },
-  { key: 'captions', icon: 'chatbubble-ellipses-outline', label: 'Captions' },
-  { key: 'ratio', icon: 'tablet-portrait-outline', label: 'Format' },
-  { key: 'background', icon: 'color-palette-outline', label: 'Canvas' },
-  { key: 'nari', icon: 'sparkles', label: 'Nari Cut' },
-  { key: 'mark', icon: 'shield-checkmark-outline', label: 'Mark' },
-  { key: 'proxy', icon: 'speedometer-outline', label: 'Smooth mode' },
-];
-
-const CLIP_TOOLS: Tool[] = [
-  { key: 'split', icon: 'cut-outline', label: 'Split' },
-  { key: 'speed', icon: 'speedometer-outline', label: 'Speed' },
-  { key: 'clipmute', icon: 'volume-high-outline', label: 'Volume' },
-  { key: 'transitions', icon: 'swap-horizontal', label: 'Transition' },
-  { key: 'effects', icon: 'sparkles-outline', label: 'Effects' },
-  { key: 'filters', icon: 'color-filter-outline', label: 'Filters' },
-  { key: 'adjust', icon: 'options-outline', label: 'Adjust' },
-  { key: 'transform', icon: 'crop-outline', label: 'Crop' },
-  { key: 'mask', icon: 'ellipse-outline', label: 'Mask' },
-  { key: 'chroma', icon: 'contrast-outline', label: 'Chroma key' },
-  { key: 'keyframes', icon: 'diamond-outline', label: 'Keyframe' },
-  { key: 'extract', icon: 'musical-note-outline', label: 'Extract audio' },
-  { key: 'reverse', icon: 'play-back-outline', label: 'Reverse' },
-  { key: 'duplicate', icon: 'copy-outline', label: 'Duplicate' },
-  { key: 'delete', icon: 'trash-outline', label: 'Delete', danger: true },
-];
-
-const OVERLAY_TOOLS: Tool[] = [
-  { key: 'edit', icon: 'create-outline', label: 'Edit' },
-  { key: 'keyframes', icon: 'diamond-outline', label: 'Keyframe' },
-  { key: 'duplicate', icon: 'copy-outline', label: 'Duplicate' },
-  { key: 'delete', icon: 'trash-outline', label: 'Delete', danger: true },
-];
-
-const EFFECT_TOOLS: Tool[] = [
-  { key: 'edit', icon: 'sparkles-outline', label: 'Replace' },
-  { key: 'duplicate', icon: 'copy-outline', label: 'Duplicate' },
-  { key: 'delete', icon: 'trash-outline', label: 'Delete', danger: true },
-];
-
-const AUDIO_TOOLS: Tool[] = [
-  { key: 'edit', icon: 'options-outline', label: 'Volume & fade' },
-  { key: 'split', icon: 'cut-outline', label: 'Split' },
-  { key: 'duplicate', icon: 'copy-outline', label: 'Duplicate' },
-  { key: 'delete', icon: 'trash-outline', label: 'Delete', danger: true },
-];
-
-const toolsFor = (sel: CutSelection): Tool[] =>
-  !sel ? MAIN_TOOLS : sel.kind === 'clip' ? CLIP_TOOLS : sel.kind === 'overlay' ? OVERLAY_TOOLS : sel.kind === 'effect' ? EFFECT_TOOLS : AUDIO_TOOLS;
-
-const clock = (ms: number) => {
-  const t = Math.max(0, Math.floor(ms / 1000));
-  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+const RATIOS: StudioRatio[] = ['9:16', '1:1', '4:5', '16:9', '2.35:1'];
+const RATIO_LABEL: Record<StudioRatio, string> = {
+  '9:16': '9:16 vertical',
+  '1:1': '1:1 square',
+  '4:5': '4:5 feed',
+  '16:9': '16:9 wide',
+  '2.35:1': '2.35:1 cinema',
 };
+
+const TABS: { key: string; icon: keyof typeof Ionicons.glyphMap; label: string }[] = [
+  { key: 'media', icon: 'add-circle-outline', label: 'Media' },
+  { key: 'text', icon: 'text', label: 'Text' },
+  { key: 'captions', icon: 'chatbubble-ellipses-outline', label: 'Captions' },
+  { key: 'overlay', icon: 'layers-outline', label: 'PiP / Media' },
+  { key: 'filters', icon: 'color-filter-outline', label: 'Filters' },
+  { key: 'adjust', icon: 'options-outline', label: 'Adjust' },
+  { key: 'effects', icon: 'sparkles-outline', label: 'Effects' },
+  { key: 'transitions', icon: 'swap-horizontal', label: 'Transitions' },
+  { key: 'speed', icon: 'speedometer-outline', label: 'Speed' },
+  { key: 'transform', icon: 'crop-outline', label: 'Transform' },
+  { key: 'mask', icon: 'shapes-outline', label: 'Mask / Blend' },
+  { key: 'audio', icon: 'musical-notes-outline', label: 'Audio' },
+  { key: 'stickers', icon: 'happy-outline', label: 'Stickers' },
+  { key: 'keyframes', icon: 'diamond-outline', label: 'Keyframes' },
+  { key: 'chroma', icon: 'contrast-outline', label: 'Chroma' },
+  { key: 'background', icon: 'color-palette-outline', label: 'Backdrop' },
+  { key: 'ratio', icon: 'phone-portrait-outline', label: 'Ratio' },
+  { key: 'mark', icon: 'shield-checkmark-outline', label: 'Mark' },
+  { key: 'nari', icon: 'sparkles', label: 'Nari Cut' },
+];
 
 export default function StudioEdit() {
   useSeasonal();
   const router = useRouter();
   const toast = useToast();
-  const project = useStudioProject();
+  const { width: winWidth } = useWindowDimensions();
+  const isWide = winWidth >= 900;
+  const { project, canUndo, canRedo } = useStudioEngine();
 
-  // Clock lives in the render engine; React only sees a throttled copy.
-  const timeMs = useTimeMs(30);
-  const playing = usePlaying();
+  const [timeMs, setTimeMs] = useState(0);
+  const [shuttleRate, setShuttleRate] = useState<number>(0); // 0 paused, +/-1, +/-2, +/-4
   const [mutedPreview, setMutedPreview] = useState(true);
   const [splitCompare, setSplitCompare] = useState(false);
+  const [showSafeZones, setShowSafeZones] = useState(false);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
   const [selectedEffectId, setSelectedEffectId] = useState<string | null>(null);
   const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
   const [sheet, setSheet] = useState<SheetKey | null>(null);
-
-  // One selection at a time, like CapCut: it drives the contextual toolbar.
-  const selection: CutSelection = selectedClipId
-    ? { kind: 'clip', id: selectedClipId }
-    : selectedOverlayId
-      ? { kind: 'overlay', id: selectedOverlayId }
-      : selectedEffectId
-        ? { kind: 'effect', id: selectedEffectId }
-        : selectedAudioId
-          ? { kind: 'audio', id: selectedAudioId }
-          : null;
-  const select = useCallback((sel: CutSelection) => {
-    setSelectedClipId(sel?.kind === 'clip' ? sel.id : null);
-    setSelectedOverlayId(sel?.kind === 'overlay' ? sel.id : null);
-    setSelectedEffectId(sel?.kind === 'effect' ? sel.id : null);
-    setSelectedAudioId(sel?.kind === 'audio' ? sel.id : null);
-  }, []);
+  const [audioInitialTab, setAudioInitialTab] = useState<'for-you' | 'mixer'>('for-you');
   const [stageFull, setStageFull] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'text' | 'keyframes'>('text');
   const [savedLabel, setSavedLabel] = useState<string | null>(null);
   const [copiedGrade, setCopiedGrade] = useState<GradeParams | null>(null);
   const [copiedLook, setCopiedLook] = useState<CopiedClipAttributes | null>(null);
+  const [eyedropperActive, setEyedropperActive] = useState(false);
+  const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
 
+  const playing = shuttleRate !== 0;
   const cutName = project?.name ?? 'Untitled Cut';
   const setCutName = (name: string) => updateStudioProject((p) => ({ ...p, name }));
-  const [, setHistTick] = useState(0);
-
-  const undoStack = useRef<StudioProject[]>([]);
-  const redoStack = useRef<StudioProject[]>([]);
 
   const timeline = useMemo(() => buildTimeline(project ?? emptyProject()), [project]);
   const total = timeline.totalMs;
   const maxMs = total + (project?.outro ? OUTRO_MS : 0);
+  const projectFps = project?.exportSettings?.fps ?? project?.fps ?? 30;
+  const frameStepMs = Math.max(16, Math.round(1000 / Math.max(1, projectFps)));
 
   useEffect(() => {
     if (!project) router.replace('/studio');
@@ -215,70 +167,108 @@ export default function StudioEdit() {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') {
+        studioEngine.flushCoalesced();
         const cur = getStudioProject();
         if (cur?.clips.length) void saveAutosaveSnapshot(cur);
       }
     });
     return () => {
       sub.remove();
+      studioEngine.flushCoalesced();
       const cur = getStudioProject();
       if (cur?.clips.length) void saveAutosaveSnapshot(cur);
     };
   }, []);
 
+  // Playback + J/K/L shuttle clock
   useEffect(() => {
-    playback.setDuration(maxMs);
+    if (!shuttleRate) return;
+    let raf = 0;
+    let last = performance.now();
+    const rateRef = shuttleRate;
+    const tick = () => {
+      const now = performance.now();
+      const dt = now - last;
+      last = now;
+      setTimeMs((t) => {
+        const nt = t + dt * rateRef;
+        if (rateRef > 0 && nt >= maxMs) {
+          setShuttleRate(0);
+          return maxMs;
+        }
+        if (rateRef < 0 && nt <= 0) {
+          setShuttleRate(0);
+          return 0;
+        }
+        return nt;
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [shuttleRate, maxMs]);
+
+  useEffect(() => {
+    setTimeMs((t) => Math.min(t, maxMs));
   }, [maxMs]);
 
-  useEffect(() => {
-    playback.setMuted(mutedPreview);
-  }, [mutedPreview]);
-
-  useEffect(() => {
-    playback.setSplitCompare(splitCompare);
-  }, [splitCompare]);
-
-  useEffect(() => {
-    playback.reset();
-    return () => playback.pause();
+  const commit = useCallback((fn: (draft: StudioProject) => StudioProject) => {
+    studioEngine.commit('Edit', fn);
   }, []);
 
-  const pushUndo = useCallback(() => {
-    const cur = getStudioProject();
-    if (!cur) return;
-    undoStack.current.push(cloneProject(cur));
-    if (undoStack.current.length > 40) undoStack.current.shift();
-    redoStack.current = [];
-    setHistTick((t) => t + 1);
+  const update = useCallback((fn: (draft: StudioProject) => StudioProject) => {
+    studioEngine.mutateCoalesced('Adjust', fn);
   }, []);
 
-  const commit = useCallback(
-    (fn: (draft: StudioProject) => StudioProject) => {
-      pushUndo();
-      updateStudioProject(fn);
-    },
-    [pushUndo],
-  );
+  const rawMutate = useCallback((fn: (draft: StudioProject) => StudioProject) => {
+    studioEngine.mutate(fn);
+  }, []);
 
-  const update = useCallback((fn: (draft: StudioProject) => StudioProject) => updateStudioProject(fn), []);
+  const beginGesture = useCallback((label = 'Gesture') => {
+    studioEngine.beginTransaction(label);
+  }, []);
+
+  const endGesture = useCallback(() => {
+    studioEngine.commitTransaction();
+  }, []);
 
   const undo = useCallback(() => {
-    const prev = undoStack.current.pop();
-    const cur = getStudioProject();
-    if (!prev || !cur) return;
-    redoStack.current.push(cloneProject(cur));
-    updateStudioProject(() => prev);
-    setHistTick((t) => t + 1);
+    studioEngine.undo();
   }, []);
 
   const redo = useCallback(() => {
-    const next = redoStack.current.pop();
-    const cur = getStudioProject();
-    if (!next || !cur) return;
-    undoStack.current.push(cloneProject(cur));
-    updateStudioProject(() => next);
-    setHistTick((t) => t + 1);
+    studioEngine.redo();
   }, []);
+
+  const seek = useCallback(
+    (ms: number) => {
+      if (!Number.isFinite(ms)) return;
+      setShuttleRate(0);
+      setTimeMs(Math.max(0, Math.min(maxMs, Math.round(ms))));
+    },
+    [maxMs],
+  );
+
+  const stepFrame = useCallback(
+    (dir: -1 | 1, multiplier = 1) => {
+      setShuttleRate(0);
+      setTimeMs((t) => {
+        const curFrame = Math.round((t / 1000) * projectFps);
+        const nextMs = Math.round(((curFrame + dir * multiplier) / projectFps) * 1000);
+        return Math.max(0, Math.min(maxMs, nextMs));
+      });
+    },
+    [maxMs, projectFps],
+  );
+
+  const togglePlay = useCallback(() => {
+    if (shuttleRate !== 0) {
+      setShuttleRate(0);
+      return;
+    }
+    if (timeMs >= maxMs - 1) setTimeMs(0);
+    setShuttleRate(1);
+  }, [maxMs, shuttleRate, timeMs]);
 
   const handleSplit = useCallback(() => {
     const cur = getStudioProject();
@@ -293,36 +283,85 @@ export default function StudioEdit() {
     toast.show({ message: 'Split at playhead', icon: 'cut-outline', tone: 'success' });
   }, [commit, selectedClipId, timeMs, toast]);
 
-  // Web keyboard shortcuts
+  const handleRippleDelete = useCallback(
+    (clipId: string) => {
+      commit((d) => rippleDeleteClip(d, clipId));
+      if (selectedClipId === clipId) setSelectedClipId(null);
+      toast.show({ message: 'Clip removed & synced', tone: 'default' });
+    },
+    [commit, selectedClipId, toast],
+  );
+
+  const handleDeleteSelection = useCallback(() => {
+    if (selectedOverlayId) {
+      commit((d) => ({ ...d, overlays: d.overlays.filter((o) => o.id !== selectedOverlayId) }));
+      setSelectedOverlayId(null);
+      if (sheet === 'inspector') setSheet(null);
+      toast.show({ message: 'Overlay removed', tone: 'default' });
+      return;
+    }
+    if (selectedEffectId) {
+      commit((d) => ({ ...d, timelineEffects: (d.timelineEffects ?? []).filter((fx) => fx.id !== selectedEffectId) }));
+      setSelectedEffectId(null);
+      toast.show({ message: 'Timed FX removed', tone: 'default' });
+      return;
+    }
+    if (selectedClipId) {
+      handleRippleDelete(selectedClipId);
+      return;
+    }
+    toast.show({ message: 'Select a clip, FX strip, or overlay first', tone: 'default' });
+  }, [commit, handleRippleDelete, selectedClipId, selectedEffectId, selectedOverlayId, sheet, toast]);
+
+  // Comprehensive Web Desktop Keyboard Shortcuts (Space, J/K/L, Arrows, S, Cmd/Ctrl+B, Delete, Cmd/Ctrl+Z/Shift+Z/Y)
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      const key = e.key.toLowerCase();
       if (e.code === 'Space') {
         e.preventDefault();
-        playback.toggle();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        togglePlay();
+      } else if (key === 'j' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setShuttleRate((r) => (r >= 0 ? -1 : r === -1 ? -2 : -4));
+      } else if (key === 'k' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setShuttleRate(0);
+      } else if (key === 'l' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setShuttleRate((r) => (r <= 0 ? 1 : r === 1 ? 2 : 4));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepFrame(-1, e.shiftKey ? Math.max(1, Math.round(1000 / frameStepMs)) : 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepFrame(1, e.shiftKey ? Math.max(1, Math.round(1000 / frameStepMs)) : 1);
+      } else if ((e.metaKey || e.ctrlKey) && key === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
-      } else if (!e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 's') {
+      } else if ((e.metaKey || e.ctrlKey) && key === 'y') {
+        e.preventDefault();
+        redo();
+      } else if (((e.metaKey || e.ctrlKey) && key === 'b') || (!e.metaKey && !e.ctrlKey && key === 's')) {
         e.preventDefault();
         handleSplit();
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        handleDeleteSelection();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleSplit, redo, undo]);
+  }, [frameStepMs, handleDeleteSelection, handleSplit, redo, stepFrame, togglePlay, undo]);
 
   if (!project) return null;
 
   const clips = project.clips;
+  const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
   const selectedOverlay = project.overlays.find((o) => o.id === selectedOverlayId) ?? null;
-
-  const seek = (ms: number) => playback.seek(Math.max(0, Math.min(maxMs, ms)));
-
-  const togglePlay = () => playback.toggle();
 
   const handleSaveDraft = async () => {
     try {
@@ -339,12 +378,59 @@ export default function StudioEdit() {
 
   const toggleProxy = () => {
     const next = project.previewQuality === 'proxy' ? 'full' : 'proxy';
-    update((d) => ({ ...d, previewQuality: next }));
+    commit((d) => ({ ...d, previewQuality: next }));
     toast.show({ message: next === 'proxy' ? 'Proxy preview (faster on mobile)' : 'Full resolution preview', tone: 'default' });
   };
 
-  const handleReorder = (clipId: string, toIndex: number) => {
+  const handleReorder = (clipId: string, dir: -1 | 1) => {
+    const idx = project.clips.findIndex((c) => c.id === clipId);
+    if (idx < 0) return;
+    commit((d) => reorderClip(d, clipId, idx + dir));
+  };
+
+  const handleMoveClipToIndex = (clipId: string, toIndex: number) => {
     commit((d) => reorderClip(d, clipId, toIndex));
+  };
+
+  const handleSlip = (clipId: string, deltaSourceMs: number) => {
+    commit((d) => slipClip(d, clipId, deltaSourceMs));
+  };
+
+  const handleSlide = (clipId: string, deltaSourceMs: number) => {
+    const res = slideClip(project, clipId, deltaSourceMs);
+    if (!res.shiftedMs) {
+      toast.show({ message: 'No neighbor headroom to slide clip', tone: 'default' });
+      return;
+    }
+    commit(() => res.project);
+  };
+
+  const handleReverse = (clipId: string) => {
+    commit((d) => toggleClipReverse(d, clipId));
+  };
+
+  const handleReplaceMedia = async (clipId: string) => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      toast.show({ message: 'Media library access is required to replace clip', tone: 'danger' });
+      return;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.All,
+      allowsMultipleSelection: false,
+      quality: 1,
+    });
+    if (res.canceled || !res.assets?.length) return;
+    const asset = res.assets[0]!;
+    const still = asset.type === 'image';
+    const durMs = still ? 4000 : await probeDurationMs(asset.uri, false);
+    commit((d) =>
+      replaceClipMedia(d, clipId, asset.uri, durMs, {
+        still,
+        label: asset.fileName ?? undefined,
+      }),
+    );
+    toast.show({ message: 'Clip media replaced cleanly', tone: 'success' });
   };
 
   const handleDuplicate = (clipId: string) => {
@@ -353,12 +439,6 @@ export default function StudioEdit() {
     commit(() => res.project);
     setSelectedClipId(res.newClipId);
     toast.show({ message: 'Clip duplicated', tone: 'success' });
-  };
-
-  const handleRippleDelete = (clipId: string) => {
-    commit((d) => rippleDeleteClip(d, clipId));
-    if (selectedClipId === clipId) setSelectedClipId(null);
-    toast.show({ message: 'Clip removed & synced', tone: 'default' });
   };
 
   const handleToggleTrack = (track: 'video' | 'fx' | 'overlay' | 'audio', mode: 'lock' | 'mute' | 'hide') => {
@@ -387,8 +467,10 @@ export default function StudioEdit() {
     toast.show({ message: 'Extracted clip audio to its own timeline track', tone: 'success' });
   };
 
+  const trimStart = () => beginGesture('Trim');
+  const trimEnd = () => endGesture();
   const trimClip = (clipId: string, edge: 'in' | 'out', valueMs: number) =>
-    update((draft) => {
+    rawMutate((draft) => {
       const c = draft.clips.find((x) => x.id === clipId);
       if (!c) return draft;
       if (edge === 'in') c.inMs = Math.max(0, Math.min(c.outMs - 200, Math.round(valueMs)));
@@ -433,7 +515,7 @@ export default function StudioEdit() {
         const target = selectedOverlay && (selectedOverlay.kind === 'text' || selectedOverlay.kind === 'caption') ? selectedOverlay : addTextOverlay();
         setSelectedOverlayId(target.id);
         setInspectorTab('text');
-        setSheet('inspector');
+        setSheet((s) => (s === 'inspector' && inspectorTab === 'text' ? null : 'inspector'));
         break;
       }
       case 'keyframes': {
@@ -444,9 +526,13 @@ export default function StudioEdit() {
         }
         setSelectedOverlayId(target.id);
         setInspectorTab('keyframes');
-        setSheet('inspector');
+        setSheet((s) => (s === 'inspector' && inspectorTab === 'keyframes' ? null : 'inspector'));
         break;
       }
+      case 'audio':
+        setAudioInitialTab('for-you');
+        setSheet((s) => (s === 'audio' ? null : 'audio'));
+        break;
       case 'captions':
       case 'overlay':
       case 'filters':
@@ -455,14 +541,13 @@ export default function StudioEdit() {
       case 'transitions':
       case 'speed':
       case 'mask':
-      case 'audio':
       case 'stickers':
       case 'effects':
       case 'chroma':
       case 'background':
       case 'mark':
       case 'nari':
-        setSheet(key);
+        setSheet((s) => (s === key ? null : key));
         break;
       case 'ratio':
         cycleRatio();
@@ -472,104 +557,77 @@ export default function StudioEdit() {
     }
   };
 
-  // CapCut ◆: add a keyframe at the playhead (capturing the current look) or remove the one that's there.
-  const kfHere = keyframeNear(project, selection, timeMs);
-  const toggleKf = () => {
-    const sel = selection;
-    if (!sel || (sel.kind !== 'clip' && sel.kind !== 'overlay')) return;
-    let ovState: { x: number; y: number; scale: number; rotation: number; opacity: number } | null = null;
-    if (sel.kind === 'overlay') {
-      const o = project.overlays.find((x) => x.id === sel.id);
-      if (o && (timeMs < o.startMs || timeMs > o.endMs)) {
-        toast.show({ message: 'Move the playhead over this layer first', tone: 'default' });
-        return;
-      }
-      const st = o ? overlayStateAt(o, timeMs) : null;
-      if (st) ovState = { x: st.x, y: st.y, scale: st.scale, rotation: st.rotation, opacity: st.opacity };
-    }
-    const res = toggleKeyframe(project, sel, timeMs, ovState);
-    commit(() => res.project);
-    snapTick();
-    toast.show({
-      message: res.added ? 'Keyframe added — move, pinch or twist on the preview to animate' : 'Keyframe removed',
-      icon: 'diamond',
-      tone: res.added ? 'success' : 'default',
-    });
-  };
-
-  const runTool = (key: string) => {
-    const sel = selection;
-    switch (key) {
-      case 'split':
-        if (sel?.kind === 'audio') {
-          commit((d) => splitAudioTrackAt(d, sel.id, timeMs));
-          toast.show({ message: 'Audio split at playhead', icon: 'cut-outline', tone: 'success' });
-        } else handleSplit();
-        return;
-      case 'delete':
-        if (!sel) return;
-        if (sel.kind === 'clip') handleRippleDelete(sel.id);
-        else if (sel.kind === 'overlay') commit((d) => ({ ...d, overlays: d.overlays.filter((o) => o.id !== sel.id) }));
-        else if (sel.kind === 'effect') commit((d) => ({ ...d, timelineEffects: (d.timelineEffects ?? []).filter((f) => f.id !== sel.id) }));
-        else commit((d) => ({ ...d, audio: d.audio.filter((a) => a.id !== sel.id) }));
-        select(null);
-        return;
-      case 'duplicate':
-        if (!sel) return;
-        if (sel.kind === 'clip') handleDuplicate(sel.id);
-        else if (sel.kind === 'overlay') {
-          const res = duplicateOverlay(project, sel.id);
-          if (res.newOverlayId) {
-            commit(() => res.project);
-            select({ kind: 'overlay', id: res.newOverlayId });
-          }
-        } else if (sel.kind === 'effect') {
-          const fx = (project.timelineEffects ?? []).find((f) => f.id === sel.id);
-          if (fx) {
-            const span = fx.endMs - fx.startMs;
-            const copy = { ...fx, id: uid('fx'), startMs: fx.endMs, endMs: Math.min(total, fx.endMs + span) };
-            commit((d) => ({ ...d, timelineEffects: [...(d.timelineEffects ?? []), copy] }));
-            select({ kind: 'effect', id: copy.id });
-          }
-        } else commit((d) => duplicateAudioTrack(d, sel.id));
-        return;
-      case 'reverse':
-        if (sel?.kind !== 'clip') return;
-        commit((d) => ({ ...d, clips: d.clips.map((c) => (c.id === sel.id ? { ...c, reverse: !c.reverse } : c)) }));
-        return;
-      case 'clipmute':
-        if (sel?.kind !== 'clip') return;
-        commit((d) => ({ ...d, clips: d.clips.map((c) => (c.id === sel.id ? { ...c, muted: !c.muted } : c)) }));
-        return;
-      case 'extract':
-        if (sel?.kind === 'clip') handleExtractClipAudio(sel.id);
-        return;
-      case 'edit':
-        if (sel?.kind === 'overlay') {
-          setInspectorTab('text');
-          setSheet('inspector');
-        } else if (sel?.kind === 'effect') setSheet('effects');
-        else if (sel?.kind === 'audio') setSheet('audio');
-        return;
-      case 'proxy':
-        toggleProxy();
-        return;
-      case 'keyframes':
-        if (sel?.kind === 'clip' || sel?.kind === 'overlay') {
-          toggleKf();
-          return;
-        }
-        openTab(key);
-        return;
-      case 'replace-media':
-        router.push('/studio/capture');
-        return;
-      default:
-        openTab(key);
-    }
-  };
-
   const sheetProps = { project, update, selectedClipId, currentMs: timeMs };
+
+  const dockedTraysNode = (
+    <SheetDockProvider docked>
+      <FilterSheet visible={sheet === 'filters'} onClose={() => setSheet(null)} {...sheetProps} />
+      <AdjustSheet
+        visible={sheet === 'adjust'}
+        onClose={() => {
+          setSplitCompare(false);
+          setSheet(null);
+        }}
+        {...sheetProps}
+        splitCompare={splitCompare}
+        onToggleSplitCompare={() => setSplitCompare((v) => !v)}
+        copiedGrade={copiedGrade}
+        onCopyGrade={setCopiedGrade}
+      />
+      <TransformCropSheet
+        visible={sheet === 'transform'}
+        onClose={() => setSheet(null)}
+        {...sheetProps}
+        copiedAttrs={copiedLook}
+        onCopyAttrs={setCopiedLook}
+        onReplaceMedia={(id) => void handleReplaceMedia(id)}
+      />
+      <TransitionSheet visible={sheet === 'transitions'} onClose={() => setSheet(null)} {...sheetProps} />
+      <SpeedRampSheet visible={sheet === 'speed'} onClose={() => setSheet(null)} {...sheetProps} />
+      <MaskBlendSheet visible={sheet === 'mask'} onClose={() => setSheet(null)} {...sheetProps} />
+      <AudioSheet visible={sheet === 'audio'} onClose={() => setSheet(null)} {...sheetProps} initialTab={audioInitialTab} />
+      <CaptionsSheet visible={sheet === 'captions'} onClose={() => setSheet(null)} {...sheetProps} />
+      <OverlayMediaSheet visible={sheet === 'overlay'} onClose={() => setSheet(null)} {...sheetProps} />
+      <BackgroundSheet visible={sheet === 'background'} onClose={() => setSheet(null)} {...sheetProps} />
+      <StickerSheet visible={sheet === 'stickers'} onClose={() => setSheet(null)} {...sheetProps} />
+      <EffectsSheet
+        visible={sheet === 'effects'}
+        onClose={() => setSheet(null)}
+        {...sheetProps}
+        selectedEffectId={selectedEffectId}
+        onSelectEffect={setSelectedEffectId}
+      />
+      <ChromaSheet
+        visible={sheet === 'chroma'}
+        onClose={() => setSheet(null)}
+        {...sheetProps}
+        onStartEyedropper={() => setEyedropperActive(true)}
+      />
+      <WatermarkSheet visible={sheet === 'mark'} onClose={() => setSheet(null)} {...sheetProps} />
+      <NariCutSheet
+        visible={sheet === 'nari'}
+        onClose={() => setSheet(null)}
+        {...sheetProps}
+        onGenerated={(next) => {
+          commit(() => next);
+          setSelectedClipId(null);
+          setSelectedOverlayId(null);
+          setSelectedEffectId(null);
+          toast.show({ message: 'Nari cut applied — tweak anything you like', icon: 'sparkles', tone: 'success' });
+        }}
+      />
+      <InspectorSheet
+        visible={sheet === 'inspector'}
+        onClose={() => setSheet(null)}
+        project={project}
+        update={update}
+        overlay={selectedOverlay}
+        timeMs={timeMs}
+        totalMs={total}
+        onSeek={seek}
+      />
+    </SheetDockProvider>
+  );
 
   if (!clips.length) {
     return (
@@ -605,8 +663,14 @@ export default function StudioEdit() {
           <Ionicons name="chevron-down" size={22} color={colors.textPrimary} />
         </Pressable>
         <Pressable onPress={() => setRenameOpen(true)} style={styles.titleWrap} accessibilityRole="button" accessibilityLabel="Rename cut">
-          <Text variant="caption" tone="tertiary">
-            {savedLabel ? `Hallyu Cut · ${savedLabel}` : `${project.ratio} · ${project.quality}`}
+          <Text variant="caption" tone="tertiary" numberOfLines={1}>
+            {savedLabel
+              ? `Hallyu Cut · ${savedLabel}`
+              : telemetry && telemetry.totalFrames > 0
+                ? playing && telemetry.fps > 0
+                  ? `${project.ratio} · ${project.quality} · ${telemetry.fps}fps (${telemetry.avgFrameMs}ms)`
+                  : `${project.ratio} · ${project.quality} · ${projectFps}fps · ${telemetry.avgFrameMs}ms`
+                : `${project.ratio} · ${project.quality} · ${projectFps}fps`}
           </Text>
           <Text variant="titleSmall" numberOfLines={1}>{cutName}</Text>
         </Pressable>
@@ -618,179 +682,268 @@ export default function StudioEdit() {
         </Pressable>
       </View>
 
-      {/* Preview Stage */}
-      <View style={[styles.stageWrap, stageFull && styles.stageFull]}>
-        <CompositionStage
-          project={project}
-          timeline={timeline}
-          timeMs={timeMs}
-          playing={playing}
-          muted={mutedPreview}
-          splitCompare={splitCompare}
-          selectedOverlayId={selectedOverlayId}
-          selectedClipId={selectedClipId}
-          onSelectOverlay={(id) => {
-            // Tap selects; tapping the selected layer again opens its editor.
-            if (id && id === selectedOverlayId) {
-              setInspectorTab('text');
-              setSheet('inspector');
-              return;
-            }
-            select(id ? { kind: 'overlay', id } : null);
-          }}
-          update={update}
-          onGestureStart={pushUndo}
-          onDeleteOverlay={(id) => {
-            commit((draft) => ({ ...draft, overlays: draft.overlays.filter((o) => o.id !== id) }));
-            setSelectedOverlayId(null);
-            setSheet(null);
-          }}
-          style={stageFull ? styles.stageFullInner : undefined}
-        />
-        {stageFull ? (
-          <Pressable onPress={() => setStageFull(false)} style={styles.exitFull} accessibilityLabel="Exit full screen">
-            <Ionicons name="contract" size={18} color="#fff" />
-          </Pressable>
-        ) : null}
-      </View>
-
-      {/* Play bar: time · play · undo · redo · full screen */}
-      <View style={styles.transport}>
-        <Text variant="label" numeric style={styles.timeLabel}>
-          <Text variant="label" numeric tone="primary">{clock(timeMs)}</Text>
-          <Text variant="label" numeric tone="tertiary">{' / '}{clock(total)}</Text>
-        </Text>
-        <Pressable onPress={togglePlay} style={styles.playBtn} accessibilityRole="button" accessibilityLabel={playing ? 'Pause' : 'Play'}>
-          <Ionicons name={playing ? 'pause' : 'play'} size={26} color="#fff" />
-        </Pressable>
-        <View style={styles.transportRight}>
-          <Pressable onPress={() => setMutedPreview((m) => !m)} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel={mutedPreview ? 'Unmute preview' : 'Mute preview'}>
-            <Ionicons name={mutedPreview ? 'volume-mute-outline' : 'volume-high-outline'} size={20} color={mutedPreview ? colors.textSecondary : colors.textPrimary} />
-          </Pressable>
-          {selection && (selection.kind === 'clip' || selection.kind === 'overlay') ? (
-            <Pressable onPress={toggleKf} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel={kfHere ? 'Remove keyframe' : 'Add keyframe'}>
-              <Ionicons name={kfHere ? 'diamond' : 'diamond-outline'} size={19} color={kfHere ? colors.accent : colors.textPrimary} />
+      {/* Main Stage Row: Permanent video stage + side Docked Tray on Tablet/Desktop */}
+      <View style={[isWide ? styles.stageRowWide : styles.stageWrapPhone, stageFull && styles.stageFull]}>
+        <View style={[isWide ? styles.stageCanvasWide : styles.stageCanvasPhone, stageFull && styles.stageFull]}>
+          <CompositionStage
+            project={project}
+            timeline={timeline}
+            timeMs={timeMs}
+            playing={playing}
+            muted={mutedPreview}
+            splitCompare={splitCompare}
+            showSafeZones={showSafeZones}
+            eyedropperActive={eyedropperActive}
+            onTelemetry={setTelemetry}
+            onCancelEyedropper={() => setEyedropperActive(false)}
+            onPickColor={(hex) => {
+              commit((d) => {
+                const target = d.clips.find((c) => c.id === selectedClipId) ?? d.clips[0];
+                if (target) {
+                  target.chromaKey = {
+                    on: true,
+                    color: hex,
+                    tolerance: target.chromaKey?.tolerance ?? 0.25,
+                    edgeSoftness: target.chromaKey?.edgeSoftness ?? 35,
+                    spill: target.chromaKey?.spill ?? 40,
+                  };
+                }
+                return d;
+              });
+              setEyedropperActive(false);
+              setSheet('chroma');
+              toast.show({ message: `Sampled Chroma color ${hex}`, icon: 'eyedrop-outline', tone: 'success' });
+            }}
+            selectedOverlayId={selectedOverlayId}
+            onSelectOverlay={(id) => {
+              setSelectedOverlayId(id);
+              if (id) {
+                setInspectorTab('text');
+                setSheet('inspector');
+              }
+            }}
+            update={rawMutate}
+            onGestureStart={() => beginGesture('Overlay edit')}
+            onGestureEnd={endGesture}
+            onDeleteOverlay={(id) => {
+              commit((draft) => ({ ...draft, overlays: draft.overlays.filter((o) => o.id !== id) }));
+              setSelectedOverlayId(null);
+              if (sheet === 'inspector') setSheet(null);
+            }}
+            style={stageFull ? styles.stageFullInner : undefined}
+          />
+          {stageFull ? (
+            <Pressable onPress={() => setStageFull(false)} style={styles.exitFull} accessibilityLabel="Exit full screen">
+              <Ionicons name="contract" size={18} color="#fff" />
             </Pressable>
           ) : null}
-          <Pressable onPress={undo} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel="Undo" disabled={!undoStack.current.length}>
-            <Ionicons name="arrow-undo" size={20} color={undoStack.current.length ? colors.textPrimary : colors.textDisabled} />
-          </Pressable>
-          <Pressable onPress={redo} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel="Redo" disabled={!redoStack.current.length}>
-            <Ionicons name="arrow-redo" size={20} color={redoStack.current.length ? colors.textPrimary : colors.textDisabled} />
-          </Pressable>
-          <Pressable onPress={() => setStageFull((f) => !f)} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel="Full screen preview">
-            <Ionicons name={stageFull ? 'contract' : 'expand'} size={19} color={colors.textPrimary} />
-          </Pressable>
         </View>
-      </View>
 
-      {/* CapCut-style timeline */}
-      <View style={styles.timelineWrap}>
-        <CutTimeline
-          project={project}
-          timeline={timeline}
-          selection={selection}
-          onSelect={select}
-          onEditStart={pushUndo}
-          update={update}
-          onTrimClip={trimClip}
-          onReorderClip={handleReorder}
-          onTransition={(clipId) => {
-            select({ kind: 'clip', id: clipId });
-            setSheet('transitions');
-          }}
-          onAddMedia={() => router.push('/studio/capture')}
-          onToggleVideoMute={() => handleToggleTrack('video', 'mute')}
-        />
-      </View>
-
-      {/* Toolbar — changes with what's selected */}
-      <View style={styles.toolbar}>
-        {selection ? (
-          <Pressable onPress={() => select(null)} style={styles.backTool} accessibilityRole="button" accessibilityLabel="Back to main tools">
-            <Ionicons name="chevron-back" size={22} color={colors.textPrimary} />
-          </Pressable>
+        {isWide && sheet && !stageFull ? (
+          <View style={styles.trayPaneWide} accessibilityLabel="Docked inspector tray">
+            {dockedTraysNode}
+          </View>
         ) : null}
+      </View>
+
+      {/* Transport: Undo · Redo · -1f · Play/Pause · +1f · Mute · Mixer · Safe Zone · Compare · Proxy · Fullscreen */}
+      <View style={styles.transport}>
+        <Pressable onPress={undo} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel="Undo" disabled={!canUndo}>
+          <Ionicons name="arrow-undo" size={18} color={canUndo ? colors.textPrimary : colors.textDisabled} />
+        </Pressable>
+        <Pressable onPress={redo} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel="Redo" disabled={!canRedo}>
+          <Ionicons name="arrow-redo" size={18} color={canRedo ? colors.textPrimary : colors.textDisabled} />
+        </Pressable>
+
+        <Pressable onPress={() => stepFrame(-1)} style={styles.frameBtn} accessibilityRole="button" accessibilityLabel="Previous frame">
+          <Ionicons name="play-skip-back" size={14} color={colors.textPrimary} />
+          <Text variant="caption" style={styles.frameTxt}>-1f</Text>
+        </Pressable>
+
+        <Pressable onPress={togglePlay} style={[styles.playBtn, { backgroundColor: colors.accent }]} accessibilityRole="button" accessibilityLabel={playing ? 'Pause' : 'Play'}>
+          <Ionicons name={playing ? 'pause' : 'play'} size={17} color="#fff" />
+        </Pressable>
+
+        <Pressable onPress={() => stepFrame(1)} style={styles.frameBtn} accessibilityRole="button" accessibilityLabel="Next frame">
+          <Text variant="caption" style={styles.frameTxt}>+1f</Text>
+          <Ionicons name="play-skip-forward" size={14} color={colors.textPrimary} />
+        </Pressable>
+
+        {shuttleRate !== 0 && shuttleRate !== 1 ? (
+          <View style={styles.shuttlePill}>
+            <Text style={styles.shuttleTxt}>{shuttleRate}×</Text>
+          </View>
+        ) : null}
+
+        <Pressable onPress={() => setMutedPreview((m) => !m)} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel={mutedPreview ? 'Unmute preview' : 'Mute preview'}>
+          <Ionicons name={mutedPreview ? 'volume-mute-outline' : 'volume-high-outline'} size={18} color={mutedPreview ? colors.textSecondary : colors.accent} />
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            setAudioInitialTab('mixer');
+            setSheet((s) => (s === 'audio' && audioInitialTab === 'mixer' ? null : 'audio'));
+          }}
+          style={[styles.proxyPill, sheet === 'audio' && audioInitialTab === 'mixer' && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
+          accessibilityRole="button"
+          accessibilityLabel="Audio mixer"
+        >
+          <Ionicons name="options-outline" size={12} color={sheet === 'audio' && audioInitialTab === 'mixer' ? colors.accent : colors.textSecondary} />
+          <Text variant="caption" style={[styles.pillTxt, sheet === 'audio' && audioInitialTab === 'mixer' && { color: colors.accent }]}>Mixer</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => setShowSafeZones((v) => !v)}
+          style={[styles.proxyPill, showSafeZones && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
+          accessibilityRole="button"
+          accessibilityLabel="Toggle social safe zones"
+        >
+          <Text variant="caption" style={[styles.pillTxt, showSafeZones && { color: colors.accent }]}>Safe</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => setSplitCompare((v) => !v)}
+          style={[styles.proxyPill, splitCompare && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
+          accessibilityRole="button"
+          accessibilityLabel="Toggle before/after compare"
+        >
+          <Text variant="caption" style={[styles.pillTxt, splitCompare && { color: colors.accent }]}>A/B</Text>
+        </Pressable>
+
+        <Pressable onPress={toggleProxy} style={styles.proxyPill} accessibilityRole="button" accessibilityLabel="Toggle proxy preview quality">
+          <Text variant="caption" style={[styles.pillTxt, project.previewQuality === 'proxy' && { color: colors.accent }]}>
+            {project.previewQuality === 'proxy' ? 'PROXY' : 'HD'}
+          </Text>
+        </Pressable>
+
+        <Pressable onPress={() => setStageFull((f) => !f)} style={styles.transportBtn} accessibilityRole="button" accessibilityLabel="Toggle full screen preview">
+          <Ionicons name={stageFull ? 'contract' : 'expand'} size={18} color={colors.textPrimary} />
+        </Pressable>
+      </View>
+
+      {/* Lower Workspace: Docked tray on Phone when open, else Multi-track Timeline */}
+      {!isWide && sheet ? (
+        <View style={styles.trayPanePhone}>{dockedTraysNode}</View>
+      ) : (
+        <>
+          <Timeline
+            project={project}
+            timeline={timeline}
+            timeMs={timeMs}
+            selectedClipId={selectedClipId}
+            selectedOverlayId={selectedOverlayId}
+            selectedEffectId={selectedEffectId}
+            selectedAudioId={selectedAudioId}
+            onSelectClip={setSelectedClipId}
+            onSelectOverlay={(id) => {
+              setSelectedOverlayId(id);
+              if (id) {
+                setInspectorTab('text');
+                setSheet('inspector');
+              }
+            }}
+            onSelectEffect={(id) => {
+              setSelectedEffectId(id);
+              if (id) setSheet('effects');
+            }}
+            onSelectAudio={(id) => {
+              setSelectedAudioId(id);
+              if (id) {
+                setAudioInitialTab('mixer');
+                setSheet('audio');
+              }
+            }}
+            onSelectTransition={() => setSheet('transitions')}
+            onOpenEffectsTrack={() => setSheet('effects')}
+            onSeek={seek}
+            onTrimStart={trimStart}
+            onTrimEnd={trimEnd}
+            onTrim={trimClip}
+            onUpdateTimelineEffect={(id, patch) =>
+              rawMutate((d) => ({
+                ...d,
+                timelineEffects: (d.timelineEffects ?? []).map((fx) => (fx.id === id ? { ...fx, ...patch } : fx)),
+              }))
+            }
+            onUpdateOverlayWindow={(id, patch) =>
+              rawMutate((d) => ({
+                ...d,
+                overlays: d.overlays.map((o) => (o.id === id ? { ...o, ...patch } : o)),
+              }))
+            }
+            onUpdateAudioWindow={(id, patch) =>
+              rawMutate((d) => ({
+                ...d,
+                audio: d.audio.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+              }))
+            }
+            onReorderClip={handleReorder}
+            onMoveClipToIndex={handleMoveClipToIndex}
+            onSlipClip={handleSlip}
+            onSlideClip={handleSlide}
+            onReplaceClipMedia={(id) => void handleReplaceMedia(id)}
+            onReverseClip={handleReverse}
+            onDuplicateClip={handleDuplicate}
+            onRippleDeleteClip={handleRippleDelete}
+            onExtractClipAudio={handleExtractClipAudio}
+            onToggleTrack={handleToggleTrack}
+          />
+
+          {/* Action / Frame Timecode bar */}
+          <View style={styles.scrubRow}>
+            <Pressable onPress={handleSplit} style={styles.scrubAction} accessibilityRole="button" accessibilityLabel="Split at playhead">
+              <Ionicons name="cut-outline" size={15} color={colors.textPrimary} />
+              <Text variant="caption" tone="secondary">Split</Text>
+            </Pressable>
+            <Pressable
+              onPress={handleDeleteSelection}
+              style={styles.scrubAction}
+              accessibilityRole="button"
+              accessibilityLabel="Delete selected item"
+            >
+              <Ionicons
+                name="trash-outline"
+                size={15}
+                color={selectedClip || selectedOverlay || selectedEffectId ? colors.textPrimary : colors.textDisabled}
+              />
+              <Text variant="caption" tone="secondary">Delete</Text>
+            </Pressable>
+            {isWide ? (
+              <Text variant="caption" tone="tertiary" numberOfLines={1} style={styles.shortcutHint}>
+                Space Play · J/K/L Shuttle · ←/→ Frame · S / ⌘B Split · Del Remove · ⌘Z Undo
+              </Text>
+            ) : (
+              <View style={{ flex: 1 }} />
+            )}
+            <Text variant="label" numeric style={styles.scrubTime}>
+              <Text variant="label" numeric tone="primary">{formatTimecodeWithFrames(timeMs, projectFps)}</Text>
+              <Text variant="label" numeric tone="tertiary">{' / '}{formatTimecodeWithFrames(total, projectFps)}</Text>
+            </Text>
+          </View>
+        </>
+      )}
+
+      {/* Tool Rail (always accessible across phone & desktop) */}
+      <View style={styles.railWrap}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rail}>
-          {toolsFor(selection).map((t) => {
+          {TABS.map((t) => {
             const active = (sheet === 'inspector' ? inspectorTab : sheet) === t.key;
             return (
               <Pressable
                 key={t.key}
-                onPress={() => runTool(t.key)}
-                style={styles.tab}
+                onPress={() => openTab(t.key)}
+                style={[styles.tab, active && { backgroundColor: colors.accentSoft }]}
                 accessibilityRole="button"
                 accessibilityLabel={t.label}
                 accessibilityState={{ selected: active }}
               >
-                <Ionicons name={t.icon} size={21} color={t.danger ? colors.danger : active ? colors.accent : colors.textPrimary} />
-                <Text variant="caption" tone={active ? 'accent' : 'secondary'} style={styles.tabLabel} numberOfLines={1}>{t.label}</Text>
+                <Ionicons name={t.icon} size={19} color={active ? colors.accent : colors.textPrimary} />
+                <Text variant="caption" tone={active ? 'accent' : 'secondary'} style={styles.tabLabel}>{t.label}</Text>
               </Pressable>
             );
           })}
         </ScrollView>
       </View>
-
-      {/* All Editing Sheets */}
-      <FilterSheet visible={sheet === 'filters'} onClose={() => setSheet(null)} {...sheetProps} />
-      <AdjustSheet
-        visible={sheet === 'adjust'}
-        onClose={() => {
-          setSplitCompare(false);
-          setSheet(null);
-        }}
-        {...sheetProps}
-        splitCompare={splitCompare}
-        onToggleSplitCompare={() => setSplitCompare((v) => !v)}
-        copiedGrade={copiedGrade}
-        onCopyGrade={setCopiedGrade}
-      />
-      <TransformCropSheet
-        visible={sheet === 'transform'}
-        onClose={() => setSheet(null)}
-        {...sheetProps}
-        copiedAttrs={copiedLook}
-        onCopyAttrs={setCopiedLook}
-      />
-      <TransitionSheet visible={sheet === 'transitions'} onClose={() => setSheet(null)} {...sheetProps} />
-      <SpeedRampSheet visible={sheet === 'speed'} onClose={() => setSheet(null)} {...sheetProps} />
-      <MaskBlendSheet visible={sheet === 'mask'} onClose={() => setSheet(null)} {...sheetProps} />
-      <AudioSheet visible={sheet === 'audio'} onClose={() => setSheet(null)} {...sheetProps} />
-      <CaptionsSheet visible={sheet === 'captions'} onClose={() => setSheet(null)} {...sheetProps} />
-      <OverlayMediaSheet visible={sheet === 'overlay'} onClose={() => setSheet(null)} {...sheetProps} />
-      <BackgroundSheet visible={sheet === 'background'} onClose={() => setSheet(null)} {...sheetProps} />
-      <StickerSheet visible={sheet === 'stickers'} onClose={() => setSheet(null)} {...sheetProps} />
-      <EffectsSheet
-        visible={sheet === 'effects'}
-        onClose={() => setSheet(null)}
-        {...sheetProps}
-        selectedEffectId={selectedEffectId}
-        onSelectEffect={setSelectedEffectId}
-      />
-      <ChromaSheet visible={sheet === 'chroma'} onClose={() => setSheet(null)} {...sheetProps} />
-      <WatermarkSheet visible={sheet === 'mark'} onClose={() => setSheet(null)} {...sheetProps} />
-      <NariCutSheet
-        visible={sheet === 'nari'}
-        onClose={() => setSheet(null)}
-        {...sheetProps}
-        onGenerated={(next) => {
-          commit(() => next);
-          setSelectedClipId(null);
-          setSelectedOverlayId(null);
-          setSelectedEffectId(null);
-          toast.show({ message: 'Nari cut applied — tweak anything you like', icon: 'sparkles', tone: 'success' });
-        }}
-      />
-      <InspectorSheet
-        visible={sheet === 'inspector'}
-        onClose={() => setSheet(null)}
-        project={project}
-        update={update}
-        overlay={selectedOverlay}
-        timeMs={timeMs}
-        totalMs={total}
-        onSeek={seek}
-      />
 
       <Dialog visible={renameOpen} title="Name this cut" onCancel={() => setRenameOpen(false)} onConfirm={() => setRenameOpen(false)} confirmLabel="Save">
         <TextField value={cutName} onChangeText={setCutName} placeholder="Untitled Cut" label="Cut name" maxLength={40} />
@@ -805,21 +958,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: space.x3,
-    paddingVertical: space.x2,
+    paddingVertical: space.x1,
     gap: space.x2,
   },
   iconCircle: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: colors.surface2,
     alignItems: 'center',
     justifyContent: 'center',
   },
   hdrIconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: colors.surface2,
     alignItems: 'center',
     justifyContent: 'center',
@@ -828,14 +981,49 @@ const styles = StyleSheet.create({
   nextBtn: {
     borderRadius: radius.full,
     paddingHorizontal: space.x4,
-    paddingVertical: space.x2,
+    paddingVertical: 7,
   },
-  stageWrap: {
-    flex: 1.25,
-    minHeight: 200,
+  stageWrapPhone: {
+    height: '46%',
+    minHeight: 210,
     marginHorizontal: space.x3,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  stageCanvasPhone: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stageRowWide: {
+    flex: 1,
+    minHeight: 240,
+    flexDirection: 'row',
+    marginHorizontal: space.x3,
+    gap: space.x3,
+  },
+  stageCanvasWide: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#070709',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    padding: space.x2,
+  },
+  trayPaneWide: {
+    width: 400,
+    borderRadius: radius.md,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.surface1,
+  },
+  trayPanePhone: {
+    flex: 1,
+    minHeight: 190,
   },
   stageFull: {
     position: 'absolute',
@@ -843,7 +1031,9 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
     bottom: 0,
+    height: undefined,
     maxHeight: undefined,
+    marginHorizontal: 0,
     zIndex: 40,
     backgroundColor: '#000',
     justifyContent: 'center',
@@ -864,43 +1054,55 @@ const styles = StyleSheet.create({
   transport: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
     paddingHorizontal: space.x3,
-    paddingVertical: 4,
+    paddingVertical: 5,
   },
-  timeLabel: { width: 110, fontVariant: ['tabular-nums'] },
-  transportRight: { width: 110, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
-  timelineWrap: { flex: 1, minHeight: 170 },
-  toolbar: {
+  transportBtn: { padding: 5 },
+  frameBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.borderSubtle,
-    backgroundColor: colors.canvas,
+    gap: 2,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: radius.xs,
+    backgroundColor: colors.surface2,
   },
-  backTool: { width: 44, height: 56, alignItems: 'center', justifyContent: 'center', borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.borderSubtle },
-  transportBtn: { padding: 6 },
+  frameTxt: { fontSize: 10, fontWeight: '700' },
   playBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  shuttlePill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radius.full,
+    backgroundColor: colors.accentSoft,
+  },
+  shuttleTxt: { color: colors.accent, fontSize: 10, fontWeight: '800' },
   proxyPill: {
-    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: radius.full,
     backgroundColor: colors.surface2,
     borderWidth: 1,
     borderColor: colors.borderSubtle,
   },
+  pillTxt: { fontSize: 10, fontWeight: '700', color: colors.textSecondary },
   scrubRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.x3,
-    paddingHorizontal: space.x4,
-    paddingVertical: 5,
+    gap: space.x2,
+    paddingHorizontal: space.x3,
+    paddingVertical: 4,
   },
   scrubAction: {
     flexDirection: 'row',
@@ -911,15 +1113,21 @@ const styles = StyleSheet.create({
     borderRadius: radius.xs,
     backgroundColor: colors.surface2,
   },
-  scrubTime: { fontVariant: ['tabular-nums'] },
-  rail: { gap: space.x1, paddingHorizontal: space.x3, paddingVertical: 6 },
+  shortcutHint: { flex: 1, fontSize: 11, textAlign: 'center' },
+  scrubTime: { fontVariant: ['tabular-nums'], fontSize: 12 },
+  railWrap: {
+    borderTopWidth: 1,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.surface1,
+  },
+  rail: { gap: space.x1, paddingHorizontal: space.x3, paddingVertical: 5 },
   tab: {
-    minWidth: 60,
-    paddingVertical: 6,
+    minWidth: 58,
+    paddingVertical: 5,
     paddingHorizontal: space.x2,
     borderRadius: radius.sm,
     alignItems: 'center',
-    gap: 3,
+    gap: 2,
   },
   tabLabel: { fontSize: 10 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: space.x3, paddingHorizontal: space.x6 },

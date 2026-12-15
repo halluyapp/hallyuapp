@@ -13,11 +13,14 @@
  *   • Optional Hallyu watermark & outro card (respecting user preference)
  */
 
-import { clipStateAt } from '../keyframes';
-import { effectiveGrade, gradeToFilter } from '../catalogs';
-import type { ClipModel, OverlayModel, StudioProject, Timeline, TimelineEffectModel } from '../project';
+import { adjustRgbSelectiveHsl, effectiveGrade, gradeToFilter, hasSelectiveHsl } from '../catalogs';
+import { overlayStateAt, type OverlayState } from '../keyframes';
+import type { ClipModel, GradeParams, OverlayModel, StudioProject, Timeline, TimelineEffectModel } from '../project';
+import type { MaskShape } from '../registry';
 import { drawVideoEffect, getNoisePattern, hashNoise, resolveEffectTransform } from './effects';
 import { drawTransitionFrame, IDENTITY_TRANSITION_STYLE, type TransitionStyle } from './transitions';
+
+export { overlayStateAt, type OverlayState };
 
 export const DESIGN_H = 700;
 export const OUTRO_MS = 800;
@@ -34,9 +37,6 @@ export interface DrawOpts {
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const easeIn = (t: number) => t * t * t;
-const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
-const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   const rr = Math.min(r, Math.max(0, w / 2), Math.max(0, h / 2));
@@ -58,7 +58,7 @@ function naturalSize(asset: FrameAsset): { w: number; h: number } {
   return { w: img.naturalWidth || 720, h: img.naturalHeight || 1280 };
 }
 
-/* ── Offscreen scratch canvas for Chroma Key / Mask isolation ────────────── */
+/* ── Offscreen scratch buffers for Chroma Key & Feathered Masks ──────────── */
 
 let scratchCanvas: HTMLCanvasElement | null = null;
 function getScratch(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
@@ -72,8 +72,32 @@ function getScratch(w: number, h: number): { canvas: HTMLCanvasElement; ctx: Can
   return ctx ? { canvas: scratchCanvas, ctx } : null;
 }
 
-function parseHexRgb(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '');
+let maskStageCanvas: HTMLCanvasElement | null = null;
+function getMaskStageScratch(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === 'undefined') return null;
+  if (!maskStageCanvas) maskStageCanvas = document.createElement('canvas');
+  if (maskStageCanvas.width !== w || maskStageCanvas.height !== h) {
+    maskStageCanvas.width = w;
+    maskStageCanvas.height = h;
+  }
+  const ctx = maskStageCanvas.getContext('2d');
+  return ctx ? { canvas: maskStageCanvas, ctx } : null;
+}
+
+let maskShapeCanvas: HTMLCanvasElement | null = null;
+function getMaskShapeScratch(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === 'undefined') return null;
+  if (!maskShapeCanvas) maskShapeCanvas = document.createElement('canvas');
+  if (maskShapeCanvas.width !== w || maskShapeCanvas.height !== h) {
+    maskShapeCanvas.width = w;
+    maskShapeCanvas.height = h;
+  }
+  const ctx = maskShapeCanvas.getContext('2d');
+  return ctx ? { canvas: maskShapeCanvas, ctx } : null;
+}
+
+export function parseHexRgb(hex: string): [number, number, number] {
+  const clean = (hex || '#00b140').replace('#', '').trim();
   if (clean.length === 3) {
     return [
       parseInt(clean[0]! + clean[0]!, 16) || 0,
@@ -88,28 +112,192 @@ function parseHexRgb(hex: string): [number, number, number] {
   ];
 }
 
-function applyChromaKeyPixels(ctx: CanvasRenderingContext2D, w: number, h: number, color: string, tolerance: number) {
+/**
+ * Pure per-pixel Chroma Key with edge feathering and color spill suppression
+ * matching `CHROMA_KEY_SKSL` in `skiaShaders.ts`.
+ */
+export function computeChromaKeyRgba(
+  r: number,
+  g: number,
+  b: number,
+  a: number,
+  kr: number,
+  kg: number,
+  kb: number,
+  tolerance: number,
+  edgeSoftness = 35,
+  spill = 40,
+): [number, number, number, number] {
+  const dr = (r - kr) / 255;
+  const dg = (g - kg) / 255;
+  const db = (b - kb) / 255;
+  const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+  const thresh = Math.max(0.04, tolerance);
+  const feather = Math.max(0.02, (edgeSoftness / 100) * 0.35);
+  const edgeLo = Math.max(0, thresh - feather * 0.4);
+  const edgeHi = thresh + feather;
+
+  let alphaMul = 1;
+  if (dist <= edgeLo) {
+    alphaMul = 0;
+  } else if (dist < edgeHi) {
+    const t = clamp01((dist - edgeLo) / Math.max(1e-4, edgeHi - edgeLo));
+    alphaMul = t * t * (3 - 2 * t);
+  }
+
+  let ro = r;
+  let go = g;
+  let bo = b;
+  const spillAmt = clamp01(spill / 100);
+  if (spillAmt > 0.001 && alphaMul > 0 && dist < thresh + feather * 2.2) {
+    const tSpill = clamp01((dist - thresh) / Math.max(1e-4, feather * 2.2));
+    const keyStrength = 1 - tSpill * tSpill * (3 - 2 * tSpill);
+    const k = clamp01(keyStrength * spillAmt);
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    ro = Math.round(lerp(r, luma, k));
+    go = Math.round(lerp(g, luma, k));
+    bo = Math.round(lerp(b, luma, k));
+  }
+
+  return [ro, go, bo, Math.round(a * alphaMul)];
+}
+
+function applyChromaKeyPixels(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  color: string,
+  tolerance: number,
+  edgeSoftness = 35,
+  spill = 40,
+) {
   const [kr, kg, kb] = parseHexRgb(color);
   const img = ctx.getImageData(0, 0, w, h);
   const data = img.data;
-  const maxDist = Math.max(18, tolerance * 2.4);
-  const softBand = maxDist * 0.3;
 
   for (let i = 0; i < data.length; i += 4) {
-    const dr = data[i]! - kr;
-    const dg = data[i + 1]! - kg;
-    const db = data[i + 2]! - kb;
-    const dist = Math.sqrt(dr * dr + dg * dg + db * db);
-    if (dist < maxDist) {
-      if (dist < maxDist - softBand) {
-        data[i + 3] = 0;
-      } else {
-        const factor = (dist - (maxDist - softBand)) / softBand;
-        data[i + 3] = Math.round(data[i + 3]! * clamp01(factor));
-      }
-    }
+    const [ro, go, bo, ao] = computeChromaKeyRgba(
+      data[i]!,
+      data[i + 1]!,
+      data[i + 2]!,
+      data[i + 3]!,
+      kr,
+      kg,
+      kb,
+      tolerance,
+      edgeSoftness,
+      spill,
+    );
+    data[i] = ro;
+    data[i + 1] = go;
+    data[i + 2] = bo;
+    data[i + 3] = ao;
   }
   ctx.putImageData(img, 0, 0);
+}
+
+/** Sample exact RGB hex from rendered preview canvas at normalized stage coordinate (0..1). */
+export function sampleStagePixelHex(canvas: HTMLCanvasElement, normX: number, normY: number): string {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || canvas.width <= 0 || canvas.height <= 0) return '#00B140';
+  const px = Math.max(0, Math.min(canvas.width - 1, Math.round(clamp01(normX) * (canvas.width - 1))));
+  const py = Math.max(0, Math.min(canvas.height - 1, Math.round(clamp01(normY) * (canvas.height - 1))));
+  try {
+    const d = ctx.getImageData(px, py, 1, 1).data;
+    const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
+    return `#${toHex(d[0]!)}${toHex(d[1]!)}${toHex(d[2]!)}`;
+  } catch {
+    return '#00B140';
+  }
+}
+
+/** Trace mask geometry centered at (0,0) matching `buildMaskSvgPath` in `skiaShaders.ts`. */
+function traceMaskSubpath(
+  ctx: CanvasRenderingContext2D,
+  shape: MaskShape,
+  W: number,
+  H: number,
+  mw: number,
+  mh: number,
+  anticlockwise = false,
+) {
+  const hw = Math.max(8, mw / 2);
+  const hh = Math.max(8, mh / 2);
+  switch (shape) {
+    case 'circle':
+    case 'radial':
+      ctx.ellipse(0, 0, hw, hh, 0, 0, Math.PI * 2, anticlockwise);
+      break;
+    case 'heart': {
+      const s = Math.min(hw, hh);
+      ctx.moveTo(0, s * 0.78);
+      ctx.bezierCurveTo(-s * 1.15, s * 0.1, -s * 0.95, -s * 0.92, 0, -s * 0.34);
+      ctx.bezierCurveTo(s * 0.95, -s * 0.92, s * 1.15, s * 0.1, 0, s * 0.78);
+      ctx.closePath();
+      break;
+    }
+    case 'star': {
+      const outerR = Math.min(hw, hh);
+      const innerR = outerR * 0.44;
+      for (let i = 0; i < 10; i++) {
+        const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+        const r = i % 2 === 0 ? outerR : innerR;
+        const px = Math.cos(angle) * r;
+        const py = Math.sin(angle) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      break;
+    }
+    case 'mirror': {
+      const barW = Math.max(8, hw * 0.72);
+      const gap = Math.max(6, hw * 0.22);
+      ctx.rect(-(gap + barW), -hh, barW, hh * 2);
+      ctx.rect(gap, -hh, barW, hh * 2);
+      break;
+    }
+    case 'split':
+      ctx.rect(-W / 2, -H / 2, W / 2, H);
+      break;
+    case 'linear':
+      ctx.rect(-W, -hh, W * 2, mh);
+      break;
+    case 'rect':
+    default: {
+      const rr = Math.min(12, hw, hh);
+      ctx.moveTo(-hw + rr, -hh);
+      ctx.arcTo(hw, -hh, hw, hh, rr);
+      ctx.arcTo(hw, hh, -hw, hh, rr);
+      ctx.arcTo(-hw, hh, -hw, -hh, rr);
+      ctx.arcTo(-hw, -hh, hw, -hh, rr);
+      ctx.closePath();
+      break;
+    }
+  }
+}
+
+function applySelectiveHslToCanvas(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  grade: GradeParams,
+) {
+  if (!grade.hsl || !hasSelectiveHsl(grade)) return;
+  const cw = Math.max(1, Math.round(w));
+  const ch = Math.max(1, Math.round(h));
+  const img = ctx.getImageData(x, y, cw, ch);
+  const data = img.data;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3]! === 0) continue;
+    const [ro, go, bo] = adjustRgbSelectiveHsl(data[i]!, data[i + 1]!, data[i + 2]!, grade.hsl);
+    data[i] = ro;
+    data[i + 1] = go;
+    data[i + 2] = bo;
+  }
+  ctx.putImageData(img, x, y);
 }
 
 /* ── Source drawing with crop, fitMode, pan/zoom, mask, chroma ───────────── */
@@ -143,13 +331,12 @@ function drawSource(
 
   const progress = clamp01(elapsedMs / Math.max(1, clip.outMs - clip.inMs));
   const zoom = clip.kenBurns ? lerp(clip.kenBurns.from, clip.kenBurns.to, progress) : 1;
-  const kf = clipStateAt(clip, elapsedMs);
-  const userScale = kf.scale;
+  const userScale = clip.scale ?? 1;
   const kX = fitMode === 'fill' ? scaleX * zoom * userScale * style.scale : baseScale * zoom * userScale * style.scale;
   const kY = fitMode === 'fill' ? scaleY * zoom * userScale * style.scale : baseScale * zoom * userScale * style.scale;
 
   // Clip fade-in / fade-out envelope
-  let clipAlpha = style.alpha * kf.opacity;
+  let clipAlpha = style.alpha * (clip.opacity ?? 1);
   if ((clip.fadeInMs ?? 0) > 0 && elapsedMs < clip.fadeInMs!) {
     clipAlpha *= clamp01(elapsedMs / clip.fadeInMs!);
   }
@@ -159,14 +346,92 @@ function drawSource(
   }
   if (clipAlpha <= 0.002) return;
 
+  const hasMask = Boolean(clip.mask && clip.mask.shape !== 'none');
+  const featherPx = hasMask && !light ? ((clip.mask?.feather ?? 0) / 100) * Math.min(W, H) * 0.08 : 0;
+  const useFeatheredMask = hasMask && featherPx > 0.6;
+
+  const paintPositionedAsset = (targetCtx: CanvasRenderingContext2D) => {
+    const userTx = (clip.tx ?? 0) * W;
+    const userTy = (clip.ty ?? 0) * H;
+    targetCtx.save();
+    targetCtx.translate(W / 2 + style.tx + userTx, H / 2 + style.ty + userTy);
+    if (style.rot) targetCtx.rotate((style.rot * Math.PI) / 180);
+    if (clip.rotate) targetCtx.rotate((clip.rotate * Math.PI) / 180);
+    if (style.flipH || clip.flipH) targetCtx.scale(-1, 1);
+    if (style.flipV || clip.flipV) targetCtx.scale(1, -1);
+    targetCtx.scale(kX, kY);
+    try {
+      if (clip.chromaKey?.on && !light) {
+        const targetW = Math.min(360, Math.round(sw));
+        const targetH = Math.max(2, Math.round((targetW * sh) / sw));
+        const scratch = getScratch(targetW, targetH);
+        if (scratch) {
+          scratch.ctx.clearRect(0, 0, targetW, targetH);
+          scratch.ctx.drawImage(asset, sx, sy, sw, sh, 0, 0, targetW, targetH);
+          applyChromaKeyPixels(
+            scratch.ctx,
+            targetW,
+            targetH,
+            clip.chromaKey.color || '#00b140',
+            clip.chromaKey.tolerance ?? 0.25,
+            clip.chromaKey.edgeSoftness ?? 35,
+            clip.chromaKey.spill ?? 40,
+          );
+          targetCtx.drawImage(scratch.canvas, -sw / 2, -sh / 2, sw, sh);
+          targetCtx.restore();
+          return;
+        }
+      }
+      targetCtx.drawImage(asset, sx, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
+    } catch {
+      /* media frame not decoded yet */
+    }
+    targetCtx.restore();
+  };
+
   ctx.save();
   if (clip.blendMode && clip.blendMode !== 'normal') {
     ctx.globalCompositeOperation = clip.blendMode;
   }
   ctx.globalAlpha = clamp01(clipAlpha);
 
-  // Optional clip mask clipping path
-  if (clip.mask && clip.mask.shape !== 'none') {
+  if (useFeatheredMask && clip.mask) {
+    const m = clip.mask;
+    const stageScratch = getMaskStageScratch(W, H);
+    const maskScratch = getMaskShapeScratch(W, H);
+    if (stageScratch && maskScratch) {
+      stageScratch.ctx.clearRect(0, 0, W, H);
+      paintPositionedAsset(stageScratch.ctx);
+
+      const mx = m.x * W;
+      const my = m.y * H;
+      const mw = Math.max(16, m.w * W);
+      const mh = Math.max(16, m.h * H);
+      maskScratch.ctx.save();
+      maskScratch.ctx.clearRect(0, 0, W, H);
+      maskScratch.ctx.filter = `blur(${featherPx.toFixed(1)}px)`;
+      maskScratch.ctx.translate(mx, my);
+      if (m.rotation) maskScratch.ctx.rotate((m.rotation * Math.PI) / 180);
+      maskScratch.ctx.beginPath();
+      traceMaskSubpath(maskScratch.ctx, m.shape as MaskShape, W, H, mw, mh, false);
+      maskScratch.ctx.fillStyle = '#FFFFFF';
+      maskScratch.ctx.fill();
+      maskScratch.ctx.restore();
+      maskScratch.ctx.filter = 'none';
+
+      stageScratch.ctx.save();
+      stageScratch.ctx.globalCompositeOperation = m.invert ? 'destination-out' : 'destination-in';
+      stageScratch.ctx.drawImage(maskScratch.canvas, 0, 0);
+      stageScratch.ctx.restore();
+
+      ctx.drawImage(stageScratch.canvas, 0, 0);
+      ctx.restore();
+      return;
+    }
+  }
+
+  // Sharp vector clip mask clipping path (or proxy fallback)
+  if (hasMask && clip.mask) {
     const m = clip.mask;
     const mx = m.x * W;
     const my = m.y * H;
@@ -177,240 +442,16 @@ function drawSource(
     ctx.save();
     ctx.translate(mx, my);
     if (m.rotation) ctx.rotate((m.rotation * Math.PI) / 180);
-    if (m.shape === 'circle' || m.shape === 'radial') {
-      ctx.ellipse(0, 0, mw / 2, mh / 2, 0, 0, Math.PI * 2, m.invert);
-    } else if (m.shape === 'split') {
-      ctx.rect(-W / 2, -H / 2, W / 2, H);
-    } else if (m.shape === 'linear') {
-      ctx.rect(-W, -mh / 2, W * 2, mh);
-    } else {
-      roundRect(ctx, -mw / 2, -mh / 2, mw, mh, 12);
-    }
+    traceMaskSubpath(ctx, m.shape as MaskShape, W, H, mw, mh, m.invert);
     ctx.restore();
     ctx.clip(m.invert ? 'evenodd' : 'nonzero');
   }
 
-  const userTx = kf.tx * W;
-  const userTy = kf.ty * H;
-  ctx.translate(W / 2 + style.tx + userTx, H / 2 + style.ty + userTy);
-  if (style.rot) ctx.rotate((style.rot * Math.PI) / 180);
-  if (kf.spin) ctx.rotate((kf.spin * Math.PI) / 180);
-  if (clip.rotate) ctx.rotate((clip.rotate * Math.PI) / 180);
-  if (style.flipH || clip.flipH) ctx.scale(-1, 1);
-  if (style.flipV || clip.flipV) ctx.scale(1, -1);
-  ctx.scale(kX, kY);
-
-  try {
-    if (clip.chromaKey?.on && !light) {
-      const targetW = Math.min(360, Math.round(sw));
-      const targetH = Math.max(2, Math.round((targetW * sh) / sw));
-      const scratch = getScratch(targetW, targetH);
-      if (scratch) {
-        scratch.ctx.clearRect(0, 0, targetW, targetH);
-        scratch.ctx.drawImage(asset, sx, sy, sw, sh, 0, 0, targetW, targetH);
-        applyChromaKeyPixels(scratch.ctx, targetW, targetH, clip.chromaKey.color || '#00FF00', clip.chromaKey.tolerance || 40);
-        ctx.drawImage(scratch.canvas, -sw / 2, -sh / 2, sw, sh);
-        ctx.restore();
-        return;
-      }
-    }
-    ctx.drawImage(asset, sx, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
-  } catch {
-    /* media frame not decoded yet */
-  }
+  paintPositionedAsset(ctx);
   ctx.restore();
 }
 
-/* ── Overlays & Keyframe Interpolation (§11–§13) ─────────────────────────── */
-
-export interface OverlayState {
-  x: number;
-  y: number;
-  scale: number;
-  rotation: number;
-  opacity: number;
-  reveal: number | null;
-  blurPx: number;
-}
-
-export function overlayStateAt(o: OverlayModel, t: number): OverlayState | null {
-  if (o.hidden) return null;
-  if (t < o.startMs || t >= o.endMs) return null;
-  const base: OverlayState = {
-    x: o.x,
-    y: o.y,
-    scale: o.scale,
-    rotation: o.rotation,
-    opacity: o.opacity,
-    reveal: null,
-    blurPx: 0,
-  };
-
-  let cur: OverlayState = { ...base };
-  const points: { at: number; v: OverlayState; ease?: string }[] = [{ at: o.startMs, v: { ...cur } }];
-  const kfs = [...(o.keyframes ?? [])].sort((a, b) => a.atMs - b.atMs);
-  for (const k of kfs) {
-    cur = {
-      x: k.x ?? cur.x,
-      y: k.y ?? cur.y,
-      scale: k.scale ?? cur.scale,
-      rotation: k.rotation ?? cur.rotation,
-      opacity: k.opacity ?? cur.opacity,
-      reveal: null,
-      blurPx: 0,
-    };
-    points.push({ at: Math.min(o.endMs, Math.max(o.startMs, k.atMs)), v: { ...cur }, ease: k.ease ?? 'smooth' });
-  }
-  points.push({ at: o.endMs, v: { ...cur } });
-
-  let state: OverlayState = { ...points[0]!.v };
-  for (let i = 0; i < points.length - 1; i++) {
-    const a = points[i]!;
-    const b = points[i + 1]!;
-    if (t >= a.at && t <= b.at) {
-      const raw = b.at === a.at ? 1 : (t - a.at) / (b.at - a.at);
-      const p =
-        b.ease === 'linear'
-          ? raw
-          : b.ease === 'ease-in'
-            ? easeIn(raw)
-            : b.ease === 'ease-out'
-              ? easeOut(raw)
-              : b.ease === 'snap'
-                ? raw < 1
-                  ? 0
-                  : 1
-                : easeInOut(raw);
-      state = {
-        x: lerp(a.v.x, b.v.x, p),
-        y: lerp(a.v.y, b.v.y, p),
-        scale: lerp(a.v.scale, b.v.scale, p),
-        rotation: lerp(a.v.rotation, b.v.rotation, p),
-        opacity: lerp(a.v.opacity, b.v.opacity, p),
-        reveal: null,
-        blurPx: 0,
-      };
-      break;
-    }
-    state = { ...b.v };
-  }
-
-  // Entrance modifiers (all 13 presets from §11)
-  if (o.entrance && o.entrance.durationMs > 0) {
-    const p = clamp01((t - o.startMs) / o.entrance.durationMs);
-    const e = easeOut(p);
-    switch (o.entrance.type) {
-      case 'fade':
-        state.opacity *= p;
-        break;
-      case 'slide-up':
-        state.opacity *= p;
-        state.y -= (1 - e) * 0.06;
-        break;
-      case 'slide-down':
-        state.opacity *= p;
-        state.y += (1 - e) * 0.06;
-        break;
-      case 'slide-left':
-        state.opacity *= p;
-        state.x += (1 - e) * 0.08;
-        break;
-      case 'slide-right':
-        state.opacity *= p;
-        state.x -= (1 - e) * 0.08;
-        break;
-      case 'pop':
-        state.scale *= lerp(0.4, 1, e) + (p < 1 ? 0.12 * Math.sin(p * Math.PI) : 0);
-        state.opacity *= p;
-        break;
-      case 'zoom':
-        state.scale *= lerp(1.7, 1, e);
-        state.opacity *= p;
-        break;
-      case 'blur':
-        state.opacity *= p;
-        state.scale *= lerp(1.06, 1, e);
-        state.blurPx = (1 - e) * 8;
-        break;
-      case 'bounce':
-        state.scale *= lerp(0.2, 1, e) + Math.sin(p * Math.PI) * 0.18;
-        state.opacity *= Math.min(1, p * 2);
-        break;
-      case 'spin':
-        state.rotation += (1 - e) * 180;
-        state.opacity *= p;
-        break;
-      case 'reveal':
-        state.reveal = Math.floor(((o.text?.length ?? 10) + 1) * e);
-        state.opacity *= Math.min(1, p * 2);
-        break;
-      case 'typewriter':
-        state.reveal = Math.floor(((o.text?.length ?? 0) + 1) * p);
-        break;
-      default:
-        break;
-    }
-  }
-
-  // Exit modifiers (all 11 presets from §11)
-  if (o.exit && o.exit.durationMs > 0) {
-    const p = clamp01((o.endMs - t) / o.exit.durationMs);
-    const e = easeOut(p);
-    switch (o.exit.type) {
-      case 'fade':
-      case 'dissolve':
-        state.opacity *= p;
-        break;
-      case 'slide-up':
-        state.opacity *= p;
-        state.y -= (1 - e) * 0.05;
-        break;
-      case 'slide-down':
-        state.opacity *= p;
-        state.y += (1 - e) * 0.05;
-        break;
-      case 'slide-left':
-        state.opacity *= p;
-        state.x -= (1 - e) * 0.07;
-        break;
-      case 'slide-right':
-        state.opacity *= p;
-        state.x += (1 - e) * 0.07;
-        break;
-      case 'zoom':
-        state.scale *= lerp(1.5, 1, e);
-        state.opacity *= p;
-        break;
-      case 'shrink':
-        state.scale *= lerp(0.25, 1, e);
-        state.opacity *= p;
-        break;
-      case 'blur':
-        state.opacity *= p;
-        state.blurPx = Math.max(state.blurPx, (1 - e) * 8);
-        break;
-      case 'spin':
-        state.rotation -= (1 - e) * 180;
-        state.opacity *= p;
-        break;
-      default:
-        break;
-    }
-  }
-
-  // Sticker loop motion
-  if (o.loop === 'pulse') {
-    state.scale *= 1 + 0.08 * Math.sin((t / 250) * Math.PI);
-  } else if (o.loop === 'float') {
-    state.y += Math.sin(t / 400) * 0.014;
-  } else if (o.loop === 'spin') {
-    state.rotation += ((t / 2400) * 360) % 360;
-  }
-
-  state.opacity = clamp01(state.opacity);
-  if (state.opacity <= 0.002) return null;
-  return state;
-}
+/* ── Overlays & Keyframe Interpolation (via ../keyframes) ────────────────── */
 
 function resolveMediaOverlayRect(o: OverlayModel, W: number, H: number): { x: number; y: number; w: number; h: number } {
   switch (o.layoutMode) {
@@ -447,6 +488,13 @@ function drawOverlay(
   const st = overlayStateAt(o, t);
   if (!st) return;
 
+  const stFilter = (() => {
+    const f: string[] = [];
+    if (st.blurPx > 0.2) f.push(`blur(${st.blurPx.toFixed(1)}px)`);
+    if (st.filterIntensity < 0.99) f.push(`saturate(${(0.35 + 0.65 * st.filterIntensity).toFixed(2)})`);
+    return f.length ? f.join(' ') : 'none';
+  })();
+
   // Media overlays (PiP / Split-screen image or video)
   if ((o.kind === 'image' || o.kind === 'video') && o.uri) {
     const mediaAsset = assets.get(o.id);
@@ -454,6 +502,7 @@ function drawOverlay(
     const rect = resolveMediaOverlayRect(o, W, H);
     ctx.save();
     ctx.globalAlpha = st.opacity;
+    if (stFilter !== 'none') ctx.filter = stFilter;
     if (st.rotation && (!o.layoutMode || o.layoutMode === 'free')) {
       ctx.translate(rect.x + rect.w / 2, rect.y + rect.h / 2);
       ctx.rotate((st.rotation * Math.PI) / 180);
@@ -490,6 +539,7 @@ function drawOverlay(
     const bh = (o.shape === 'circle' ? 180 : o.shape === 'pill' ? 56 : 120) * scaleUnit * st.scale;
     ctx.save();
     ctx.globalAlpha = st.opacity;
+    if (stFilter !== 'none') ctx.filter = stFilter;
     ctx.translate(st.x * W, st.y * H);
     if (st.rotation) ctx.rotate((st.rotation * Math.PI) / 180);
     ctx.fillStyle = o.shapeColor || 'rgba(225,29,72,0.28)';
@@ -524,7 +574,7 @@ function drawOverlay(
   const size = (o.style?.fontSize ?? 30) * scaleUnit * st.scale;
   ctx.save();
   ctx.globalAlpha = st.opacity;
-  if (st.blurPx > 0.2) ctx.filter = `blur(${st.blurPx.toFixed(1)}px)`;
+  if (stFilter !== 'none') ctx.filter = stFilter;
   ctx.translate(st.x * W, st.y * H);
   if (st.rotation) ctx.rotate((st.rotation * Math.PI) / 180);
 
@@ -837,7 +887,7 @@ export function drawFrame(
     if (f.params) timedFxParamMap[f.effectId] = f.params;
   }
 
-  const grade = effectiveGrade(win.clip.filterId, win.clip.grade);
+  const grade = effectiveGrade(win.clip.filterId, win.clip.grade, win.clip.filterIntensity ?? 1);
   const filterCss = gradeToFilter(grade);
 
   const drawClip = (style: TransitionStyle, clip: ClipModel, elapsedMs: number) => {
@@ -913,6 +963,20 @@ export function drawFrame(
   }
 
   ctx.filter = 'none';
+
+  // Selective 8-channel HSL pixel grading pass (executes only when HSL channels are adjusted)
+  if (!opts.light && hasSelectiveHsl(grade)) {
+    try {
+      if (opts.splitCompare) {
+        const halfX = Math.floor(W / 2);
+        applySelectiveHslToCanvas(ctx, halfX, 0, W - halfX, H, grade);
+      } else {
+        applySelectiveHslToCanvas(ctx, 0, 0, W, H, grade);
+      }
+    } catch {
+      /* tainted cross-origin canvas */
+    }
+  }
 
   // Vignette & film grain from the active grade
   if (grade.vignette > 0) {

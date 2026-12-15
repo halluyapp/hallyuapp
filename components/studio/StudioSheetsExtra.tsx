@@ -3,6 +3,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import Svg, { Polyline } from 'react-native-svg';
 import { colors, radius, space } from '../../constants/theme';
 import { GatewayError } from '../../lib/api/aiGateway';
 import { useSeasonal } from '../../lib/seasonal';
@@ -20,19 +21,21 @@ import {
   extractClipAttributes,
   insertFreezeFrame,
   parseSubtitlesToOverlays,
+  slideClip,
+  slipClip,
+  toggleClipReverse,
   type CopiedClipAttributes,
 } from '../../lib/studio/operations';
-import { SpeedCurveEditor } from './cut/SpeedCurveEditor';
 import {
-  buildTimeline,
-  clipDurationMs,
+  HSL_CHANNELS,
   NEUTRAL_GRADE,
-  sourceTimeAt,
   SPEEDS,
   uid,
   type ClipFitMode,
   type ClipModel,
   type GradeParams,
+  type HslChannel,
+  type HslChannelAdjust,
   type PipLayoutMode,
   type StudioProject,
 } from '../../lib/studio/project';
@@ -102,6 +105,7 @@ export function AdjustSheet({
   const { clip, apply } = useTargetClip(project, selectedClipId);
   const [presetName, setPresetName] = useState('');
   const [customGrades, setCustomGrades] = useState<CustomGradePreset[]>([]);
+  const [hslChannel, setHslChannel] = useState<HslChannel>('red');
 
   useEffect(() => {
     if (visible) {
@@ -110,11 +114,40 @@ export function AdjustSheet({
   }, [visible]);
 
   const g: GradeParams = { ...NEUTRAL_GRADE, ...(clip?.grade ?? {}) };
+  const activeHsl: HslChannelAdjust = g.hsl?.[hslChannel] ?? { h: 0, s: 0, l: 0 };
 
   const setField = (key: keyof GradeParams, value: number) => {
     update(
       apply((c) => {
         c.grade = { ...NEUTRAL_GRADE, ...(c.grade ?? {}), [key]: value };
+      }),
+    );
+  };
+
+  const setHslField = (prop: keyof HslChannelAdjust, value: number) => {
+    update(
+      apply((c) => {
+        const curGrade = c.grade ?? { ...NEUTRAL_GRADE };
+        const prevCh = curGrade.hsl?.[hslChannel] ?? { h: 0, s: 0, l: 0 };
+        c.grade = {
+          ...NEUTRAL_GRADE,
+          ...curGrade,
+          hsl: {
+            ...(curGrade.hsl ?? {}),
+            [hslChannel]: { ...prevCh, [prop]: value },
+          },
+        };
+      }),
+    );
+  };
+
+  const resetHslChannel = () => {
+    update(
+      apply((c) => {
+        if (!c.grade?.hsl) return;
+        const nextHsl = { ...c.grade.hsl };
+        delete nextHsl[hslChannel];
+        c.grade = { ...c.grade, hsl: nextHsl };
       }),
     );
   };
@@ -195,6 +228,54 @@ export function AdjustSheet({
         })}
       </View>
 
+      <View style={styles.section}>
+        <View style={styles.sliderHead}>
+          <Text variant="label">Selective HSL (8 Color Channels)</Text>
+          {activeHsl.h !== 0 || activeHsl.s !== 0 || activeHsl.l !== 0 ? (
+            <Chip label="Reset Channel" size="sm" onPress={resetHslChannel} />
+          ) : null}
+        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+          {HSL_CHANNELS.map((ch) => {
+            const chAdj = g.hsl?.[ch.id];
+            const edited = Boolean(chAdj && (chAdj.h !== 0 || chAdj.s !== 0 || chAdj.l !== 0));
+            return (
+              <Chip
+                key={ch.id}
+                label={edited ? `${ch.label} •` : ch.label}
+                selected={hslChannel === ch.id}
+                onPress={() => setHslChannel(ch.id)}
+              />
+            );
+          })}
+        </ScrollView>
+        <View style={styles.slidersWrap}>
+          {([
+            ['h', 'Hue'],
+            ['s', 'Saturation'],
+            ['l', 'Lightness'],
+          ] as const).map(([prop, lbl]) => {
+            const val = activeHsl[prop];
+            return (
+              <View key={prop} style={styles.sliderRow}>
+                <View style={styles.sliderHead}>
+                  <Text variant="caption" tone="secondary">{hslChannel.toUpperCase()} {lbl}</Text>
+                  <Text variant="caption" tone={val !== 0 ? 'accent' : 'tertiary'} numeric>{val}</Text>
+                </View>
+                <Slider
+                  value={val}
+                  min={-100}
+                  max={100}
+                  step={5}
+                  accessibilityLabel={`${hslChannel} ${lbl}`}
+                  onChange={(v) => setHslField(prop, v)}
+                />
+              </View>
+            );
+          })}
+        </View>
+      </View>
+
       <View style={styles.savePresetRow}>
         <View style={{ flex: 1 }}>
           <TextField value={presetName} onChangeText={setPresetName} placeholder="Preset name (e.g. Moody Teal)" label="" />
@@ -210,6 +291,7 @@ export function AdjustSheet({
 interface TransformSheetProps extends SheetProps {
   copiedAttrs: CopiedClipAttributes | null;
   onCopyAttrs: (a: CopiedClipAttributes) => void;
+  onReplaceMedia?: (clipId: string) => void;
 }
 
 export function TransformCropSheet({
@@ -220,6 +302,7 @@ export function TransformCropSheet({
   selectedClipId,
   copiedAttrs,
   onCopyAttrs,
+  onReplaceMedia,
 }: TransformSheetProps) {
   const toast = useToast();
   const { clip, apply } = useTargetClip(project, selectedClipId);
@@ -358,6 +441,22 @@ export function TransformCropSheet({
           }))}
         />
       </View>
+
+      <Text variant="label" style={styles.blockLabel}>NLE Clip Timing & Media</Text>
+      <View style={styles.chipWrap}>
+        {!clip.still ? (
+          <>
+            <Chip label="Slip -0.3s" icon="git-commit-outline" onPress={() => update((d) => slipClip(d, clip.id, -300))} />
+            <Chip label="Slip +0.3s" icon="git-commit-outline" onPress={() => update((d) => slipClip(d, clip.id, 300))} />
+            <Chip label="Slide -0.3s" icon="swap-horizontal-outline" onPress={() => update((d) => slideClip(d, clip.id, -300).project)} />
+            <Chip label="Slide +0.3s" icon="swap-horizontal-outline" onPress={() => update((d) => slideClip(d, clip.id, 300).project)} />
+            <Chip label="Reverse" selected={Boolean(clip.reverse)} icon="play-back-outline" onPress={() => update((d) => toggleClipReverse(d, clip.id))} />
+          </>
+        ) : null}
+        {onReplaceMedia ? (
+          <Chip label="Replace Media" icon="images-outline" onPress={() => onReplaceMedia(clip.id)} />
+        ) : null}
+      </View>
     </Sheet>
   );
 }
@@ -414,6 +513,10 @@ export function MaskBlendSheet({ visible, onClose, project, update, selectedClip
             <Slider value={mask.h} min={0.15} max={1} step={0.05} accessibilityLabel="Mask height" onChange={(v) => update(apply((c) => { if (c.mask) c.mask.h = v; }))} />
           </View>
           <View style={styles.sliderRow}>
+            <View style={styles.sliderHead}><Text variant="caption" tone="secondary">Edge Feather</Text><Text variant="caption" numeric>{Math.round(mask.feather ?? 10)}%</Text></View>
+            <Slider value={mask.feather ?? 10} min={0} max={100} step={5} accessibilityLabel="Mask feather" onChange={(v) => update(apply((c) => { if (c.mask) c.mask.feather = v; }))} />
+          </View>
+          <View style={styles.sliderRow}>
             <View style={styles.sliderHead}><Text variant="caption" tone="secondary">Rotation</Text><Text variant="caption" numeric>{mask.rotation}°</Text></View>
             <Slider value={mask.rotation} min={-180} max={180} step={5} accessibilityLabel="Mask rotation" onChange={(v) => update(apply((c) => { if (c.mask) c.mask.rotation = v; }))} />
           </View>
@@ -445,10 +548,9 @@ export function SpeedRampSheet({ visible, onClose, project, update, selectedClip
   if (!clip) return null;
 
   const activePreset = SPEED_CURVE_PRESETS.find((p) => p.id === (clip.speedRamp?.presetId ?? 'none')) ?? SPEED_CURVE_PRESETS[0]!;
-  const win = buildTimeline(project).windows.find((w) => w.clip.id === clip.id);
-  const playheadT = win && currentMs >= win.startMs && currentMs <= win.startMs + win.durationMs
-    ? (sourceTimeAt({ ...clip, reverse: false }, currentMs - win.startMs) - clip.inMs) / Math.max(1, clip.outMs - clip.inMs)
-    : undefined;
+  const svgPoints = activePreset.points
+    .map((pt) => `${(pt.t * 280).toFixed(1)},${(58 - Math.min(4, Math.max(0.25, pt.speed)) * 12).toFixed(1)}`)
+    .join(' ');
 
   const handleFreeze = async () => {
     const thumb = await clipThumb(clip.uri, currentMs, clip.still);
@@ -488,13 +590,11 @@ export function SpeedRampSheet({ visible, onClose, project, update, selectedClip
       </View>
 
       <View style={styles.curveBox}>
-        <SpeedCurveEditor
-          points={clip.speedRamp?.points ?? [{ t: 0, speed: clip.speed }, { t: 1, speed: clip.speed }]}
-          playheadT={playheadT}
-          onChange={(pts) => update(apply((c) => { c.speedRamp = { presetId: 'custom', points: pts }; }))}
-        />
+        <Svg width="100%" height={64} viewBox="0 0 280 64">
+          <Polyline points={svgPoints} fill="none" stroke={colors.accent} strokeWidth={3} />
+        </Svg>
         <Text variant="caption" tone="tertiary" style={{ textAlign: 'center' }}>
-          {clip.speedRamp ? `${clip.speedRamp.presetId === 'custom' ? 'Custom curve' : activePreset.label} · ${(clipDurationMs(clip) / 1000).toFixed(1)}s` : `Constant ${clip.speed}× · ${(clipDurationMs(clip) / 1000).toFixed(1)}s`}
+          {clip.speedRamp ? `Curve: ${activePreset.label} (frame-stepped without artificial optical-flow blur)` : `Constant ${clip.speed}× speed`}
         </Text>
       </View>
 
@@ -1015,7 +1115,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.x2,
-    backgroundColor: colors.surface2,
+    backgroundColor: colors.surface1,
     paddingHorizontal: space.x3,
     paddingVertical: space.x2,
     borderRadius: radius.sm,

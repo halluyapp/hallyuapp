@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
 import { useSeasonal } from '../../lib/seasonal';
-import { searchOstLibrary, type OstTrack } from '../../lib/api/ost';
+import { searchMusicCatalog, type OstTrack } from '../../lib/api/ost';
 import {
   EFFECTS,
   ENTRANCES,
@@ -88,6 +88,7 @@ export function FilterSheet({ visible, onClose, project, update, selectedClipId 
   const { clip, apply } = useClipTarget(project, selectedClipId);
   const sampleUri = useSampleThumb(visible, clip);
   const [query, setQuery] = useState('');
+  const intensity = clip?.filterIntensity ?? 1;
 
   const items = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -97,13 +98,24 @@ export function FilterSheet({ visible, onClose, project, update, selectedClipId 
   return (
     <Sheet visible={visible} onClose={onClose} title="Filters" subtitle={clip ? 'Live preview on active clip · 25 looks' : 'Applies to every clip'} detent="full" scroll>
       <TextField value={query} onChangeText={setQuery} placeholder="Search 25 film & drama filters…" leading="search" label="" />
+      <View style={styles.sliderBlock}>
+        <Text variant="label">Filter Intensity · {Math.round(intensity * 100)}%</Text>
+        <Slider
+          value={intensity}
+          min={0}
+          max={1}
+          step={0.05}
+          accessibilityLabel="Filter intensity"
+          onChange={(v) => update(apply((c) => { c.filterIntensity = v; }))}
+        />
+      </View>
       <View style={styles.grid}>
         {items.map((f) => {
           const active = clip ? clip.filterId === f.id : project.clips.every((c) => c.filterId === f.id);
           return (
             <Pressable
               key={f.id}
-              onPress={() => update(apply((c) => (c.filterId = f.id)))}
+              onPress={() => update(apply((c) => { c.filterId = f.id; }))}
               style={[styles.gridCard, active && { borderColor: colors.accent, backgroundColor: colors.accentSoft }]}
               accessibilityRole="button"
               accessibilityLabel={`Filter ${f.label}`}
@@ -117,7 +129,7 @@ export function FilterSheet({ visible, onClose, project, update, selectedClipId 
           );
         })}
       </View>
-      <Hint>Switch clips on the timeline or tap Adjust for full 15-slider manual grading.</Hint>
+      <Hint>Switch clips on the timeline or tap Adjust for 8-channel selective HSL and manual grading.</Hint>
       <Button label="Done" block size="lg" onPress={onClose} style={styles.doneBtn} />
     </Sheet>
   );
@@ -837,7 +849,7 @@ export function MusicSheet({ visible, onClose, project, update }: SheetProps) {
     }
     const t = setTimeout(() => {
       setBusy(true);
-      searchOstLibrary(query.trim())
+      searchMusicCatalog(query.trim(), { mode: 'all' })
         .then(setResults)
         .catch(() => setResults([]))
         .finally(() => setBusy(false));
@@ -861,7 +873,7 @@ export function MusicSheet({ visible, onClose, project, update }: SheetProps) {
         uri: track.previewUrl ?? '',
         label: `${track.title} · ${track.artist}`.slice(0, 60),
         startMs: 0,
-        sourceDurationMs: 30_000,
+        sourceDurationMs: (track.durationSec ?? 30) * 1000,
         durationMs: Math.max(1000, total),
         volume: 0.9,
         fadeInMs: 400,
@@ -994,40 +1006,43 @@ export function VoiceSheet({ visible, onClose, update, currentMs = 0 }: SheetPro
   );
 }
 
-/* ── Chroma key (§14 — live canvas chroma key on Web + FFmpeg colorkey on native) ── */
+/* ── Chroma key (§14 — live canvas / Skia shader + edge feather + spill + eyedropper) ── */
 
-export function ChromaSheet({ visible, onClose, project, update, selectedClipId }: SheetProps) {
+export interface ChromaSheetProps extends SheetProps {
+  onStartEyedropper?: () => void;
+}
+
+export function ChromaSheet({ visible, onClose, project, update, selectedClipId, onStartEyedropper }: ChromaSheetProps) {
   useSeasonal();
   const { clip } = useClipTarget(project, selectedClipId);
-  const key = clip?.chromaKey ?? { on: false, color: '#00b140', tolerance: 0.25 };
-  const setColor = (color: string) =>
+  const key = clip?.chromaKey ?? { on: false, color: '#00b140', tolerance: 0.25, edgeSoftness: 35, spill: 40 };
+
+  const patchChroma = (patch: Partial<NonNullable<ClipModel['chromaKey']>>) =>
     update((draft) => {
       const c = draft.clips.find((x) => x.id === selectedClipId) ?? draft.clips[0];
-      if (c) c.chromaKey = { ...(c.chromaKey ?? { on: false, tolerance: 0.25 }), on: c.chromaKey?.on ?? false, color, tolerance: c.chromaKey?.tolerance ?? 0.25 };
-      return draft;
-    });
-  const setOn = (on: boolean) =>
-    update((draft) => {
-      const c = draft.clips.find((x) => x.id === selectedClipId) ?? draft.clips[0];
-      if (c) c.chromaKey = { ...(c.chromaKey ?? key), on };
-      return draft;
-    });
-  const setTolerance = (tolerance: number) =>
-    update((draft) => {
-      const c = draft.clips.find((x) => x.id === selectedClipId) ?? draft.clips[0];
-      if (c) c.chromaKey = { ...(c.chromaKey ?? { on: false, color: '#00b140' }), on: c.chromaKey?.on ?? false, tolerance };
+      if (c) {
+        c.chromaKey = {
+          on: c.chromaKey?.on ?? false,
+          color: c.chromaKey?.color ?? '#00b140',
+          tolerance: c.chromaKey?.tolerance ?? 0.25,
+          edgeSoftness: c.chromaKey?.edgeSoftness ?? 35,
+          spill: c.chromaKey?.spill ?? 40,
+          ...patch,
+        };
+      }
       return draft;
     });
 
   return (
-    <Sheet visible={visible} onClose={onClose} title="Chroma key" subtitle={clip ? 'This clip' : 'Select a clip'}>
+    <Sheet visible={visible} onClose={onClose} title="Chroma key" subtitle={clip ? 'Key out backdrop over Canvas Background' : 'Select a clip'} scroll>
       <View style={styles.switchRow}>
         <View style={styles.rowBody}>
           <Text variant="label">Green / blue screen</Text>
-          <Text variant="caption" tone="secondary">Keys out background color over the Canvas Background</Text>
+          <Text variant="caption" tone="secondary">Keys out sampled color with feather & spill suppression</Text>
         </View>
-        <Switch value={key.on} onValueChange={setOn} trackColor={{ true: colors.accent }} />
+        <Switch value={key.on} onValueChange={(on) => patchChroma({ on })} trackColor={{ true: colors.accent }} />
       </View>
+
       <Text variant="label" style={styles.blockLabel}>Key color</Text>
       <View style={styles.chipWrap}>
         {[
@@ -1035,14 +1050,45 @@ export function ChromaSheet({ visible, onClose, project, update, selectedClipId 
           ['#1113ff', 'Blue'],
           ['#ff2ec4', 'Magenta'],
         ].map(([c, label]) => (
-          <Chip key={c!} label={label!} selected={(key.color ?? '#00b140') === c} onPress={() => setColor(c!)} />
+          <Chip key={c!} label={label!} selected={(key.color ?? '#00b140').toLowerCase() === c} onPress={() => patchChroma({ color: c! })} />
         ))}
+        {onStartEyedropper ? (
+          <Chip
+            label="Pick on Video"
+            icon="eyedrop-outline"
+            tone="accent"
+            onPress={() => {
+              onStartEyedropper();
+              onClose();
+            }}
+          />
+        ) : null}
       </View>
+
+      <View style={[styles.row, { marginTop: space.x2 }]}>
+        <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: key.color ?? '#00b140', borderWidth: 1.5, borderColor: '#fff' }} />
+        <View style={styles.rowBody}>
+          <Text variant="caption" tone="secondary">Sampled Color</Text>
+          <Text variant="label" numeric>{(key.color ?? '#00b140').toUpperCase()}</Text>
+        </View>
+      </View>
+
       <View style={styles.sliderBlock}>
         <Text variant="label">Tolerance · {Math.round(key.tolerance * 100)}%</Text>
-        <Slider value={key.tolerance} min={0.05} max={0.6} step={0.05} accessibilityLabel="Chroma tolerance" onChange={setTolerance} />
+        <Slider value={key.tolerance} min={0.05} max={0.6} step={0.05} accessibilityLabel="Chroma tolerance" onChange={(tolerance) => patchChroma({ tolerance })} />
       </View>
-      <Hint>Renders live on Web canvas preview and Web export; set a Canvas Background behind your subject.</Hint>
+
+      <View style={styles.sliderBlock}>
+        <Text variant="label">Edge Feather · {Math.round(key.edgeSoftness ?? 35)}%</Text>
+        <Slider value={key.edgeSoftness ?? 35} min={0} max={100} step={5} accessibilityLabel="Chroma edge feather" onChange={(edgeSoftness) => patchChroma({ edgeSoftness })} />
+      </View>
+
+      <View style={styles.sliderBlock}>
+        <Text variant="label">Spill Suppression · {Math.round(key.spill ?? 40)}%</Text>
+        <Slider value={key.spill ?? 40} min={0} max={100} step={5} accessibilityLabel="Chroma spill suppression" onChange={(spill) => patchChroma({ spill })} />
+      </View>
+
+      <Hint>Set a gradient or blur Canvas Background behind your keyed clip, then refine Edge Feather and Spill Suppression.</Hint>
       <Button label="Done" block size="lg" onPress={onClose} style={styles.doneBtn} />
     </Sheet>
   );

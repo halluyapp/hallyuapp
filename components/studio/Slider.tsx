@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
 import { colors, radius } from '../../constants/theme';
+import { extractPanLocalX } from '../../lib/studio/eventCoords';
 
 interface Props {
   value: number;
@@ -13,28 +14,33 @@ interface Props {
 
 /**
  * Minimal track slider for the studio sheets (trim, opacity, tolerance, durations).
- * PanResponder-based so it works identically on native and web with no extra deps.
+ * PanResponder-based with cross-platform Native + Web coordinate extraction.
  */
 export function Slider({ value, min, max, step = 1, onChange, accessibilityLabel }: Props) {
   const [width, setWidth] = useState(0);
   const widthRef = useRef(0);
+  const hostRef = useRef<View | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
-  const snap = (x: number) => {
+  const snap = (x: number | null) => {
+    if (x === null || !Number.isFinite(x)) return;
     const w = widthRef.current || 1;
     const ratio = Math.max(0, Math.min(1, x / w));
     const raw = min + ratio * (max - min);
     const stepped = Math.round(raw / step) * step;
-    return Math.max(min, Math.min(max, Number(stepped.toFixed(4))));
+    onChangeRef.current(Math.max(min, Math.min(max, Number(stepped.toFixed(4)))));
   };
+
+  const snapRef = useRef(snap);
+  snapRef.current = snap;
 
   const pan = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: (e) => onChangeRef.current(snap(e.nativeEvent.locationX)),
-      onPanResponderMove: (e) => onChangeRef.current(snap(e.nativeEvent.locationX)),
+      onPanResponderGrant: (e, g) => snapRef.current(extractPanLocalX(e, g.x0, hostRef.current)),
+      onPanResponderMove: (e, g) => snapRef.current(extractPanLocalX(e, g.moveX, hostRef.current)),
     }),
   ).current;
 
@@ -46,6 +52,7 @@ export function Slider({ value, min, max, step = 1, onChange, accessibilityLabel
 
   return (
     <View
+      ref={hostRef}
       {...pan.panHandlers}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={styles.hit}

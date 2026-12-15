@@ -10,7 +10,7 @@
  *   • Stickers, Shapes, Badges, and all 20 Editable Cut Templates (§19)
  */
 
-import { uid, type GradeParams, type StudioProject, emptyProject } from './project';
+import { uid, HSL_CHANNELS, NEUTRAL_GRADE, type GradeParams, type HslChannel, type HslChannelAdjust, type StudioProject, emptyProject } from './project';
 import {
   EFFECT_REGISTRY,
   MASK_REGISTRY,
@@ -115,10 +115,110 @@ export function gradeToFilter(grade: GradeParams): string {
   return parts.length ? parts.join(' ') : 'none';
 }
 
-/** Resolve a clip's effective grade (manual overrides beat the preset). */
-export function effectiveGrade(presetId: string, manual: GradeParams | null): GradeParams {
-  const preset = FILTERS.find((f) => f.id === presetId)?.grade ?? FILTERS[0]!.grade;
-  return manual ? { ...preset, ...manual } : preset;
+/** Resolve a clip's effective grade (scaled filter preset intensity + manual slider overrides). */
+export function effectiveGrade(presetId: string, manual: GradeParams | null, filterIntensity = 1): GradeParams {
+  const k = Number.isFinite(filterIntensity) ? Math.max(0, Math.min(1, filterIntensity)) : 1;
+  const rawPreset = FILTERS.find((f) => f.id === presetId)?.grade ?? FILTERS[0]!.grade;
+  const scaledPreset: GradeParams =
+    k === 1
+      ? rawPreset
+      : {
+          exposure: Math.round((rawPreset.exposure ?? 0) * k) || 0,
+          brightness: Math.round((rawPreset.brightness ?? 0) * k) || 0,
+          contrast: Math.round((rawPreset.contrast ?? 0) * k) || 0,
+          saturation: Math.round((rawPreset.saturation ?? 0) * k) || 0,
+          temperature: Math.round((rawPreset.temperature ?? 0) * k) || 0,
+          tint: Math.round((rawPreset.tint ?? 0) * k) || 0,
+          highlights: Math.round((rawPreset.highlights ?? 0) * k) || 0,
+          shadows: Math.round((rawPreset.shadows ?? 0) * k) || 0,
+          whites: Math.round((rawPreset.whites ?? 0) * k) || 0,
+          blacks: Math.round((rawPreset.blacks ?? 0) * k) || 0,
+          sharpen: Math.round((rawPreset.sharpen ?? 0) * k) || 0,
+          vignette: Math.round((rawPreset.vignette ?? 0) * k) || 0,
+          grain: Math.round((rawPreset.grain ?? 0) * k) || 0,
+          fade: Math.round((rawPreset.fade ?? 0) * k) || 0,
+          hslShift: Math.round((rawPreset.hslShift ?? 0) * k) || 0,
+        };
+  if (!manual) return scaledPreset;
+  return {
+    ...NEUTRAL_GRADE,
+    ...scaledPreset,
+    ...manual,
+    hsl: manual.hsl ? { ...manual.hsl } : undefined,
+  };
+}
+
+export function hasSelectiveHsl(grade: GradeParams): boolean {
+  if (!grade.hsl) return false;
+  for (const ch of HSL_CHANNELS) {
+    const a = grade.hsl[ch.id];
+    if (a && (a.h !== 0 || a.s !== 0 || a.l !== 0)) return true;
+  }
+  return false;
+}
+
+export function adjustRgbSelectiveHsl(
+  rIn: number,
+  gIn: number,
+  bIn: number,
+  hsl: Partial<Record<HslChannel, HslChannelAdjust>>,
+): [number, number, number] {
+  const rn = rIn / 255;
+  const gn = gIn / 255;
+  const bn = bIn / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  if (d < 1e-4) return [rIn, gIn, bIn];
+
+  let h = 0;
+  if (max === rn) h = ((gn - bn) / d) % 6;
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  h = (h * 60 + 360) % 360;
+
+  let l = (max + min) / 2;
+  let s = d / (1 - Math.abs(2 * l - 1) || 1e-5);
+
+  let dh = 0;
+  let ds = 0;
+  let dl = 0;
+  for (const ch of HSL_CHANNELS) {
+    const adj = hsl[ch.id];
+    if (!adj || (adj.h === 0 && adj.s === 0 && adj.l === 0)) continue;
+    let dist = Math.abs(h - ch.hueCenter);
+    if (dist > 180) dist = 360 - dist;
+    const w = Math.max(0, 1 - dist / 46);
+    if (w > 0) {
+      dh += (adj.h / 100) * 32 * w;
+      ds += (adj.s / 100) * w;
+      dl += (adj.l / 100) * 0.35 * w;
+    }
+  }
+  if (dh === 0 && ds === 0 && dl === 0) return [rIn, gIn, bIn];
+
+  h = (h + dh + 360) % 360;
+  s = Math.max(0, Math.min(1, s * (1 + ds)));
+  l = Math.max(0, Math.min(1, l + dl));
+
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let ro = 0;
+  let go = 0;
+  let bo = 0;
+  if (h < 60) [ro, go, bo] = [c, x, 0];
+  else if (h < 120) [ro, go, bo] = [x, c, 0];
+  else if (h < 180) [ro, go, bo] = [0, c, x];
+  else if (h < 240) [ro, go, bo] = [0, x, c];
+  else if (h < 300) [ro, go, bo] = [x, 0, c];
+  else [ro, go, bo] = [c, 0, x];
+
+  return [
+    Math.max(0, Math.min(255, Math.round((ro + m) * 255))),
+    Math.max(0, Math.min(255, Math.round((go + m) * 255))),
+    Math.max(0, Math.min(255, Math.round((bo + m) * 255))),
+  ];
 }
 
 /* ── Visual effects (backed by EFFECT_REGISTRY) ──────────────────────────── */

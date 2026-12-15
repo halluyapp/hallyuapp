@@ -1,18 +1,30 @@
 /**
- * Bounded-memory filmstrip thumbnail extraction + genuine frame sampling for Nari Cut.
+ * Bounded-memory + persistent filmstrip thumbnail cache & genuine frame sampling for Hallyu Cut.
  *
- * Uses an LRU Map capped at MAX_CACHE_THUMBS entries so long multi-clip projects stay
- * comfortable inside 2 GB Android RAM budgets.
+ * Keeps an in-memory 180-entry LRU backed by disk caching on native (`expo-file-system`)
+ * and Web `CacheStorage` (falling back safely on restricted origins) so scrubbing and
+ * re-opening projects don't re-decode already sampled video frames.
  */
 
 const isBrowser = () => typeof document !== 'undefined';
 const isReactNative = () => typeof navigator !== 'undefined' && navigator.product === 'ReactNative';
 
 const MAX_CACHE_THUMBS = 180;
+const WEB_PERSIST_CACHE = 'hallyu-thumbs-v1';
 const cache = new Map<string, string>();
 const pending = new Map<string, Promise<string | null>>();
 
-const keyFor = (uri: string, atMs: number, width = 192) => `${uri}::${width}::${Math.round(atMs / 500)}`;
+export const thumbCacheKey = (uri: string, atMs: number, width = 192) =>
+  `${uri}::${width}::${Math.round(atMs / 500)}`;
+
+function hashHex(s: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
 
 function putCache(k: string, val: string) {
   if (cache.has(k)) cache.delete(k);
@@ -23,14 +35,99 @@ function putCache(k: string, val: string) {
   }
 }
 
+export function getThumbCacheStats() {
+  return {
+    memoryEntries: cache.size,
+    maxMemoryEntries: MAX_CACHE_THUMBS,
+    persistentSupported:
+      (isBrowser() && typeof caches !== 'undefined') || isReactNative(),
+  };
+}
+
+function getNativeFs(): typeof import('expo-file-system') | null {
+  if (!isReactNative()) return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('expo-file-system') as typeof import('expo-file-system');
+  } catch {
+    return null;
+  }
+}
+
+async function readPersistentThumb(k: string): Promise<string | null> {
+  const safeId = hashHex(k);
+  if (isBrowser() && typeof caches !== 'undefined') {
+    try {
+      const store = await caches.open(WEB_PERSIST_CACHE);
+      const res = await store.match(`https://hallyu-thumb.local/${safeId}`);
+      if (res) {
+        const text = await res.text();
+        if (text.startsWith('data:image/')) return text;
+      }
+    } catch {
+      /* CacheStorage unavailable */
+    }
+    return null;
+  }
+  const fs = getNativeFs();
+  if (fs?.cacheDirectory) {
+    try {
+      const target = `${fs.cacheDirectory}hallyu-thumbs/${safeId}.jpg`;
+      const info = await fs.getInfoAsync(target);
+      if (info.exists) return target;
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+async function writePersistentThumb(k: string, value: string): Promise<string> {
+  const safeId = hashHex(k);
+  if (isBrowser() && typeof caches !== 'undefined' && value.startsWith('data:image/')) {
+    try {
+      const store = await caches.open(WEB_PERSIST_CACHE);
+      await store.put(
+        `https://hallyu-thumb.local/${safeId}`,
+        new Response(value, { headers: { 'Content-Type': 'text/plain' } }),
+      );
+    } catch {
+      /* storage quota best-effort */
+    }
+    return value;
+  }
+  const fs = getNativeFs();
+  if (fs?.cacheDirectory && value && !value.startsWith('data:')) {
+    try {
+      const dir = `${fs.cacheDirectory}hallyu-thumbs/`;
+      const dirInfo = await fs.getInfoAsync(dir);
+      if (!dirInfo.exists) await fs.makeDirectoryAsync(dir, { intermediates: true });
+      const target = `${dir}${safeId}.jpg`;
+      if (value !== target) {
+        await fs.copyAsync({ from: value, to: target });
+      }
+      return target;
+    } catch {
+      /* fall back to original native temp URI */
+    }
+  }
+  return value;
+}
+
 export function clearThumbCache(): void {
   cache.clear();
   pending.clear();
+  if (isBrowser() && typeof caches !== 'undefined') {
+    void caches.delete(WEB_PERSIST_CACHE).catch(() => undefined);
+  }
+  const fs = getNativeFs();
+  if (fs?.cacheDirectory) {
+    void fs.deleteAsync(`${fs.cacheDirectory}hallyu-thumbs/`, { idempotent: true }).catch(() => undefined);
+  }
 }
 
 async function extractWeb(uri: string, atMs: number, width = 192, quality = 0.6): Promise<string | null> {
   if (typeof document === 'undefined') return null;
-  // Support direct still images as well as video URLs
   return new Promise((resolve) => {
     const v = document.createElement('video');
     v.preload = 'auto';
@@ -114,9 +211,9 @@ async function extractNative(uri: string, atMs: number): Promise<string | null> 
   }
 }
 
-/** One thumbnail for a clip at a source position; LRU-cached. */
+/** One thumbnail for a clip at a source position; memory + persistent cached. */
 export function clipThumb(uri: string, atMs: number, still?: boolean): Promise<string | null> {
-  const k = keyFor(uri, still ? 0 : atMs);
+  const k = thumbCacheKey(uri, still ? 0 : atMs);
   const hit = cache.get(k);
   if (hit) {
     putCache(k, hit);
@@ -125,24 +222,31 @@ export function clipThumb(uri: string, atMs: number, still?: boolean): Promise<s
   const inFlight = pending.get(k);
   if (inFlight) return inFlight;
 
-  const job = (
-    isBrowser()
+  const job = (async (): Promise<string | null> => {
+    const persisted = await readPersistentThumb(k);
+    if (persisted) {
+      putCache(k, persisted);
+      return persisted;
+    }
+
+    const raw = isBrowser()
       ? still
-        ? extractImageWeb(uri, 192, 0.65)
-        : extractWeb(uri, atMs, 192, 0.6)
+        ? await extractImageWeb(uri, 192, 0.65)
+        : await extractWeb(uri, atMs, 192, 0.6)
       : still
-        ? Promise.resolve(uri)
-        : extractNative(uri, atMs)
-  )
-    .then((value) => {
-      if (value) putCache(k, value);
+        ? uri
+        : await extractNative(uri, atMs);
+
+    if (!raw) return null;
+    const stored = await writePersistentThumb(k, raw);
+    putCache(k, stored);
+    return stored;
+  })()
+    .catch(() => null)
+    .finally(() => {
       pending.delete(k);
-      return value;
-    })
-    .catch(() => {
-      pending.delete(k);
-      return null;
     });
+
   pending.set(k, job);
   return job;
 }
@@ -172,16 +276,15 @@ export async function sampleClipFramesBase64(
 ): Promise<SampledClipFrame[]> {
   if (!isBrowser()) {
     if (!isReactNative()) return [];
-    // Native frame sampling can return file URIs; reading raw bytes into base64 needs FileSystem
     try {
-      const req = eval('require') as (id: string) => typeof import('expo-file-system');
-      const FileSystem = req('expo-file-system');
+      const fs = getNativeFs();
+      if (!fs) return [];
       const times = still ? [0] : clipThumbPlan(uri, inMs, outMs).slice(0, maxFrames);
       const out: SampledClipFrame[] = [];
       for (const atMs of times) {
-        const localUri = still ? uri : await extractNative(uri, atMs);
+        const localUri = still ? uri : await clipThumb(uri, atMs, false);
         if (!localUri) continue;
-        const base64Data = await FileSystem.readAsStringAsync(localUri, { encoding: 'base64' as never });
+        const base64Data = await fs.readAsStringAsync(localUri, { encoding: 'base64' as never });
         if (base64Data) out.push({ atMs, mimeType: 'image/jpeg', base64Data });
       }
       return out;

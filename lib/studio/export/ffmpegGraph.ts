@@ -1,12 +1,13 @@
 /**
- * Timeline JSON → ffmpeg command transpiler (native export).
+ * Timeline JSON → ffmpeg command transpiler (native FFmpeg fallback export).
  *
- * Pure and unit-testable: never touches the filesystem, only generates FFmpeg CLI
- * arguments and a complete `unsupported` compatibility report synced with `registry.ts`.
+ * Pure and unit-testable: generates full FFmpeg CLI arguments without touching disk,
+ * fixing audio loop/trim/fade order bugs (`-stream_loop -1`, pre-delay `atrim` + `afade`),
+ * Voice FX DSP chains, noise reduction, and compatibility diagnostics.
  */
 
 import { effectiveGrade, filterById, transitionById } from '../catalogs';
-import { buildTimeline, canvasSize, clipDurationMs, type StudioProject } from '../project';
+import { buildTimeline, canvasSize, clipDurationMs, type AudioTrackModel, type StudioProject, type VoiceEffectId } from '../project';
 import { TRANSITION_REGISTRY } from '../registry';
 
 export interface NativeInput {
@@ -31,7 +32,7 @@ export interface NativeGraph {
   unsupported: string[];
 }
 
-const sec = (ms: number) => (ms / 1000).toFixed(3);
+const sec = (ms: number) => (Math.max(0, ms) / 1000).toFixed(3);
 
 /** Full xfade map synced with all 46 TRANSITION_REGISTRY IDs; null → concat + explicit unsupported warning. */
 export const XFADE_MAP: Record<string, string | null> = Object.fromEntries(
@@ -56,6 +57,83 @@ function gradeEq(grade: ReturnType<typeof effectiveGrade>): string | null {
   return parts.length ? `eq=${parts.join(':')}` : null;
 }
 
+function voiceFxFilters(effect: VoiceEffectId | undefined, noiseReduction = 0, voiceIsolation = 0): string[] {
+  const out: string[] = [];
+  if (noiseReduction > 5) {
+    const k = Math.min(1, noiseReduction / 100);
+    out.push(`highpass=f=${Math.round(80 + k * 90)}`, `lowpass=f=${Math.round(12000 - k * 3500)}`);
+  }
+  if (voiceIsolation > 5) {
+    const k = Math.min(1, voiceIsolation / 100);
+    out.push(`highpass=f=${Math.round(180 + k * 90)}`, `lowpass=f=${Math.round(5200 - k * 1400)}`);
+  }
+  switch (effect) {
+    case 'warm':
+      out.push('bass=g=4:f=200', 'treble=g=-2.5:f=6000');
+      break;
+    case 'bright':
+      out.push('treble=g=5:f=3800');
+      break;
+    case 'deep':
+      out.push('bass=g=6:f=180', 'lowpass=f=4200');
+      break;
+    case 'radio':
+      out.push('highpass=f=350', 'lowpass=f=3200');
+      break;
+    case 'megaphone':
+      out.push('highpass=f=450', 'lowpass=f=3000', 'equalizer=f=1800:width_type=h:width=400:g=6');
+      break;
+    case 'echo':
+      out.push('aecho=0.8:0.88:180:0.35');
+      break;
+    case 'studio':
+      out.push('highpass=f=85', 'bass=g=2.5:f=190', 'acompressor=threshold=-18dB:ratio=3');
+      break;
+    default:
+      break;
+  }
+  return out;
+}
+
+function buildAudioTrackFilters(
+  inputIdx: number,
+  track: AudioTrackModel,
+  totalMs: number,
+  outIdx: number,
+): string {
+  const inSec = Math.max(0, track.inMs ?? 0) / 1000;
+  const maxAvailMs = Math.max(100, Math.min(track.durationMs, totalMs - Math.max(0, track.startMs)));
+  const parts: string[] = [`[${inputIdx}:a]`];
+
+  // Slice from source start BEFORE delaying onto timeline so fades/loops never misalign
+  if (track.loop && track.sourceDurationMs > 0 && maxAvailMs > track.sourceDurationMs) {
+    parts.push(`aloop=loop=-1:size=${Math.max(44100, Math.round((track.sourceDurationMs / 1000) * 44100))}`);
+  }
+  parts.push(`atrim=start=${inSec.toFixed(3)}:duration=${sec(maxAvailMs)}`, 'asetpts=PTS-STARTPTS');
+
+  const speed = Math.max(0.25, Math.min(4, track.speed ?? 1));
+  if (Math.abs(speed - 1) > 0.01) parts.push(`atempo=${speed.toFixed(2)}`);
+
+  parts.push(...voiceFxFilters(track.voiceEffect, track.noiseReduction, track.voiceIsolation));
+  parts.push(`volume=${track.volume.toFixed(2)}`);
+
+  if (track.fadeInMs > 0) {
+    parts.push(`afade=t=in:st=0:d=${sec(Math.min(track.fadeInMs, maxAvailMs * 0.5))}`);
+  }
+  if (track.fadeOutMs > 0) {
+    const fadeOutDur = Math.min(track.fadeOutMs, maxAvailMs * 0.5);
+    const fadeStart = Math.max(0, maxAvailMs - fadeOutDur);
+    parts.push(`afade=t=out:st=${sec(fadeStart)}:d=${sec(fadeOutDur)}`);
+  }
+
+  if (track.startMs > 0) {
+    const delayMs = Math.round(track.startMs);
+    parts.push(`adelay=${delayMs}|${delayMs}`);
+  }
+  parts.push(`apad=whole_dur=${sec(totalMs)}[t${outIdx}]`);
+  return parts.join(',');
+}
+
 export function buildFfmpegGraph(project: StudioProject, cfg: NativeGraphConfig): NativeGraph {
   const unsupported: string[] = [];
   const timeline = buildTimeline(project);
@@ -69,10 +147,17 @@ export function buildFfmpegGraph(project: StudioProject, cfg: NativeGraphConfig)
   });
 
   const audioBase = project.clips.length;
+  const activeAudioTracks: { track: AudioTrackModel; inputIdx: number }[] = [];
+  const audioTrackMuted = Boolean(project.tracks?.mutedTracks?.includes('audio'));
   project.audio.forEach((track) => {
     const path = cfg.audioPaths[track.id];
     if (!path) return;
+    const inputIdx = audioBase + activeAudioTracks.length;
+    if (track.loop) inputs.push('-stream_loop', '-1');
     inputs.push('-i', path);
+    if (!track.muted && !audioTrackMuted && track.volume > 0) {
+      activeAudioTracks.push({ track, inputIdx });
+    }
   });
 
   const chain: string[] = [];
@@ -102,7 +187,7 @@ export function buildFfmpegGraph(project: StudioProject, cfg: NativeGraphConfig)
       parts.push(`scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`);
     }
 
-    const grade = effectiveGrade(clip.filterId, clip.grade);
+    const grade = effectiveGrade(clip.filterId, clip.grade, clip.filterIntensity ?? 1);
     const eq = gradeEq(grade);
     if (eq) parts.push(eq);
     if (grade.vignette > 0) parts.push(`vignette=angle=PI/${(5 - (grade.vignette / 100) * 2.5).toFixed(2)}`);
@@ -146,7 +231,7 @@ export function buildFfmpegGraph(project: StudioProject, cfg: NativeGraphConfig)
     chain.push(parts.join(','));
   });
 
-  // Joins
+  // Video Joins
   let vLabel = '[v0]';
   let running = clipDurationMs(project.clips[0]!);
   for (let i = 0; i < project.clips.length - 1; i++) {
@@ -213,9 +298,8 @@ export function buildFfmpegGraph(project: StudioProject, cfg: NativeGraphConfig)
     });
   }
 
-  // Audio
+  // Audio mix (clip dialogue + timed/looped full-duration music/voice/SFX)
   const videoTrackMuted = Boolean(project.tracks?.mutedTracks?.includes('video'));
-  const audioTrackMuted = Boolean(project.tracks?.mutedTracks?.includes('audio'));
   const audioLabels: string[] = [];
   project.clips.forEach((clip, i) => {
     if (clip.still) return;
@@ -237,16 +321,8 @@ export function buildFfmpegGraph(project: StudioProject, cfg: NativeGraphConfig)
   }
 
   const trackLabels: string[] = [];
-  project.audio.forEach((track, i) => {
-    if (!cfg.audioPaths[track.id] || track.muted || audioTrackMuted) return;
-    const inputIdx = audioBase + i;
-    const parts: string[] = [`[${inputIdx}:a]`];
-    if (track.startMs > 0) parts.push(`adelay=${Math.round(track.startMs)}|${Math.round(track.startMs)}`);
-    parts.push(`volume=${track.volume.toFixed(2)}`);
-    if (track.fadeInMs > 0) parts.push(`afade=t=in:st=${sec(track.startMs)}:d=${sec(track.fadeInMs)}`);
-    if (track.fadeOutMs > 0) parts.push(`afade=t=out:st=${sec(Math.max(0, track.startMs + track.durationMs - track.fadeOutMs))}:d=${sec(track.fadeOutMs)}`);
-    parts.push(`atrim=duration=${sec(timeline.totalMs)}[t${i}]`);
-    chain.push(parts.join(','));
+  activeAudioTracks.forEach(({ track, inputIdx }, i) => {
+    chain.push(buildAudioTrackFilters(inputIdx, track, timeline.totalMs, i));
     trackLabels.push(`[t${i}]`);
   });
 
@@ -256,14 +332,15 @@ export function buildFfmpegGraph(project: StudioProject, cfg: NativeGraphConfig)
     chain.push(`anullsrc=channel_layout=stereo:sample_rate=44100,atrim=duration=${sec(timeline.totalMs)}[afinal]`);
     finalA = '[afinal]';
   } else if (mixInputs.length === 1) {
-    chain.push(`${mixInputs[0]}apad=whole_dur=${sec(timeline.totalMs)}[afinal]`);
+    chain.push(`${mixInputs[0]}atrim=duration=${sec(timeline.totalMs)},apad=whole_dur=${sec(timeline.totalMs)}[afinal]`);
     finalA = '[afinal]';
   } else {
-    chain.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:normalize=0,apad=whole_dur=${sec(timeline.totalMs)}[afinal]`);
+    chain.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=longest:dropout_transition=0:normalize=0,atrim=duration=${sec(timeline.totalMs)},apad=whole_dur=${sec(timeline.totalMs)}[afinal]`);
     finalA = '[afinal]';
   }
 
   const outSec = (timeline.totalMs + (project.outro ? 800 : 0)) / 1000;
+  const vBitrate = project.exportSettings?.bitrateBps ?? (project.quality === '720p' ? 2_500_000 : 4_500_000);
   const args = [
     ...inputs,
     '-filter_complex',
@@ -273,11 +350,11 @@ export function buildFfmpegGraph(project: StudioProject, cfg: NativeGraphConfig)
     '-map',
     finalA,
     '-c:v',
-    'libx264',
+    project.exportSettings?.codec === 'hevc' ? 'libx265' : 'libx264',
     '-preset',
     'veryfast',
-    '-crf',
-    '21',
+    '-b:v',
+    String(vBitrate),
     '-pix_fmt',
     'yuv420p',
     '-c:a',

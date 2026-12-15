@@ -29,6 +29,7 @@ export interface SplitResult {
 
 /** Split the clip active at `playheadMs` into two independent editable clips. */
 export function splitClipAtPlayhead(project: StudioProject, playheadMs: number, preferredClipId?: string | null): SplitResult {
+  if (!Number.isFinite(playheadMs)) return { project, rightClipId: null };
   const tl = buildTimeline(project);
   const win =
     (preferredClipId ? tl.windows.find((w) => w.clip.id === preferredClipId) : null) ??
@@ -69,6 +70,107 @@ export function trimClip(project: StudioProject, clipId: string, inMs: number, o
       const clampedOut = Math.min(c.sourceDurationMs, Math.max(clampedIn + 250, outMs));
       return { ...c, inMs: Math.round(clampedIn), outMs: Math.round(clampedOut) };
     }),
+  };
+}
+
+/**
+ * Slip a clip's in/out window inside its source media while preserving exact duration
+ * and downstream timeline alignment.
+ */
+export function slipClip(project: StudioProject, clipId: string, deltaSourceMs: number): StudioProject {
+  const delta = Math.round(deltaSourceMs);
+  if (!delta) return project;
+  return {
+    ...project,
+    clips: project.clips.map((c) => {
+      if (c.id !== clipId) return c;
+      const span = Math.max(250, c.outMs - c.inMs);
+      const maxIn = Math.max(0, c.sourceDurationMs - span);
+      const nextIn = Math.max(0, Math.min(maxIn, c.inMs + delta));
+      const applied = nextIn - c.inMs;
+      return {
+        ...c,
+        inMs: Math.round(nextIn),
+        outMs: Math.round(nextIn + span),
+        slipOffsetMs: Math.round((c.slipOffsetMs ?? 0) + applied),
+      };
+    }),
+  };
+}
+
+/**
+ * Non-destructive NLE Slide: shifts a clip earlier or later between its neighbors by
+ * expanding/trimming the previous clip's outMs and the next clip's inMs while keeping
+ * total timeline duration constant.
+ */
+export function slideClip(
+  project: StudioProject,
+  clipId: string,
+  deltaSourceMs: number,
+): { project: StudioProject; shiftedMs: number } {
+  const idx = project.clips.findIndex((c) => c.id === clipId);
+  if (idx <= 0 || idx >= project.clips.length - 1) return { project, shiftedMs: 0 };
+  const prev = project.clips[idx - 1]!;
+  const next = project.clips[idx + 1]!;
+  const req = Math.round(deltaSourceMs);
+  if (!req) return { project, shiftedMs: 0 };
+
+  const minPrevOut = prev.inMs + 250;
+  const maxPrevOut = prev.sourceDurationMs;
+  const minNextIn = 0;
+  const maxNextIn = next.outMs - 250;
+
+  let actual = req;
+  if (req > 0) {
+    actual = Math.min(req, maxPrevOut - prev.outMs, maxNextIn - next.inMs);
+  } else {
+    actual = Math.max(req, minPrevOut - prev.outMs, minNextIn - next.inMs);
+  }
+  if (!actual) return { project, shiftedMs: 0 };
+
+  const clips = project.clips.map((c, i) => {
+    if (i === idx - 1) return { ...c, outMs: Math.round(c.outMs + actual) };
+    if (i === idx + 1) return { ...c, inMs: Math.round(c.inMs + actual) };
+    return c;
+  });
+  return { project: { ...project, clips }, shiftedMs: actual };
+}
+
+/** Swap a clip's underlying source media while preserving edits, grade, FX, and transition. */
+export function replaceClipMedia(
+  project: StudioProject,
+  clipId: string,
+  newUri: string,
+  newSourceDurationMs: number,
+  options?: { still?: boolean; label?: string },
+): StudioProject {
+  const safeDuration = Math.max(500, Math.round(newSourceDurationMs));
+  return {
+    ...project,
+    clips: project.clips.map((c) => {
+      if (c.id !== clipId) return c;
+      const oldSpan = Math.max(250, c.outMs - c.inMs);
+      const nextSpan = Math.min(oldSpan, safeDuration);
+      return {
+        ...c,
+        uri: newUri,
+        still: options?.still ?? c.still,
+        label: options?.label ?? c.label,
+        missing: false,
+        sourceDurationMs: safeDuration,
+        inMs: 0,
+        outMs: nextSpan,
+        slipOffsetMs: 0,
+      };
+    }),
+  };
+}
+
+/** Toggle reverse playback on a clip. */
+export function toggleClipReverse(project: StudioProject, clipId: string): StudioProject {
+  return {
+    ...project,
+    clips: project.clips.map((c) => (c.id === clipId ? { ...c, reverse: !c.reverse } : c)),
   };
 }
 
@@ -649,7 +751,7 @@ export function extractAudioFromClip(
     inMs: Math.round(win.clip.inMs),
     durationMs: Math.round(win.durationMs),
     sourceDurationMs: Math.round(win.clip.sourceDurationMs),
-    volume: win.clip.muted ? 1 : Math.max(0.1, win.clip.volume ?? 1),
+    volume: win.clip.muted ? 1 : Math.max(0.1, Math.min(2, win.clip.volume ?? 1)),
     muted: false,
     fadeInMs: 0,
     fadeOutMs: 0,

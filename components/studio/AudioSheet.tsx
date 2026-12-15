@@ -4,7 +4,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
 import { useSeasonal } from '../../lib/seasonal';
-import { searchOstLibrary, type OstTrack } from '../../lib/api/ost';
+import { searchMusicCatalog, type OstTrack } from '../../lib/api/ost';
+import { probeAudioDurationMs } from '../../lib/studio/probe';
 import { SFX_CATEGORIES } from '../../lib/studio/catalogs';
 import {
   autoCutClipToBeats,
@@ -15,7 +16,7 @@ import {
 } from '../../lib/studio/operations';
 import { uid, type StudioProject } from '../../lib/studio/project';
 import { startVoiceover, type VoiceTake } from '../../lib/studio/voiceover';
-import { syntheticPeaks } from '../../lib/studio/waveform';
+import { syntheticPeaks, waveformPeaks } from '../../lib/studio/waveform';
 import { Chip } from '../ui/Chip';
 import { Sheet } from '../ui/Sheet';
 import { Text } from '../ui/Text';
@@ -30,6 +31,7 @@ interface Props {
   update: (fn: (draft: StudioProject) => StudioProject) => void;
   selectedClipId?: string | null;
   currentMs?: number;
+  initialTab?: Tab;
 }
 
 type Tab = 'for-you' | 'ost' | 'moods' | 'sfx' | 'voice' | 'mixer';
@@ -104,10 +106,14 @@ const DEFAULT_QUERIES: Record<'for-you' | 'ost' | 'moods', string> = {
   moods: 'romantic korean drama ost',
 };
 
-export function AudioSheet({ visible, onClose, project, update, selectedClipId, currentMs = 0 }: Props) {
+export function AudioSheet({ visible, onClose, project, update, selectedClipId, currentMs = 0, initialTab }: Props) {
   useSeasonal();
   const toast = useToast();
-  const [tab, setTab] = useState<Tab>('for-you');
+  const [tab, setTab] = useState<Tab>(initialTab ?? 'for-you');
+  useEffect(() => {
+    if (visible && initialTab) setTab(initialTab);
+  }, [visible, initialTab]);
+  const [catalogMode, setCatalogMode] = useState<'all' | 'full' | 'previews'>('all');
   const [query, setQuery] = useState('');
   const [mood, setMood] = useState<string | null>(null);
   const [sfxCat, setSfxCat] = useState<string>('All');
@@ -147,15 +153,25 @@ export function AudioSheet({ visible, onClose, project, update, selectedClipId, 
   useEffect(() => {
     if (!visible || tab === 'voice' || tab === 'sfx' || tab === 'mixer') return;
     const effective = query.trim().length >= 2 ? query.trim() : mood ?? DEFAULT_QUERIES[tab];
+    const controller = new AbortController();
     const t = setTimeout(() => {
       setBusy(true);
-      searchOstLibrary(effective)
-        .then(setResults)
-        .catch(() => setResults([]))
-        .finally(() => setBusy(false));
+      searchMusicCatalog(effective, { mode: catalogMode, signal: controller.signal })
+        .then((res) => {
+          if (!controller.signal.aborted) setResults(res);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setResults([]);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setBusy(false);
+        });
     }, 300);
-    return () => clearTimeout(t);
-  }, [query, tab, mood, visible]);
+    return () => {
+      clearTimeout(t);
+      controller.abort();
+    };
+  }, [query, tab, mood, visible, catalogMode]);
 
   const preview = async (track: OstTrack) => {
     if (playingId === track.id) {
@@ -280,28 +296,33 @@ export function AudioSheet({ visible, onClose, project, update, selectedClipId, 
         const file = input.files?.[0];
         if (!file) return;
         const uri = URL.createObjectURL(file);
-        update((draft) => {
-          const total = draft.clips.reduce((s, c) => s + (c.outMs - c.inMs) / c.speed, 0) || 8000;
-          const dur = kind === 'sfx' ? 1800 : Math.max(1000, total);
-          draft.audio.push({
-            id: uid('a'),
-            kind,
-            uri,
-            label: file.name.slice(0, 60),
-            startMs: kind === 'sfx' ? currentMs : 0,
-            sourceDurationMs: 30_000,
-            durationMs: dur,
-            volume: 0.9,
-            fadeInMs: 200,
-            fadeOutMs: 400,
-            loop: kind === 'music',
-            beatMarkersMs: kind === 'music' ? detectBeatMarkersMs(syntheticPeaks(file.name, 64), dur) : undefined,
-            sourceAttrib: 'User imported audio file',
+        void (async () => {
+          const sourceDurMs = await probeAudioDurationMs(uri, 30_000);
+          const peaks = await waveformPeaks(uri, 64);
+          const beats = detectBeatMarkersMs(peaks, sourceDurMs);
+          update((draft) => {
+            const total = draft.clips.reduce((s, c) => s + (c.outMs - c.inMs) / c.speed, 0) || 8000;
+            const dur = kind === 'sfx' ? Math.min(sourceDurMs, 3000) : Math.max(sourceDurMs, total);
+            draft.audio.push({
+              id: uid('a'),
+              kind,
+              uri,
+              label: file.name.slice(0, 60),
+              startMs: kind === 'sfx' ? currentMs : 0,
+              sourceDurationMs: sourceDurMs,
+              durationMs: dur,
+              volume: 0.9,
+              fadeInMs: 200,
+              fadeOutMs: 400,
+              loop: kind === 'music',
+              beatMarkersMs: beats,
+              sourceAttrib: 'User imported audio file',
+            });
+            return draft;
           });
-          return draft;
-        });
-        toast.show({ message: `${kind === 'sfx' ? 'SFX' : 'Music'} imported`, icon: 'checkmark-circle', tone: 'success' });
-        setTab('mixer');
+          toast.show({ message: `${kind === 'sfx' ? 'SFX' : 'Music'} imported (${(sourceDurMs / 1000).toFixed(1)}s)`, icon: 'checkmark-circle', tone: 'success' });
+          setTab('mixer');
+        })();
       };
       input.click();
     } catch {
@@ -338,7 +359,20 @@ export function AudioSheet({ visible, onClose, project, update, selectedClipId, 
     >
       <View style={styles.body}>
         {tab !== 'sfx' && tab !== 'voice' && tab !== 'mixer' ? (
-          <TextField value={query} onChangeText={setQuery} placeholder="Search OST, K-pop, moods…" leading="search" label="" />
+          <View style={{ gap: space.x2 }}>
+            <TextField value={query} onChangeText={setQuery} placeholder="Search OST, K-pop, moods…" leading="search" label="" />
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.moodRow}>
+              {(
+                [
+                  { key: 'all', label: 'All Catalog' },
+                  { key: 'full', label: 'Full Tracks (Audius)' },
+                  { key: 'previews', label: '30s Previews (OST)' },
+                ] as const
+              ).map((m) => (
+                <Chip key={m.key} label={m.label} selected={catalogMode === m.key} onPress={() => setCatalogMode(m.key)} />
+              ))}
+            </ScrollView>
+          </View>
         ) : null}
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
@@ -368,17 +402,48 @@ export function AudioSheet({ visible, onClose, project, update, selectedClipId, 
           <ScrollView contentContainerStyle={styles.listBody}>
             {(() => {
               const targetClip = project.clips.find((c) => c.id === selectedClipId) ?? project.clips[0] ?? null;
-              if (!targetClip || targetClip.still) return null;
+              if (!targetClip) return null;
+              if (targetClip.still) {
+                return (
+                  <View style={styles.mixerCard}>
+                    <View style={styles.mixerHead}>
+                      <Ionicons name="image-outline" size={18} color={colors.textSecondary} />
+                      <View style={{ flex: 1 }}>
+                        <Text variant="label" numberOfLines={1}>{targetClip.label || 'Still Clip'} · No Embedded Audio</Text>
+                        <Text variant="caption" tone="tertiary">
+                          Photo & scene card clips are silent. Add music, SFX, or voiceover to mix tracks.
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.mixerActions}>
+                      <Chip label="Browse OST" tone="accent" size="sm" onPress={() => setTab('ost')} />
+                      <Chip label="Add SFX" size="sm" onPress={() => setTab('sfx')} />
+                      <Chip label="Voiceover" size="sm" onPress={() => setTab('voice')} />
+                    </View>
+                  </View>
+                );
+              }
               return (
                 <View style={styles.mixerCard}>
                   <View style={styles.mixerHead}>
                     <Ionicons name="film-outline" size={18} color={colors.accent} />
                     <View style={{ flex: 1 }}>
-                      <Text variant="label" numberOfLines={1}>Extract Audio from Clip</Text>
+                      <Text variant="label" numberOfLines={1}>Video Clip Audio · {Math.round((targetClip.volume ?? 1) * 100)}%</Text>
                       <Text variant="caption" tone="tertiary">
-                        Detaches clip sound into an editable timeline track & mutes original clip
+                        Adjust original video gain (up to 200%) or detach into an editable track
                       </Text>
                     </View>
+                    <Chip
+                      label={targetClip.muted ? 'Muted' : 'Mute'}
+                      selected={Boolean(targetClip.muted)}
+                      size="sm"
+                      onPress={() =>
+                        update((d) => ({
+                          ...d,
+                          clips: d.clips.map((c) => (c.id === targetClip.id ? { ...c, muted: !c.muted } : c)),
+                        }))
+                      }
+                    />
                     <Chip
                       label="Extract"
                       tone="accent"
@@ -397,6 +462,19 @@ export function AudioSheet({ visible, onClose, project, update, selectedClipId, 
                       }}
                     />
                   </View>
+                  <Slider
+                    value={targetClip.volume ?? 1}
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    accessibilityLabel="Clip audio volume"
+                    onChange={(v) =>
+                      update((d) => ({
+                        ...d,
+                        clips: d.clips.map((c) => (c.id === targetClip.id ? { ...c, volume: v } : c)),
+                      }))
+                    }
+                  />
                 </View>
               );
             })()}
@@ -435,7 +513,7 @@ export function AudioSheet({ visible, onClose, project, update, selectedClipId, 
                     <Slider
                       value={track.volume}
                       min={0}
-                      max={1}
+                      max={2}
                       step={0.05}
                       accessibilityLabel={`${track.label} volume`}
                       onChange={(v) =>

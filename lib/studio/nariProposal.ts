@@ -94,7 +94,7 @@ export function validateNariProposal(
     : [];
 
   const ratio: StudioRatio =
-    patch.ratio === '9:16' || patch.ratio === '1:1' || patch.ratio === '4:5' || patch.ratio === '16:9'
+    patch.ratio === '9:16' || patch.ratio === '1:1' || patch.ratio === '4:5' || patch.ratio === '16:9' || patch.ratio === '2.35:1'
       ? patch.ratio
       : base.ratio;
 

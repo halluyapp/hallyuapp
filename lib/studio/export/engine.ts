@@ -2,7 +2,7 @@
  * Export engine contract shared by web and native.
  *
  * No artificial duration cap: length is bounded solely by physical storage/byte ceilings
- * and device/browser MediaRecorder or native FFmpeg support, reported honestly via `supports()`.
+ * and hardware codec capabilities (WebCodecs / Media3 / AVFoundation), reported honestly via `supports()`.
  */
 
 import type { StudioProject } from '../project';
@@ -15,6 +15,7 @@ export interface ExportResult {
   width: number;
   height: number;
   container: 'mp4' | 'webm';
+  encoder?: 'webcodecs' | 'mediarecorder' | 'media3' | 'avfoundation' | 'ffmpeg';
 }
 
 export interface ExportOptions {
@@ -36,7 +37,12 @@ export class ExportError extends Error {
 
 export interface ExportEngine {
   id: 'web' | 'native';
-  supports(project: StudioProject, opts?: { allowWebmFallback?: boolean }): { ok: boolean; notes: string[]; canLocalDownload?: boolean };
+  supports(project: StudioProject, opts?: { allowWebmFallback?: boolean }): {
+    ok: boolean;
+    notes: string[];
+    canLocalDownload?: boolean;
+    preferredEncoder?: 'webcodecs' | 'mediarecorder' | 'media3' | 'avfoundation' | 'ffmpeg';
+  };
   export(project: StudioProject, opts: ExportOptions): Promise<ExportResult>;
 }
 
@@ -51,6 +57,15 @@ export const WEBM_MIME_CANDIDATES = [
   'video/webm;codecs=vp8,opus',
   'video/webm',
 ] as const;
+
+export function hasWebCodecsSupport(): boolean {
+  return (
+    typeof VideoEncoder !== 'undefined' &&
+    typeof AudioEncoder !== 'undefined' &&
+    typeof VideoFrame !== 'undefined' &&
+    typeof AudioData !== 'undefined'
+  );
+}
 
 export function pickMp4Mime(): string | null {
   if (typeof MediaRecorder === 'undefined') return null;

@@ -20,12 +20,13 @@
       "**/*"
     ],
     "plugins": [
+      "expo-dev-client",
       "expo-router",
       "expo-font",
       [
         "expo-image-picker",
         {
-          "photosPermission": "Hallyu uses your photos to attach images to posts."
+          "photosPermission": "Hallyu uses your photos and videos to create and attach cuts."
         }
       ],
       [
@@ -45,9 +46,9 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Hallyu uses your camera for video chat with Nari.",
-          "microphonePermission": "Hallyu uses your microphone for voice notes and voice chat with Nari.",
-          "recordAudioAndroid": false
+          "cameraPermission": "Hallyu uses your camera for capture and video chat with Nari.",
+          "microphonePermission": "Hallyu uses your microphone for voice notes, studio voiceovers, and voice chat with Nari.",
+          "recordAudioAndroid": true
         }
       ]
     ],
@@ -59,7 +60,10 @@
         "VIBRATE",
         "REQUEST_INSTALL_PACKAGES",
         "RECORD_AUDIO",
-        "CAMERA"
+        "CAMERA",
+        "READ_MEDIA_VIDEO",
+        "READ_MEDIA_IMAGES",
+        "READ_MEDIA_AUDIO"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/branding/adaptive-foreground.png",

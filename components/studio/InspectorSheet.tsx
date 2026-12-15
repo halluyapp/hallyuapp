@@ -7,7 +7,7 @@ import { useSeasonal } from '../../lib/seasonal';
 import { ENTRANCES, EXITS, TEXT_PRESETS } from '../../lib/studio/catalogs';
 import { duplicateOverlay } from '../../lib/studio/operations';
 import { formatDuration, type KeyframeEase, type OverlayModel, type StudioProject } from '../../lib/studio/project';
-import { overlayStateAt } from '../../lib/studio/render/frame';
+import { overlayStateAt } from '../../lib/studio/keyframes';
 import { Button } from '../ui/Button';
 import { Chip } from '../ui/Chip';
 import { Sheet } from '../ui/Sheet';
@@ -29,12 +29,13 @@ interface Props {
 type Dim = 'position' | 'scale' | 'opacity' | 'rotation';
 
 const COLORS = ['#FFFFFF', '#FFD84D', '#E11D48', '#8FE3C0', '#60A5FA', '#111114'];
-const EASE_ORDER: KeyframeEase[] = ['smooth', 'linear', 'ease-in', 'ease-out', 'snap'];
+const EASE_ORDER: KeyframeEase[] = ['smooth', 'linear', 'ease-in', 'ease-out', 'bezier', 'snap'];
 const EASE_LABEL: Record<KeyframeEase, string> = {
   smooth: 'Ease In-Out',
   linear: 'Linear',
   'ease-in': 'Ease In',
   'ease-out': 'Ease Out',
+  bezier: 'Cubic Bezier',
   snap: 'Snap',
 };
 
