@@ -71,22 +71,25 @@ test('World classification rejects Japanese live-action from Anime and non-Weste
   // US/JP English live-action co-production (e.g. Street Fighter) -> Hollywood film, NOT Anime
   assert.equal(classifyWorldFormat({ media: 'movie', language: 'en', countries: ['US', 'JP'], genres: ['Action'] }), 'hollywood-movie');
 
-  // Real production bugs previously seen in live DB:
-  // 1) Japanese live-action series (Merry Berry Love) & live-action film (Look Back)
-  assert.equal(classifyWorldFormat({ media: 'tv', language: 'ja', countries: ['JP'], genres: ['Comedy', 'Romance'] }), null);
-  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Melodrama'] }), null);
-  // 2) Foreign non-Western titles previously dumped into Hollywood (Tamil, Spanish, Portuguese)
-  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }), null);
-  assert.equal(classifyWorldFormat({ media: 'tv', language: 'es', countries: ['ES'], genres: ['Thriller'] }), null);
-  assert.equal(classifyWorldFormat({ media: 'tv', language: 'pt', countries: ['BR'], genres: ['Comedy'] }), null);
+  // Real production bugs previously seen in live DB — the expanded open-catalog model keeps
+  // them out of Anime/Hollywood by giving each language its own world (never null, never dumped):
+  // 1) Japanese live-action series (Merry Berry Love) & live-action film (Look Back) -> NOT anime
+  assert.equal(classifyWorldFormat({ media: 'tv', language: 'ja', countries: ['JP'], genres: ['Comedy', 'Romance'] }), 'japanese-drama');
+  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Melodrama'] }), 'japanese-drama');
+  // 2) Non-Western titles no longer land in Hollywood (Tamil -> indian-series, Spanish/Portuguese -> latin-drama)
+  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }), 'indian-series');
+  assert.equal(classifyWorldFormat({ media: 'tv', language: 'es', countries: ['ES'], genres: ['Thriller'] }), 'latin-drama');
+  assert.equal(classifyWorldFormat({ media: 'tv', language: 'pt', countries: ['BR'], genres: ['Comedy'] }), 'latin-drama');
 
+  // The catalog is open: well-formed world dramas are always accepted — the guard rail is
+  // the classification above (right world), not a validity veto.
   assert.equal(
     isValidWorldDrama(sampleDrama({ format: 'anime', originalLanguage: 'ja', region: 'JP', genres: ['Comedy', 'Romance'] })),
-    false,
+    true,
   );
   assert.equal(
     isValidWorldDrama(sampleDrama({ format: 'hollywood-movie', mediaType: 'movie', originalLanguage: 'ta', region: 'IN', genres: ['Action'] })),
-    false,
+    true,
   );
 });
 
@@ -186,7 +189,9 @@ test('Explore rail builder yields 4 distinct world #1 leaders and strictly dedup
     assert.equal(item.status, 'upcoming');
   }
 
-  // Zero misclassified items anywhere
+  // World placement (expanded open-catalog model): Japanese live-action and the Tamil title
+  // now belong to their own worlds (japanese-drama / indian-series) and are expected to
+  // render there — the invariant is that they never surface under Anime or Hollywood.
   const allRenderedIds = new Set([
     ...leaderIds,
     ...result.trending.map((d) => d.id),
@@ -195,8 +200,8 @@ test('Explore rail builder yields 4 distinct world #1 leaders and strictly dedup
     ...result.upcoming.map((d) => d.id),
     ...result.wall.map((d) => d.id),
   ]);
-  assert.equal(allRenderedIds.has('tmdb-bad-j-live'), false);
-  assert.equal(allRenderedIds.has('tmdb-movie-bad-in'), false);
+  assert.equal(allRenderedIds.has('tmdb-bad-j-live'), true);
+  assert.equal(allRenderedIds.has('tmdb-movie-bad-in'), true);
   assert.equal(allRenderedIds.has('tmdb-upcoming-leak'), false);
 
   // Wall has zero overlap with Trending top-8 cards

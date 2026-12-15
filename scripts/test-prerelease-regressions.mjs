@@ -71,9 +71,9 @@ test('Repo rename: links, App Links intent filters, Web Push SW path, OpenGraph 
   const linksMod = loadTsModule('lib/links.ts', {
     'react-native': { Platform: { OS: 'android' } },
   });
-  assert.equal(linksMod.DEFAULT_WEB_BASE_URL, 'https://halluyapp.github.io/hallyuapp');
-  assert.equal(linksMod.sharePostUrl('abc-123'), 'https://halluyapp.github.io/hallyuapp/post/abc-123');
-  assert.equal(linksMod.shareUserUrl('@ceohallyu'), 'https://halluyapp.github.io/hallyuapp/u/ceohallyu');
+  assert.equal(linksMod.DEFAULT_WEB_BASE_URL, 'https://hallyuapp.vercel.app');
+  assert.equal(linksMod.sharePostUrl('abc-123'), 'https://hallyuapp.vercel.app/post/abc-123');
+  assert.equal(linksMod.shareUserUrl('@ceohallyu'), 'https://hallyuapp.vercel.app/u/ceohallyu');
 
   const appConfigFactory = nodeRequire(path.resolve(ROOT, 'app.config.js'));
   const resolvedAppConfig = appConfigFactory({

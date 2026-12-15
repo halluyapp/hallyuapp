@@ -2691,6 +2691,7 @@ export type Database = {
           title: string;
           tone: string | null;
           trailer_url: string | null;
+          tropes: string[];
           updated_at: string;
           vote_average: number | null;
           vote_count: number;
@@ -2734,6 +2735,7 @@ export type Database = {
           title: string;
           tone?: string | null;
           trailer_url?: string | null;
+          tropes?: string[];
           updated_at?: string;
           vote_average?: number | null;
           vote_count?: number;
@@ -2777,6 +2779,7 @@ export type Database = {
           title?: string;
           tone?: string | null;
           trailer_url?: string | null;
+          tropes?: string[];
           updated_at?: string;
           vote_average?: number | null;
           vote_count?: number;
@@ -4591,6 +4594,33 @@ export type Database = {
           updated_at?: string;
           started_at?: string;
           finished_at?: string;
+        };
+        Relationships: [];
+      };
+      tropes: {
+        Row: {
+          id: string;
+          label: string;
+          blurb: string | null;
+          tint: string;
+          sort_order: number;
+          created_at: string;
+        };
+        Insert: {
+          id: string;
+          label: string;
+          blurb?: string | null;
+          tint?: string;
+          sort_order?: number;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          label?: string;
+          blurb?: string | null;
+          tint?: string;
+          sort_order?: number;
+          created_at?: string;
         };
         Relationships: [];
       };

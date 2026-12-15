@@ -7,8 +7,8 @@
  *       `arm64-v8a` (64-bit ARMv8/ARMv9), `armeabi-v7a` (32-bit ARMv7 & 32-bit OS on 64-bit SoCs),
  *       `x86_64` (Chromebooks & 64-bit emulators), `x86` (32-bit Intel tablets & emulators),
  *       and `universal` (multi-ABI single package for 100% phone compatibility).
- *   - Apple iPhone / iPad Full-Screen Home-Screen Web App (`https://halluyapp.github.io/hallyuapp`)
- *   - Desktop & Mobile Web (`https://halluyapp.github.io/hallyuapp` or `https://hallyuapp.github.io`)
+ *   - Apple iPhone / iPad Full-Screen Home-Screen Web App (`https://hallyuapp.vercel.app`)
+ *   - Desktop & Mobile Web (`https://hallyuapp.vercel.app`; legacy GitHub Pages links keep resolving)
  *
  * Every public APK URL points directly to public Supabase Storage CDN (`200 OK` worldwide with
  * zero private-repo authentication dependencies).
@@ -21,9 +21,9 @@ export const ADMIN_CONTACT_EMAIL = 'jgdevv10@gmail.com';
 
 export const ANDROID_PACKAGE_ID = 'com.hallyu.app';
 
-export const DEFAULT_WEB_BASE_URL = 'https://halluyapp.github.io/hallyuapp';
-export const PRODUCTION_WEB_ORIGIN = 'https://halluyapp.github.io';
-export const PRODUCTION_WEB_BASE_PATH = '/hallyuapp';
+export const DEFAULT_WEB_BASE_URL = 'https://hallyuapp.vercel.app';
+export const PRODUCTION_WEB_ORIGIN = 'https://hallyuapp.vercel.app';
+export const PRODUCTION_WEB_BASE_PATH = '';
 export const PRODUCTION_WEB_URL = DEFAULT_WEB_BASE_URL;
 
 /**
@@ -68,7 +68,7 @@ export const LATEST_SLIM_APK_CDN_URL = LATEST_UNIVERSAL_APK_CDN_URL;
 
 /**
  * Resolves the live base URL dynamically from `window.location.origin` + optional configured
- * `EXPO_PUBLIC_BASE_PATH` on web, while native builds always share canonical `https://halluyapp.github.io/hallyuapp`.
+ * `EXPO_PUBLIC_BASE_PATH` on web, while native builds always share canonical `https://hallyuapp.vercel.app`.
  */
 export function getWebAppBaseUrl(): string {
   const configuredBasePath = (process.env.EXPO_PUBLIC_BASE_PATH ?? '').trim().replace(/\/$/, '');
