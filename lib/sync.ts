@@ -556,7 +556,33 @@ export async function refreshSocialFeed(
   if (scope === 'following' && !(await ensureBackendSessionToken())) {
     throw new Error('A valid member session is required to refresh your following feed');
   }
-  const page = await fetchFeed(scope, { limit: 25 });
+  const page = await fetchFeed(scope, { limit: 20 });
+  const authorIds = [...new Set(page.items.map((post) => post.authorId))].filter(
+    (id) => id && !cb.getState().users[id],
+  );
+  const profiles = authorIds.length ? await fetchProfiles(authorIds) : [];
+  cb.addPosts(page.items);
+  if (profiles.length) cb.apply({ users: mergeUsers(cb.getState().users, profiles) });
+  return page;
+}
+
+/**
+ * One more server page of the social feed.
+ *
+ * The feed used to grow by slicing posts already on the device, which stops at whatever was
+ * loaded at boot. This asks `feed_page` for the next cursor instead, so scrolling really does
+ * reach further back in the timeline.
+ */
+export async function loadMoreSocialFeed(
+  cb: Pick<AdoptionCallbacks, 'getState' | 'apply' | 'addPosts'>,
+  scope: FeedScope,
+  cursor: string,
+): Promise<FeedPage> {
+  if (!supabase) throw new Error('Backend is not configured');
+  if (scope === 'following' && !(await ensureBackendSessionToken())) {
+    throw new Error('A valid member session is required to load more of your following feed');
+  }
+  const page = await fetchFeed(scope, { limit: 20, cursor });
   const authorIds = [...new Set(page.items.map((post) => post.authorId))].filter(
     (id) => id && !cb.getState().users[id],
   );

@@ -441,6 +441,17 @@ export async function discoverCatalogTitles(
   return list.slice(0, query.limit ?? 30);
 }
 
+/** Titles a hub shelf holds, read from the tagger in migration 113 (public.titles.tropes). */
+export async function tropeCatalogTitles(tropeId: string, limit = 12): Promise<Drama[]> {
+  if (!supabase || !tropeId) return [];
+  const { data, error } = await supabase.rpc('discover_catalog_trope', {
+    p_trope: tropeId,
+    p_limit: limit,
+  });
+  if (error || !Array.isArray(data)) return [];
+  return (data as ServerTitleRow[]).map(serverTitleToDrama);
+}
+
 // ── 5. Real-Time Live Episode Watch Rooms (Presence + Live Reaction Broadcast) ───────────────
 
 export interface LiveRoomViewer {

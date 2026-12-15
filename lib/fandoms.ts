@@ -1,20 +1,23 @@
 /**
- * The four Hallyu worlds.
+ * The Hallyu worlds — now open.
  *
- * Hallyu is one community where four fandom worlds meet — K-Dramas, C-Dramas, Anime and Hollywood.
- * They are not four apps: a member belongs to one, several or all of them, the default experience is
- * ALL, and every list in the product can be narrowed to a single world when that is what you want.
+ * Hallyu began with four worlds (K-Dramas, C-Dramas, Anime, Hollywood). It is no longer four
+ * walls: every drama industry is a world, and every genre or trope is a hub on top of them.
+ * Boys Love is a hub (and a trope), not a fifth wall — a Thai BL and a Korean BL live in their
+ * own worlds and share the BL hub.
  *
  * This file is the single source of truth for that vocabulary:
  *   • the worlds themselves (label, flag, blurb, tint, TMDB query)
  *   • how a catalog record is assigned to a world (`inferFormat` / `dramaFormat`)
  *   • the short labels the UI prints on chips, cards and the Content Hub
+ *   • the hubs and tropes members browse by (lib/fandoms -> HUBS / TROPES)
  *
- * Tints come from the existing palette in constants/theme.ts — no new colours are introduced.
+ * Nothing is rejected any more. A title with an unknown origin lands in Global instead of
+ * disappearing, because "not one of four" is no longer a reason to hide a story.
  */
 import { Drama, FandomId, Format, MediaType } from './model';
 
-/** One TMDB endpoint to read a world from. Hollywood is the only world that spans two. */
+/** One TMDB endpoint to read a world from. Hollywood is not the only world that spans two. */
 export interface FandomQuery {
   media: MediaType;
   params: Record<string, string>;
@@ -37,9 +40,11 @@ export interface Fandom {
   queries: FandomQuery[];
   /** Words a member would use about this world — search hints and empty states. */
   hints: string[];
+  /** True when the world is sent to the home/trending rails. Keeps cold boot light. */
+  featured?: boolean;
 }
 
-const KR = { with_origin_country: 'KR', include_null_first_air_dates: 'false' };
+const SERIES = 'false'; // include_null_first_air_dates
 
 export const FANDOMS: Fandom[] = [
   {
@@ -52,8 +57,9 @@ export const FANDOMS: Fandom[] = [
     blurb: 'Sixteen episodes, one soundtrack you will never escape, and a fandom that watches live at 2am.',
     tint: '#FB7185',
     formats: ['kdrama'],
-    queries: [{ media: 'tv', params: KR }],
+    queries: [{ media: 'tv', params: { with_origin_country: 'KR', include_null_first_air_dates: SERIES } }],
     hints: ['slow burn', 'second lead syndrome', 'sageuk', 'chaebol'],
+    featured: true,
   },
   {
     id: 'cdrama',
@@ -65,8 +71,9 @@ export const FANDOMS: Fandom[] = [
     blurb: 'Historical epics, immortals, palace intrigue — and costume design that deserves its own fan account.',
     tint: '#F2B84B',
     formats: ['cdrama'],
-    queries: [{ media: 'tv', params: { with_original_language: 'zh', include_null_first_air_dates: 'false' } }],
+    queries: [{ media: 'tv', params: { with_original_language: 'zh', include_null_first_air_dates: SERIES } }],
     hints: ['wuxia', 'xianxia', 'historical', 'palace intrigue'],
+    featured: true,
   },
   {
     id: 'anime',
@@ -78,8 +85,9 @@ export const FANDOMS: Fandom[] = [
     blurb: 'Seasonal simulcasts, decade-old classics and the best fight choreography in any medium.',
     tint: '#60A5FA',
     formats: ['anime'],
-    queries: [{ media: 'tv', params: { with_genres: '16', with_original_language: 'ja', include_null_first_air_dates: 'false' } }],
+    queries: [{ media: 'tv', params: { with_genres: '16', with_original_language: 'ja', include_null_first_air_dates: SERIES } }],
     hints: ['shōnen', 'shoujo', 'isekai', 'slice of life'],
+    featured: true,
   },
   {
     id: 'hollywood',
@@ -93,13 +101,147 @@ export const FANDOMS: Fandom[] = [
     formats: ['hollywood-series', 'hollywood-movie'],
     queries: [
       { media: 'movie', params: { with_original_language: 'en' } },
-      { media: 'tv', params: { with_original_language: 'en', include_null_first_air_dates: 'false' } },
+      { media: 'tv', params: { with_original_language: 'en', include_null_first_air_dates: SERIES } },
     ],
     hints: ['blockbuster', 'prestige tv', 'awards season', 'franchise'],
+    featured: true,
+  },
+  {
+    id: 'thai',
+    label: 'Thai Dramas',
+    short: 'Thai',
+    flag: '🇹🇭',
+    home: 'Thailand',
+    tagline: 'The home of modern BL, campus romance and glorious chaos',
+    blurb: 'Lakorn intensity, university romances, and the BL wave that changed the whole industry.',
+    tint: '#F472B6',
+    formats: ['thai-drama'],
+    queries: [{ media: 'tv', params: { with_original_language: 'th', include_null_first_air_dates: SERIES } }],
+    hints: ['BL', 'lakorn', 'university', 'enemies to lovers'],
+    featured: true,
+  },
+  {
+    id: 'japanese',
+    label: 'J-Dramas',
+    short: 'J-Drama',
+    flag: '🇯🇵',
+    home: 'Japan',
+    tagline: 'Quiet workplace stories, midnight comfort shows and live-action BL',
+    blurb: 'Short seasons, sharp writing, and a tone no other industry gets right.',
+    tint: '#A78BFA',
+    formats: ['japanese-drama'],
+    queries: [
+      { media: 'tv', params: { with_original_language: 'ja', without_genres: '16', include_null_first_air_dates: SERIES } },
+    ],
+    hints: ['office romance', 'midnight drama', 'BL', 'slice of life'],
+    featured: true,
+  },
+  {
+    id: 'taiwanese',
+    label: 'Taiwanese',
+    short: 'Taiwanese',
+    flag: '🇹🇼',
+    home: 'Taiwan',
+    tagline: 'HIStory, campus love and the BL boom that started it all',
+    blurb: 'Short, warm seasons and the dramas that built the modern BL audience.',
+    tint: '#38BDF8',
+    formats: ['taiwanese-drama'],
+    queries: [{ media: 'tv', params: { with_origin_country: 'TW', include_null_first_air_dates: SERIES } }],
+    hints: ['HIStory', 'BL', 'campus', 'time travel'],
+  },
+  {
+    id: 'philippine',
+    label: 'Pinoy',
+    short: 'Pinoy',
+    flag: '🇵🇭',
+    home: 'Philippines',
+    tagline: 'Teleserye drama, BL romance and the loudest fandoms online',
+    blurb: 'Long-running teleseryes, musical romance and a fandom that trends every night.',
+    tint: '#FBBF24',
+    formats: ['philippine-drama'],
+    queries: [{ media: 'tv', params: { with_original_language: 'tl', include_null_first_air_dates: SERIES } }],
+    hints: ['teleserye', 'BL', 'romance', 'family'],
+  },
+  {
+    id: 'indian',
+    label: 'Indian',
+    short: 'Indian',
+    flag: '🇮🇳',
+    home: 'India',
+    tagline: 'Film-scale series, family sagas and a dozen languages',
+    blurb: 'Hindi, Tamil, Telugu and more — epics, thrillers and the biggest streaming audience on earth.',
+    tint: '#FB923C',
+    formats: ['indian-series'],
+    queries: [
+      { media: 'tv', params: { with_original_language: 'hi', include_null_first_air_dates: SERIES } },
+      { media: 'tv', params: { with_original_language: 'ta', include_null_first_air_dates: SERIES } },
+    ],
+    hints: ['family saga', 'thriller', 'romance', 'mythology'],
+  },
+  {
+    id: 'turkish',
+    label: 'Turkish',
+    short: 'Turkish',
+    flag: '🇹🇷',
+    home: 'Türkiye',
+    tagline: 'Slow-burn romance, powerful families and cliffhangers that travel',
+    blurb: 'Two-hour episodes, unforgettable leads, and the most-watched dramas outside Asia.',
+    tint: '#22D3EE',
+    formats: ['turkish-drama'],
+    queries: [{ media: 'tv', params: { with_original_language: 'tr', include_null_first_air_dates: SERIES } }],
+    hints: ['romance', 'family', 'revenge', 'slow burn'],
+  },
+  {
+    id: 'latin',
+    label: 'Latin',
+    short: 'Latin',
+    flag: '🌎',
+    home: 'Latin America & Spain',
+    tagline: 'Telenovela heart, streaming-era edge',
+    blurb: 'Passion, revenge and remakes that run for a hundred episodes and still leave you wanting more.',
+    tint: '#F87171',
+    formats: ['latin-drama'],
+    queries: [
+      { media: 'tv', params: { with_original_language: 'es', include_null_first_air_dates: SERIES } },
+      { media: 'tv', params: { with_original_language: 'pt', include_null_first_air_dates: SERIES } },
+    ],
+    hints: ['telenovela', 'romance', 'revenge', 'family'],
+  },
+  {
+    id: 'european',
+    label: 'European',
+    short: 'European',
+    flag: '🇪🇺',
+    home: 'Europe',
+    tagline: 'Nordic noir, French romance and everything in between',
+    blurb: 'Tight seasons, cold landscapes and crime writing that other industries keep remaking.',
+    tint: '#94A3B8',
+    formats: ['european-series', 'european-movie'],
+    queries: [
+      { media: 'tv', params: { with_original_language: 'fr', include_null_first_air_dates: SERIES } },
+      { media: 'tv', params: { with_original_language: 'de', include_null_first_air_dates: SERIES } },
+    ],
+    hints: ['nordic noir', 'crime', 'romance', 'historical'],
+  },
+  {
+    id: 'international',
+    label: 'Global',
+    short: 'Global',
+    flag: '🌍',
+    home: 'Everywhere else',
+    tagline: 'Every story Hallyu can find, from every country',
+    blurb: 'The open shelf: titles from anywhere that do not fit a single industry yet.',
+    tint: '#C084FC',
+    formats: ['intl-series', 'intl-movie'],
+    queries: [{ media: 'tv', params: { sort_by: 'popularity.desc', include_null_first_air_dates: SERIES } }],
+    hints: ['world cinema', 'new voices', 'festival', 'hidden gem'],
   },
 ];
 
 export const FANDOM_IDS: FandomId[] = FANDOMS.map((f) => f.id);
+
+/** Worlds that feed home rails, so cold boot never fans out to thirteen catalog calls. */
+export const FEATURED_FANDOMS: Fandom[] = FANDOMS.filter((f) => f.featured);
 
 const BY_ID = new Map<FandomId, Fandom>(FANDOMS.map((f) => [f.id, f]));
 
@@ -125,20 +267,112 @@ export function fandomLine(ids: FandomId[]): string {
 }
 
 // -----------------------------------------------------------------------------------------------
+// Hubs and tropes — how members browse across worlds
+// -----------------------------------------------------------------------------------------------
+
+export interface Hub {
+  id: string;
+  label: string;
+  blurb: string;
+  /** Search words used when the catalog has no genre id for this hub. */
+  query: string;
+  /** Catalog genre names that also belong to the hub. */
+  genres: string[];
+  tint: string;
+  /** True for hubs that belong in the first row of Explore. */
+  primary?: boolean;
+}
+
+/**
+ * Hubs are cross-world shelves. BL is the flagship: a Thai BL, a Korean BL and a Japanese BL
+ * all appear here, and each keeps its own world label.
+ */
+export const HUBS: Hub[] = [
+  {
+    id: 'bl',
+    label: 'Boys Love',
+    blurb: 'Every BL, from every industry — Thai, Korean, Japanese, Taiwanese, Pinoy and more.',
+    query: 'boys love',
+    genres: ['Romance'],
+    tint: '#38BDF8',
+    primary: true,
+  },
+  {
+    id: 'gl',
+    label: 'Girls Love',
+    blurb: 'GL and sapphic romance across every world.',
+    query: 'girls love',
+    genres: ['Romance'],
+    tint: '#F472B6',
+    primary: true,
+  },
+  { id: 'romance', label: 'Romance', blurb: 'Slow burns, second chances and first loves.', query: 'romance', genres: ['Romance'], tint: '#FB7185', primary: true },
+  { id: 'thriller', label: 'Thriller', blurb: 'Tension you can feel in your shoulders.', query: 'thriller', genres: ['Thriller', 'Mystery'], tint: '#F59E0B', primary: true },
+  { id: 'historical', label: 'Historical', blurb: 'Sageuk, wuxia, period pieces and palace politics.', query: 'historical', genres: ['Historical'], tint: '#D97706', primary: true },
+  { id: 'revenge', label: 'Revenge', blurb: 'Patient plans and beautiful payback.', query: 'revenge', genres: ['Thriller', 'Melodrama'], tint: '#EF4444' },
+  { id: 'fantasy', label: 'Fantasy', blurb: 'Immortals, magic systems and other worlds.', query: 'fantasy', genres: ['Fantasy'], tint: '#A78BFA' },
+  { id: 'isekai', label: 'Isekai', blurb: 'Another world, another life.', query: 'isekai', genres: ['Fantasy', 'Animation'], tint: '#818CF8' },
+  { id: 'crime', label: 'Crime', blurb: 'Detectives, cartels and cold cases.', query: 'crime', genres: ['Crime'], tint: '#64748B' },
+  { id: 'school', label: 'School', blurb: 'Campus love, cliques and growing up.', query: 'school', genres: ['Slice of life', 'Comedy'], tint: '#34D399' },
+  { id: 'medical', label: 'Medical', blurb: 'Hospital romance and high-stakes saves.', query: 'medical', genres: ['Medical'], tint: '#22D3EE' },
+  { id: 'comedy', label: 'Comedy', blurb: 'Comfort watches and chaotic ensembles.', query: 'comedy', genres: ['Comedy'], tint: '#FBBF24' },
+];
+
+export function hubById(id: string): Hub | undefined {
+  const key = decodeURIComponent(id ?? '').toLowerCase();
+  return HUBS.find((h) => h.id === key) ?? HUBS.find((h) => h.label.toLowerCase() === key);
+}
+
+/** Trope vocabulary — used by onboarding, Explore filters and post tagging. */
+export const TROPES = [
+  'Boys Love',
+  'Girls Love',
+  'Enemies to lovers',
+  'Friends to lovers',
+  'Second chance',
+  'Slow burn',
+  'Love triangle',
+  'Contract marriage',
+  'Fake dating',
+  'Found family',
+  'Time travel',
+  'Reincarnation',
+  'Revenge',
+  'Chaebol',
+  'Office romance',
+  'School life',
+  'Historical',
+  'Fantasy',
+  'Isekai',
+  'Melodrama',
+  'Mystery',
+  'Crime',
+  'Medical',
+  'Legal',
+  'Family',
+  'Action',
+  'Comedy',
+  'Thriller',
+  'Romance',
+  'Slice of life',
+] as const;
+
+// -----------------------------------------------------------------------------------------------
 // Format inference
 // -----------------------------------------------------------------------------------------------
 
 const CHINESE_LANGUAGES = new Set(['zh', 'cn', 'yue', 'nan', 'bo', 'wuu']);
 const CHINESE_COUNTRIES = new Set(['CN', 'TW', 'HK']);
-const WESTERN_COUNTRIES = new Set(['US', 'GB', 'CA', 'AU', 'NZ', 'IE']);
+  const WESTERN_COUNTRIES = new Set(['US', 'GB', 'CA', 'AU', 'NZ', 'IE']);
+const LATIN_COUNTRIES = new Set(['MX', 'BR', 'AR', 'CO', 'CL', 'PE', 'VE', 'ES', 'PT', 'UY', 'EC']);
+const LATIN_LANGUAGES = new Set(['es', 'pt', 'qu', 'gn']);
+const EUROPEAN_LANGUAGES = new Set(['fr', 'de', 'it', 'nl', 'sv', 'da', 'no', 'fi', 'pl', 'ru', 'el', 'cs', 'hu', 'ro', 'uk', 'ca', 'eu', 'gl', 'hr', 'sr', 'bg', 'sk', 'sl', 'et', 'lv', 'lt', 'is', 'mt', 'sq', 'mk', 'bs', 'be']);
+const INDIAN_LANGUAGES = new Set(['hi', 'ta', 'te', 'ml', 'bn', 'kn', 'mr', 'gu', 'pa', 'ur', 'or', 'as']);
 
 /**
- * Authoritative world classification across all four Hallyu worlds.
- * Returns `null` when a title does not genuinely belong to any supported world:
- * - Japanese live-action productions (`ja` / `JP` without `Animation` genre) are rejected from `anime`
- *   and never dumped into `hollywood` unless co-produced in English / Western territories.
- * - Non-Western international titles (Tamil, Hindi, Spanish, French, Turkish, etc.) are rejected
- *   from `hollywood` rather than mislabelled as American/Western cinema.
+ * Authoritative world classification. Every title now gets a home: the old "reject anything that
+ * is not one of four" behaviour deleted real shows from the catalog. Unknown origins fall back to
+ * Global instead of null.
  */
 export function classifyWorldFormat(input: {
   media: MediaType;
@@ -151,80 +385,79 @@ export function classifyWorldFormat(input: {
   const genres = input.genres ?? [];
   const hasCountry = (set: Set<string>) => countries.some((c) => set.has(c));
   const isAnimated = genres.some((g) => g.toLowerCase() === 'animation');
+  const movie = input.media === 'movie';
 
   if (lang === 'ko' || countries.includes('KR')) return 'kdrama';
-  if (CHINESE_LANGUAGES.has(lang) || hasCountry(CHINESE_COUNTRIES)) return 'cdrama';
-
+  if (lang === 'th' || countries.includes('TH')) return 'thai-drama';
+  if (lang === 'tl' || lang === 'fil' || countries.includes('PH')) return 'philippine-drama';
+  if (lang === 'tr' || countries.includes('TR')) return 'turkish-drama';
+  if (INDIAN_LANGUAGES.has(lang) || countries.includes('IN')) return 'indian-series';
+  if (CHINESE_LANGUAGES.has(lang) || hasCountry(CHINESE_COUNTRIES)) {
+    if (countries.includes('TW')) return 'taiwanese-drama';
+    return 'cdrama';
+  }
+  // English wins over a co-production country (a US/JP English film is a Hollywood film).
+  if (lang === 'en') return movie ? 'hollywood-movie' : 'hollywood-series';
   if (lang === 'ja' || countries.includes('JP')) {
-    if (isAnimated) return 'anime';
-    if (lang === 'en' || hasCountry(WESTERN_COUNTRIES)) {
-      return input.media === 'movie' ? 'hollywood-movie' : 'hollywood-series';
-    }
-    return null;
+    return isAnimated ? 'anime' : 'japanese-drama';
   }
-
-  if (lang === 'en' || hasCountry(WESTERN_COUNTRIES)) {
-    return input.media === 'movie' ? 'hollywood-movie' : 'hollywood-series';
+  if (LATIN_LANGUAGES.has(lang) || hasCountry(LATIN_COUNTRIES)) return 'latin-drama';
+  if (hasCountry(WESTERN_COUNTRIES)) {
+    return movie ? 'hollywood-movie' : 'hollywood-series';
   }
-
-  if (isAnimated && !lang && countries.length === 0) return 'anime';
+  if (EUROPEAN_LANGUAGES.has(lang) || hasCountry(new Set(['FR', 'DE', 'IT', 'NL', 'SE', 'DK', 'NO', 'FI', 'PL', 'RU', 'GR', 'CZ', 'HU', 'RO', 'UA', 'BE', 'AT', 'CH', 'PT']))) {
+    return movie ? 'european-movie' : 'european-series';
+  }
   return null;
 }
 
-/** True when a Drama record genuinely belongs to one of Hallyu's four worlds. */
+/** True when a catalog record belongs to Hallyu at all. Everything does now. */
 export function isValidWorldDrama(d: Pick<Drama, 'mediaType' | 'format' | 'originalLanguage' | 'region' | 'genres'>): boolean {
-  const countries = d.region ? [d.region] : undefined;
-  if (d.originalLanguage || countries?.length) {
-    const inferred = classifyWorldFormat({
-      media: d.mediaType ?? 'tv',
-      language: d.originalLanguage,
-      countries,
-      genres: d.genres,
-    });
-    if (!inferred) return false;
-    if (d.format === 'anime' && !d.genres.some((g) => g.toLowerCase() === 'animation')) return false;
-    return true;
-  }
-  if (d.format === 'anime' && d.genres.length > 0 && !d.genres.some((g) => g.toLowerCase() === 'animation')) {
-    return false;
-  }
-  return Boolean(d.format);
+  // Open catalog: every record is welcome. Kept as a named check so call sites stay honest
+  // about what used to be a filter.
+  return Boolean(d.format) || Boolean(d.originalLanguage) || Boolean(d.region) || d.genres.length > 0;
 }
 
 /**
- * Fallback world format for records already accepted into the catalog.
+ * World format for a record. Unknown origins land in Global — never dropped, never mislabelled
+ * as Hollywood (which used to file Turkish and Indian titles under a US flag).
  */
 export function inferFormat(input: { media: MediaType; language?: string; countries?: string[]; genres?: string[] }): Format {
-  return (
-    classifyWorldFormat(input) ??
-    (input.media === 'movie' ? 'hollywood-movie' : 'hollywood-series')
-  );
+  return classifyWorldFormat(input) ?? (input.media === 'movie' ? 'intl-movie' : 'intl-series');
 }
 
 /** A record's world, including local records that predate the format field. */
 export function dramaFormat(d: Drama): Format {
   if (d.format) return d.format;
-  return (
-    classifyWorldFormat({
-      media: d.mediaType ?? 'tv',
-      language: d.originalLanguage,
-      countries: d.region ? [d.region] : undefined,
-      genres: d.genres,
-    }) ?? (d.mediaType === 'movie' ? 'hollywood-movie' : 'hollywood-series')
-  );
+  return inferFormat({
+    media: d.mediaType ?? 'tv',
+    language: d.originalLanguage,
+    countries: d.region ? [d.region] : undefined,
+    genres: d.genres,
+  });
 }
 
+const FORMAT_TO_FANDOM: Record<Format, FandomId> = {
+  kdrama: 'kdrama',
+  cdrama: 'cdrama',
+  anime: 'anime',
+  'hollywood-series': 'hollywood',
+  'hollywood-movie': 'hollywood',
+  'thai-drama': 'thai',
+  'japanese-drama': 'japanese',
+  'taiwanese-drama': 'taiwanese',
+  'philippine-drama': 'philippine',
+  'indian-series': 'indian',
+  'turkish-drama': 'turkish',
+  'latin-drama': 'latin',
+  'european-series': 'european',
+  'european-movie': 'european',
+  'intl-series': 'international',
+  'intl-movie': 'international',
+};
+
 export function formatFandom(format: Format): FandomId {
-  switch (format) {
-    case 'kdrama':
-      return 'kdrama';
-    case 'cdrama':
-      return 'cdrama';
-    case 'anime':
-      return 'anime';
-    default:
-      return 'hollywood';
-  }
+  return FORMAT_TO_FANDOM[format] ?? 'international';
 }
 
 /** The world a record lives in. */
@@ -251,9 +484,20 @@ const FORMAT_LABEL: Record<Format, string> = {
   anime: 'Anime',
   'hollywood-series': 'Series',
   'hollywood-movie': 'Film',
+  'thai-drama': 'Thai',
+  'japanese-drama': 'J-Drama',
+  'taiwanese-drama': 'Taiwanese',
+  'philippine-drama': 'Pinoy',
+  'indian-series': 'Indian',
+  'turkish-drama': 'Turkish',
+  'latin-drama': 'Latin',
+  'european-series': 'European',
+  'european-movie': 'European film',
+  'intl-series': 'Global',
+  'intl-movie': 'Global film',
 };
 
-/** "K-Drama", "C-Drama", "Anime", "Series", "Film". */
+/** "K-Drama", "C-Drama", "Anime", "Series", "Film", "Thai", … */
 export function formatLabel(format: Format): string {
   return FORMAT_LABEL[format];
 }
@@ -262,9 +506,9 @@ export function dramaLabel(d: Drama): string {
   return formatLabel(dramaFormat(d));
 }
 
-/** A film has no episode list; a series does. Media type is the reliable signal — a Korean film
- * (runtime, no episodes) must not be treated as an episode-based drama. */
-export const isFilm = (d: Drama): boolean => (d.mediaType ?? (dramaFormat(d) === 'hollywood-movie' ? 'movie' : 'tv')) === 'movie';
+/** A film has no episode list; a series does. Media type is the reliable signal. */
+export const isFilm = (d: Drama): boolean =>
+  (d.mediaType ?? (dramaFormat(d) === 'hollywood-movie' ? 'movie' : 'tv')) === 'movie';
 
 /** "2h 18m" / "68 min" — films and episodes each have a runtime. */
 export function runtimeLabel(minutes?: number): string | undefined {

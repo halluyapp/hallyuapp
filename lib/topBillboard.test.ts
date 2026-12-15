@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeTopBillboard, formatBillboardUpdatedAt } from './topBillboard';
-import { emptyReactions, type Drama, type FandomId, type Post, type WatchlistItem } from './model';
+import { emptyReactions, type Drama, type Format, type Post, type WatchlistItem } from './model';
 
-function drama(id: string, format: FandomId, extra: Partial<Drama> = {}): Drama {
+function drama(id: string, input: Format | 'hollywood', extra: Partial<Drama> = {}): Drama {
+  const format: Format = input === 'hollywood' ? 'hollywood-movie' : input;
   return {
     id,
     title: `Title ${id}`,
     year: 2026,
-    format: format === 'hollywood' ? 'hollywood-movie' : format,
-    mediaType: format === 'hollywood' ? 'movie' : 'tv',
+    format,
+    mediaType: format === 'hollywood-movie' || format === 'european-movie' || format === 'intl-movie' ? 'movie' : 'tv',
     region: format === 'kdrama' ? 'KR' : format === 'cdrama' ? 'CN' : format === 'anime' ? 'JP' : 'US',
     originalLanguage: format === 'kdrama' ? 'ko' : format === 'cdrama' ? 'zh' : format === 'anime' ? 'ja' : 'en',
     tone: '#18181b',

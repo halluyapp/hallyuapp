@@ -3,11 +3,15 @@
  * frame on wide screens, full-bleed on phones. Owns scene mounting, the fade-through-black
  * chapter cut, entry + per-scene camera pushes, captions, and the pointer-events gate
  * (only the finale's CTA is interactive).
+ *
+ * Every chapter is mounted inside its own boundary. A chapter that throws is replaced by a
+ * calm "Skip this chapter" card and the film continues — one broken animation can never close
+ * the tour, which is what took the app down on phones before.
  */
 import React, { useRef } from 'react';
-import { Animated, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text as RNText, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, radius, shadows } from '../../constants/theme';
+import { colors, radius, shadows, space } from '../../constants/theme';
 import { SceneAppOpen } from './scenes/SceneAppOpen';
 import { SceneComments } from './scenes/SceneComments';
 import { SceneCreatePost } from './scenes/SceneCreatePost';
@@ -35,9 +39,52 @@ interface Props {
 
 const PHONE_RATIO = 0.47; // width / height of the device-proportional viewport
 
+/** One chapter, isolated. `resetKey` remounts the boundary when the chapter changes. */
+class SceneBoundary extends React.Component<
+  { children: React.ReactNode; onSkip: () => void; resetKey: string },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { track } = require('../../lib/analytics') as {
+        track: (event: string, props?: Record<string, unknown>) => void;
+      };
+      track('tour.scene.error', { message: error.message });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  componentDidUpdate(prev: { resetKey: string }) {
+    if (prev.resetKey !== this.props.resetKey && this.state.failed) {
+      this.setState({ failed: false });
+    }
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <View style={styles.sceneFallback}>
+        <RNText style={styles.sceneFallbackTitle}>This chapter could not play</RNText>
+        <RNText style={styles.sceneFallbackBody}>Your device skipped it. The rest of the film continues.</RNText>
+        <Pressable onPress={this.props.onSkip} style={styles.sceneFallbackBtn} accessibilityRole="button">
+          <RNText style={styles.sceneFallbackBtnLabel}>Next chapter</RNText>
+        </Pressable>
+      </View>
+    );
+  }
+}
+
 export function TourStage({ finale }: Props) {
   const clock = useTourClock();
-  const { sceneIndex, scene, reduceMotion } = clock;
+  const { scene, reduceMotion } = clock;
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
 
@@ -80,28 +127,28 @@ export function TourStage({ finale }: Props) {
   const interactive = scene.interactiveFrom != null && clock.getLocalMs() >= scene.interactiveFrom;
 
   const renderScene = () => {
-    switch (sceneIndex) {
-      case 0:
+    switch (scene.id) {
+      case 'opening':
         return <SceneOpening />;
-      case 1:
+      case 'app-open':
         return <SceneAppOpen />;
-      case 2:
+      case 'onboarding':
         return <SceneOnboarding />;
-      case 3:
+      case 'feed':
         return <SceneFeed />;
-      case 4:
+      case 'create':
         return <SceneCreatePost />;
-      case 5:
+      case 'comments':
         return <SceneComments />;
-      case 6:
+      case 'explore':
         return <SceneExplore />;
-      case 7:
+      case 'profile':
         return <SceneProfile />;
-      case 8:
+      case 'messages':
         return <SceneMessages />;
-      case 9:
+      case 'nari-studio':
         return <SceneNariStudio />;
-      case 10:
+      case 'finale':
         return <SceneFinale {...finale} />;
       default:
         return null;
@@ -122,13 +169,18 @@ export function TourStage({ finale }: Props) {
               : { width: frameW, height: Math.min(frameHActual, availableH - 16), borderRadius: radius.xl, ...shadows.float },
           ]}
         >
-          <Animated.View
-            key={sceneIndex}
-            style={[StyleSheet.absoluteFill, entryStyle]}
-            pointerEvents={interactive ? 'auto' : 'none'}
+          <SceneBoundary
+            resetKey={scene.id}
+            onSkip={() => clock.seekScene(clock.sceneIndex + 1)}
           >
-            {renderScene()}
-          </Animated.View>
+            <Animated.View
+              key={scene.id}
+              style={[StyleSheet.absoluteFill, entryStyle]}
+              pointerEvents={interactive ? 'auto' : 'none'}
+            >
+              {renderScene()}
+            </Animated.View>
+          </SceneBoundary>
           {/* Captions live inside the frame so they always sit above in-scene chrome. */}
           <TourCaptions />
         </View>
@@ -157,4 +209,23 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
   },
+  sceneFallback: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: space.x6,
+    gap: space.x2,
+    backgroundColor: colors.canvas,
+  },
+  sceneFallbackTitle: { color: colors.textPrimary, fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  sceneFallbackBody: { color: colors.textSecondary, fontSize: 13, textAlign: 'center' },
+  sceneFallbackBtn: {
+    marginTop: space.x3,
+    paddingHorizontal: space.x5,
+    paddingVertical: space.x2,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  sceneFallbackBtnLabel: { color: colors.textPrimary, fontSize: 13, fontWeight: '600' },
 });

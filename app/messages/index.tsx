@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Avatar } from '../../components/ui/Avatar';
 import { Button } from '../../components/ui/Button';
+import { Chip, ChipRow } from '../../components/ui/Chip';
 import { Screen, useListPadding } from '../../components/ui/Screen';
 import { ListSkeleton } from '../../components/ui/Skeleton';
 import { EmptyState, ErrorState } from '../../components/ui/States';
@@ -29,6 +30,7 @@ export default function MessagesInboxScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ kind: ReturnType<typeof toUiErrorKind>; message: string } | null>(null);
   const [query, setQuery] = useState('');
+  const [scope, setScope] = useState<'all' | 'unread'>('all');
 
   // The executive's primary conversation with Hallyu AI lives here, in Direct Messages — not in
   // the Admin Console. The staff profile is a normal peer, so the thread is a real DM thread.
@@ -77,11 +79,20 @@ export default function MessagesInboxScreen() {
 
   const filteredThreads = useMemo(() => {
     const q = query.trim().toLowerCase().replace(/^@/, '');
-    if (!q) return otherThreads;
-    return otherThreads.filter(
-      (t) => t.handle.toLowerCase().includes(q) || t.displayName.toLowerCase().includes(q),
+    const base = q
+      ? otherThreads.filter(
+          (t) => t.handle.toLowerCase().includes(q) || t.displayName.toLowerCase().includes(q),
+        )
+      : otherThreads;
+    const scoped = scope === 'unread' ? base.filter((t) => t.unreadCount > 0) : base;
+    // Unread first, then the freshest thread. A chat you owe an answer never sinks.
+    return [...scoped].sort(
+      (a, b) =>
+        (b.unreadCount > 0 ? 1 : 0) - (a.unreadCount > 0 ? 1 : 0) || b.lastAt.localeCompare(a.lastAt),
     );
-  }, [otherThreads, query]);
+  }, [otherThreads, query, scope]);
+
+  const unreadThreads = useMemo(() => otherThreads.filter((t) => t.unreadCount > 0).length, [otherThreads]);
 
   const directHandle = query.trim().replace(/^@/, '');
 
@@ -117,6 +128,17 @@ export default function MessagesInboxScreen() {
               autoCapitalize="none"
               autoCorrect={false}
             />
+            {!query.trim() ? (
+              <ChipRow>
+                <Chip label="All" size="sm" selected={scope === 'all'} onPress={() => setScope('all')} />
+                <Chip
+                  label={unreadThreads > 0 ? `Unread ${unreadThreads}` : 'Unread'}
+                  size="sm"
+                  selected={scope === 'unread'}
+                  onPress={() => setScope('unread')}
+                />
+              </ChipRow>
+            ) : null}
             {!query.trim() ? (
               <Pressable
                 onPress={() => {
@@ -248,8 +270,12 @@ export default function MessagesInboxScreen() {
           ) : (
             <EmptyState
               icon="paper-plane-outline"
-              title="No messages yet"
-              body="Tap a member above or share any drama, short, or review to kick off your first watch chat."
+              title={scope === 'unread' ? 'You are all caught up' : 'No messages yet'}
+              body={
+                scope === 'unread'
+                  ? 'Every conversation is read. New replies will land here first.'
+                  : 'Tap a member above or share any drama, short, or review to kick off your first watch chat.'
+              }
               actionLabel="Explore dramas"
               onAction={() => router.push('/(tabs)/explore')}
             />

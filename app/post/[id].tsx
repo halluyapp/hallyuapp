@@ -30,7 +30,14 @@ import { adoptLocal, adoptPostThread } from '../../lib/sync';
 import { track } from '../../lib/analytics';
 
 type Sort = 'top' | 'newest' | 'oldest';
-type Row = { key: string; comment: Comment; isReply: boolean; replyCount: number };
+type Row = {
+  key: string;
+  comment: Comment;
+  isReply: boolean;
+  replyCount: number;
+  /** Present on the "View N more replies" row instead of a real comment. */
+  more?: { parent: Comment; remaining: number };
+};
 
 /** Post detail — the full post, then one-level threaded comments with a sticky composer. */
 export default function PostDetail() {
@@ -49,6 +56,9 @@ export default function PostDetail() {
   const [spoiler, setSpoiler] = useState<SpoilerLevel>('none');
   const [spoilerSheet, setSpoilerSheet] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // Long reply threads start folded: three replies, then an explicit "view more". A post with
+  // 200 replies used to mount every row at once, which is the slow case on a weak phone.
+  const [openThreads, setOpenThreads] = useState<Record<string, boolean>>({});
   const [hydrating, setHydrating] = useState<boolean>(() => Boolean(!post && supabase && id));
   const inputRef = useRef<TextInput>(null);
   const listRef = useRef<FlatList<Row>>(null);
@@ -81,10 +91,21 @@ export default function PostDetail() {
     for (const c of sorted) {
       const replies = comments.filter((r) => r.parentId === c.id);
       out.push({ key: c.id, comment: c, isReply: false, replyCount: replies.length });
-      if (!collapsed[c.id]) for (const r of replies) out.push({ key: r.id, comment: r, isReply: true, replyCount: 0 });
+      if (collapsed[c.id]) continue;
+      const shown = openThreads[c.id] ? replies : replies.slice(0, 3);
+      for (const r of shown) out.push({ key: r.id, comment: r, isReply: true, replyCount: 0 });
+      if (replies.length > shown.length) {
+        out.push({
+          key: `${c.id}-more`,
+          comment: c,
+          isReply: true,
+          replyCount: 0,
+          more: { parent: c, remaining: replies.length - shown.length },
+        });
+      }
     }
     return out;
-  }, [comments, sort, collapsed]);
+  }, [comments, sort, collapsed, openThreads]);
 
   useEffect(() => {
     if (focus === 'comment') setTimeout(() => inputRef.current?.focus(), 350);
@@ -183,7 +204,31 @@ export default function PostDetail() {
           keyboardDismissMode="interactive"
           contentContainerStyle={[{ paddingBottom: space.x6 }, column]}
           onScrollToIndexFailed={() => {}}
-          renderItem={({ item: r }) => <CommentItem comment={r.comment} post={post} isReply={r.isReply} onReply={startReply} highlighted={r.key === commentId} replyCount={r.replyCount} onOpenThread={r.replyCount ? () => setCollapsed((c) => ({ ...c, [r.key]: !c[r.key] })) : undefined} />}
+          renderItem={({ item: r }) =>
+            r.more ? (
+              <Pressable
+                onPress={() => setOpenThreads((o) => ({ ...o, [r.more!.parent.id]: true }))}
+                style={styles.moreReplies}
+                accessibilityRole="button"
+                accessibilityLabel={`View ${r.more.remaining} more ${r.more.remaining === 1 ? 'reply' : 'replies'}`}
+              >
+                <Ionicons name="arrow-undo-outline" size={14} color={colors.accentText} />
+                <Text variant="caption" tone="accent">
+                  View {r.more.remaining} more {r.more.remaining === 1 ? 'reply' : 'replies'}
+                </Text>
+              </Pressable>
+            ) : (
+              <CommentItem
+                comment={r.comment}
+                post={post}
+                isReply={r.isReply}
+                onReply={startReply}
+                highlighted={r.key === commentId}
+                replyCount={r.replyCount}
+                onOpenThread={r.replyCount ? () => setCollapsed((c) => ({ ...c, [r.key]: !c[r.key] })) : undefined}
+              />
+            )
+          }
           ListEmptyComponent={<EmptyState compact icon="chatbubble-ellipses-outline" title="No comments yet" body={post.type === 'discussion' ? 'The author asked a question. Answer it.' : 'Be first. Kind, specific, spoiler-tagged if it needs it.'} actionLabel="Write a comment" onAction={() => require('comment', () => inputRef.current?.focus())} />}
         />
         {auth.status !== 'signedIn' ? (
@@ -249,6 +294,14 @@ export default function PostDetail() {
 }
 
 const styles = StyleSheet.create({
+  moreReplies: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginLeft: space.margin + 36 + space.x3,
+    paddingVertical: space.x2,
+    paddingHorizontal: space.margin,
+  },
   commentsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.margin, paddingVertical: space.x3, borderTopWidth: 1, borderTopColor: colors.borderSubtle },
   composer: { borderTopWidth: 1, borderTopColor: colors.borderSubtle, backgroundColor: colors.canvas, paddingHorizontal: space.margin, paddingTop: space.x2, flexDirection: 'column' },
   inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: space.x2 },

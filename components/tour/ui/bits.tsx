@@ -29,9 +29,12 @@ export function CueRing({ show, color = colors.accent }: { show: boolean; color?
   const reduce = useReduceMotion();
   const pulse = useRef(new Animated.Value(0)).current;
 
+  // ONE driver per value. This value is native-driven for its whole life, so it is never
+  // written with setValue() — mixing a JS write into a native node is what threw
+  // "Attempting to run JS driven animation on animated node" on Android and closed the tour.
   useEffect(() => {
     if (!show || reduce) {
-      pulse.setValue(0);
+      Animated.timing(pulse, { toValue: 0, duration: 120, useNativeDriver: true }).start();
       return;
     }
     const loop = Animated.loop(
@@ -41,7 +44,9 @@ export function CueRing({ show, color = colors.accent }: { show: boolean; color?
       ]),
     );
     loop.start();
-    return () => loop.stop();
+    return () => {
+      loop.stop();
+    };
   }, [show, reduce, pulse]);
 
   if (!show) return null;

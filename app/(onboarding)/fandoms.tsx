@@ -17,7 +17,7 @@ import { withAlpha } from '../../lib/motion';
 import { allDramas, useStore } from '../../lib/store';
 
 /**
- * Act 1 — Full-Art 2×2 World Portals + Inline Mood/Genre Selector.
+ * Act 1 — Full-Art World Portals (one card per industry) + Inline Mood/Genre Selector.
  * Combines world identity + genre taste into one lush visual screen so members reach poster swiping fast.
  */
 export default function FandomsStep() {
@@ -72,7 +72,7 @@ export default function FandomsStep() {
       step={1}
       eyebrow="ACT I · YOUR WORLDS"
       title="Step into your worlds."
-      subtitle="Pick one, two, or all four — your feed blends them seamlessly and badges your profile."
+      subtitle="Pick one, two, or every world you watch — your feed blends them and badges your profile."
       skippable={false}
       continueLabel={
         picked.length
@@ -176,7 +176,7 @@ export default function FandomsStep() {
         <Pressable onPress={selectAllWorlds} style={styles.allWorldsBtn} accessibilityRole="button">
           <Ionicons name="planet-outline" size={15} color={colors.accentText} />
           <Text variant="caption" tone="accent">
-            I watch across all 4 worlds — select them all
+            I watch across all {FANDOMS.length} worlds — select them all
           </Text>
         </Pressable>
       ) : null}

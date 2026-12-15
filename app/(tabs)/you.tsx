@@ -60,9 +60,9 @@ export default function You() {
                 </Pressable>
               ) : null}
               <IconButton icon="film-outline" label="Hallyu TV" onPress={() => router.push('/watch')} />
-              <IconButton icon="library-outline" label="Book shelf" onPress={() => router.push('/shelf')} />
-              <IconButton icon="tv-outline" label="Watchlist" onPress={() => router.push('/watchlist')} />
-              <IconButton icon="bookmark-outline" label="Saved posts" onPress={() => router.push('/saved')} />
+              {/* One way in to every personal shelf. Library joins diary, watchlist, book shelf,
+                  saved posts, collections and drafts, so the header stays short on phones. */}
+              <IconButton icon="library-outline" label="Library" onPress={() => router.push('/library')} />
               <IconButton icon="settings-outline" label="Settings" onPress={() => router.push('/settings')} />
             </>
           }

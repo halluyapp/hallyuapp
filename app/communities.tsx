@@ -27,6 +27,7 @@ export default function CommunitiesScreen() {
   const requireMember = useRequireMember();
   const { state, dispatch } = useApp();
   const [worldFilter, setWorldFilter] = useState<'all' | FandomId>('all');
+  const [view, setView] = useState<'all' | 'joined' | 'official'>('all');
   const [liveRooms, setLiveRooms] = useState<Community[]>([]);
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
@@ -74,8 +75,20 @@ export default function CommunitiesScreen() {
     for (const c of state.communities) merged.set(c.id, c);
     for (const c of liveRooms) merged.set(c.id, c);
     const list = [...merged.values()];
-    return worldFilter === 'all' ? list : list.filter((c) => c.fandom === worldFilter);
-  }, [state.communities, liveRooms, worldFilter]);
+    const byWorld = worldFilter === 'all' ? list : list.filter((c) => c.fandom === worldFilter);
+    const scoped =
+      view === 'joined'
+        ? byWorld.filter((c) => state.joinedCommunities.includes(c.id))
+        : view === 'official'
+          ? byWorld.filter((c) => c.isOfficial)
+          : byWorld;
+    // Rooms you already belong to come first, then the biggest rooms.
+    return [...scoped].sort(
+      (a, b) =>
+        Number(state.joinedCommunities.includes(b.id)) - Number(state.joinedCommunities.includes(a.id)) ||
+        b.memberCount - a.memberCount,
+    );
+  }, [state.communities, state.joinedCommunities, liveRooms, worldFilter, view]);
 
   const handleCreate = async () => {
     if (roomName.trim().length < 3 || creating) return;
@@ -122,7 +135,12 @@ export default function CommunitiesScreen() {
         />
       }
     >
-      <View style={{ paddingVertical: space.x2 }}>
+      <View style={{ paddingTop: space.x2, gap: space.x2 }}>
+        <ChipRow>
+          <Chip label="All rooms" size="sm" selected={view === 'all'} onPress={() => setView('all')} />
+          <Chip label="Joined" size="sm" selected={view === 'joined'} onPress={() => setView('joined')} />
+          <Chip label="Official" size="sm" selected={view === 'official'} onPress={() => setView('official')} />
+        </ChipRow>
         <ChipRow>
           <Chip label="All Worlds" size="sm" selected={worldFilter === 'all'} onPress={() => setWorldFilter('all')} />
           {FANDOMS.map((f) => (
@@ -146,10 +164,16 @@ export default function CommunitiesScreen() {
           !loading ? (
             <EmptyState
               icon="people-outline"
-              title="No fandom rooms yet"
-              body="Start a room for your favorite world, airing series, or late-night rewatch club."
-              actionLabel="Start a room"
-              onAction={() => requireMember('create a community room', () => setCreateOpen(true))}
+              title={view === 'joined' ? 'No rooms joined yet' : view === 'official' ? 'No official rooms yet' : 'No fandom rooms yet'}
+              body={
+                view === 'joined'
+                  ? 'Open any room and tap Join. Your rooms then sit at the top of this list.'
+                  : view === 'official'
+                    ? 'Hallyu has not opened an official room in this world yet.'
+                    : 'Start a room for your favorite world, airing series, or late-night rewatch club.'
+              }
+              actionLabel={view === 'all' ? 'Start a room' : undefined}
+              onAction={view === 'all' ? () => requireMember('create a community room', () => setCreateOpen(true)) : undefined}
             />
           ) : null
         }

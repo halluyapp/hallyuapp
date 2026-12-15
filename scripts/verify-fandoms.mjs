@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 const out = mkdtempSync(join(tmpdir(), 'hallyu-fandoms-'));
 try {
   execSync(`node node_modules/typescript/bin/tsc lib/fandoms.ts lib/model.ts --outDir ${out} --module esnext --target es2020 --moduleResolution bundler --skipLibCheck`, { stdio: 'inherit' });
-  const { FANDOMS, FANDOM_IDS, classifyWorldFormat, isValidWorldDrama, dramaFandom, dramaFormat, formatLabel, dramaLabel, inferFormat, isFilm, runtimeLabel, fandomLine, toFandoms, contentContext, inWorlds, fandomById } = await import(pathToFileURL(join(out, 'fandoms.js')).href);
+  const { FANDOMS, FANDOM_IDS, FEATURED_FANDOMS, HUBS, TROPES, hubById, classifyWorldFormat, isValidWorldDrama, dramaFandom, dramaFormat, formatLabel, dramaLabel, inferFormat, isFilm, runtimeLabel, fandomLine, toFandoms, contentContext, inWorlds, fandomById } = await import(pathToFileURL(join(out, 'fandoms.js')).href);
 
   let failures = 0;
   const ok = (name, cond) => {
@@ -32,16 +32,22 @@ try {
   ok('Chinese series → C-Drama', inferFormat({ media: 'tv', language: 'zh' }) === 'cdrama');
   ok('Cantonese counts as C-Drama', inferFormat({ media: 'tv', language: 'yue' }) === 'cdrama');
   ok('Japanese animated series → Anime', inferFormat({ media: 'tv', language: 'ja', genres: ['Animation', 'Fantasy'] }) === 'anime');
-  ok('Japanese live-action series rejected from Anime & Hollywood', classifyWorldFormat({ media: 'tv', language: 'ja', countries: ['JP'], genres: ['Comedy', 'Romance'] }) === null);
-  ok('Japanese live-action film rejected from Anime & Hollywood', classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Melodrama'] }) === null);
+  ok('Japanese live-action series → J-Drama (not Anime)', classifyWorldFormat({ media: 'tv', language: 'ja', countries: ['JP'], genres: ['Comedy', 'Romance'] }) === 'japanese-drama');
+  ok('Japanese animated film → Anime', classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Animation'] }) === 'anime');
   ok('US/JP English live-action film → Hollywood film', classifyWorldFormat({ media: 'movie', language: 'en', countries: ['US', 'JP'], genres: ['Action'] }) === 'hollywood-movie');
-  ok('Tamil / non-Western international film rejected from Hollywood', classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }) === null);
-  ok('Spanish series rejected from Hollywood', classifyWorldFormat({ media: 'tv', language: 'es', countries: ['ES'], genres: ['Crime'] }) === null);
-  ok('isValidWorldDrama rejects misclassified live-action anime row', isValidWorldDrama({ mediaType: 'tv', format: 'anime', originalLanguage: 'ja', region: 'JP', genres: ['Comedy', 'Romance'] }) === false);
+  ok('Tamil film → Indian (never Hollywood)', classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }) === 'indian-series');
+  ok('Spanish series → Latin', classifyWorldFormat({ media: 'tv', language: 'es', countries: ['ES'], genres: ['Crime'] }) === 'latin-drama');
+  ok('Thai series → Thai', inferFormat({ media: 'tv', language: 'th' }) === 'thai-drama');
+  ok('Filipino series → Pinoy', inferFormat({ media: 'tv', language: 'tl' }) === 'philippine-drama');
+  ok('Turkish series → Turkish', inferFormat({ media: 'tv', language: 'tr' }) === 'turkish-drama');
+  ok('French series → European', inferFormat({ media: 'tv', language: 'fr' }) === 'european-series');
+  ok('an unknown origin lands in Global, never dropped', inferFormat({ media: 'tv', language: 'xx' }) === 'intl-series');
+  ok('a film with no origin lands in Global film', inferFormat({ media: 'movie' }) === 'intl-movie');
+  ok('isValidWorldDrama accepts every real record (open catalog)', isValidWorldDrama({ mediaType: 'tv', format: 'anime', originalLanguage: 'ja', region: 'JP', genres: ['Comedy', 'Romance'] }) === true);
   ok('English film → Hollywood film', inferFormat({ media: 'movie', language: 'en' }) === 'hollywood-movie');
   ok('English series → Hollywood series', inferFormat({ media: 'tv', language: 'en' }) === 'hollywood-series');
-  ok('no language: film stays a film', inferFormat({ media: 'movie' }) === 'hollywood-movie');
-  ok('no language: series stays a series', inferFormat({ media: 'tv' }) === 'hollywood-series');
+  ok('no language: film keeps its film shape in Global', inferFormat({ media: 'movie' }) === 'intl-movie');
+  ok('no language: series keeps its series shape in Global', inferFormat({ media: 'tv' }) === 'intl-series');
 
   // ---- 2. The invariant: a world's own query infers back to that world -------------------------
   // Each world is read from TMDB with fixed parameters. Whatever those parameters select must be
@@ -88,8 +94,18 @@ try {
   ok('junk ids are dropped from a profile', toFandoms(['anime', 'nope', 7, null]).join(',') === 'anime');
   ok('order is stable, not insertion order', toFandoms(['anime', 'kdrama']).join(',') === 'kdrama,anime');
   ok('unknown id falls back to a real world', !!fandomById('nope').id);
-  ok('the four worlds are exactly four', FANDOM_IDS.length === 4);
+  ok('the catalog is open: at least 12 worlds', FANDOM_IDS.length >= 12);
   ok('every world has a flag, a tint and a query', FANDOMS.every((f) => f.flag && f.tint && f.queries.length > 0));
+  ok('home rails use a small featured set', FEATURED_FANDOMS.length >= 4 && FEATURED_FANDOMS.length < FANDOMS.length);
+
+  // ---- 7. BL is a hub and a trope, not a wall ------------------------------------------------
+  ok('Boys Love is a hub', HUBS.some((h) => h.id === 'bl'));
+  ok('the BL hub is findable by its label', hubById('Boys Love').id === 'bl');
+  ok('Boys Love is a trope', TROPES.includes('Boys Love'));
+  ok('BL is not a world', !FANDOM_IDS.includes('bl'));
+  ok('a Thai BL keeps the Thai world', inferFormat({ media: 'tv', language: 'th' }) === 'thai-drama');
+  ok('every hub explains itself', HUBS.every((h) => h.label && h.blurb && h.query));
+  ok('Every world maps to a real label', FANDOMS.every((f) => f.formats.every((x) => typeof formatLabel(x) === 'string' && formatLabel(x).length > 0)));
 
   console.log(failures ? `\n${failures} FANDOM CHECK(S) FAILED` : '\nALL FANDOM CHECKS PASSED');
   process.exitCode = failures ? 1 : 0;

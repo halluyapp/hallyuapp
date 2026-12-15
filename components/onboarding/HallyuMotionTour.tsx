@@ -17,7 +17,10 @@
  * interaction (typing, reactions, publishing, messaging) is simulated presentation state.
  */
 import React, { useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
+import { deviceTier } from '../../lib/deviceTier';
+import type { TourQuality } from '../tour/tourScript';
 import { TourControls } from '../tour/TourControls';
 import { TourStage } from '../tour/TourStage';
 import { useNarration } from '../tour/narration';
@@ -34,11 +37,23 @@ export interface HallyuMotionTourProps {
   onSignIn?: () => void;
 }
 
+/**
+ * Opening quality. Phones start on the short film, because a long animation on a 2 GB device is
+ * how the tour used to die. The chrome offers "Full film" at any time.
+ */
+function initialQuality(): TourQuality {
+  if (Platform.OS === 'web') return 'standard';
+  return deviceTier() === 'high' ? 'standard' : 'lite';
+}
+
 export function HallyuMotionTour(props: HallyuMotionTourProps) {
+  const [quality] = useState<TourQuality>(initialQuality);
   return (
-    <TourClockProvider>
-      <TourFilm {...props} />
-    </TourClockProvider>
+    <ErrorBoundary scope="Tour" silent={false} onReset={props.onClose}>
+      <TourClockProvider quality={quality}>
+        <TourFilm {...props} />
+      </TourClockProvider>
+    </ErrorBoundary>
   );
 }
 

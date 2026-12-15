@@ -6,16 +6,46 @@ import type { AppRole } from './roles';
 export type ID = string;
 
 /**
- * The entertainment worlds Hallyu unifies. One app, one community, four fandoms — never four apps.
- * A member can belong to one, several or all of them (see the "What are you into?" onboarding step).
+ * The entertainment worlds Hallyu unifies — now open to every drama industry.
+ * A member can belong to one, several or all of them (see the onboarding world picker).
+ * Boys Love is a hub and a trope, not a world: a Thai BL and a Korean BL keep their own world.
  */
-export type FandomId = 'kdrama' | 'cdrama' | 'anime' | 'hollywood';
+export type FandomId =
+  | 'kdrama'
+  | 'cdrama'
+  | 'anime'
+  | 'hollywood'
+  | 'thai'
+  | 'japanese'
+  | 'taiwanese'
+  | 'philippine'
+  | 'indian'
+  | 'turkish'
+  | 'latin'
+  | 'european'
+  | 'international';
 
 /** Which TMDB endpoint a record came from. */
 export type MediaType = 'tv' | 'movie';
 
 /** How a title actually is — used for labels, rails and section layout (a film has no episodes). */
-export type Format = 'kdrama' | 'cdrama' | 'anime' | 'hollywood-series' | 'hollywood-movie';
+export type Format =
+  | 'kdrama'
+  | 'cdrama'
+  | 'anime'
+  | 'hollywood-series'
+  | 'hollywood-movie'
+  | 'thai-drama'
+  | 'japanese-drama'
+  | 'taiwanese-drama'
+  | 'philippine-drama'
+  | 'indian-series'
+  | 'turkish-drama'
+  | 'latin-drama'
+  | 'european-series'
+  | 'european-movie'
+  | 'intl-series'
+  | 'intl-movie';
 
 export type SpoilerLevel = 'none' | 'episode' | 'season' | 'ending';
 export type SpoilerProtection = 'strict' | 'balanced' | 'off';
@@ -427,6 +457,12 @@ export const GENRES = [
   'Family',
   'Horror',
   'Sci-fi',
+  'Boys Love',
+  'Girls Love',
+  'School',
+  'Sports',
+  'Supernatural',
+  'Isekai',
 ] as const;
 
 export type Genre = (typeof GENRES)[number];

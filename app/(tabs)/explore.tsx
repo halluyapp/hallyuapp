@@ -28,7 +28,7 @@ import { formatDramaStatusLabel, getCatalogYears, isGenuinelyAiring } from '../.
 import { discoverCatalogTitles } from '../../lib/api/features';
 import { compact } from '../../lib/format';
 import { exploreWatchLinks } from '../../lib/whereToWatch';
-import { FANDOMS, fandomById } from '../../lib/fandoms';
+import { FANDOMS, HUBS, fandomById } from '../../lib/fandoms';
 import { haptic, Loadable, useApp, useCatalogHealth, useLayout, useLoad, useNetwork } from '../../lib/hooks';
 import { useToast } from '../../components/ui/Toast';
 import { Actor, Drama, FandomId, GENRES } from '../../lib/model';
@@ -45,8 +45,8 @@ function useDramas(run: (signal: AbortSignal) => Promise<Drama[]>, deps: unknown
 }
 
 /**
- * Explore — authoritative discovery across all four Hallyu worlds:
- * K-Dramas, C-Dramas, Anime, and Hollywood.
+ * Explore — authoritative discovery across every Hallyu world, from K-Dramas and Anime to
+ * Thai, Japanese, Taiwanese, Pinoy, Indian, Turkish, Latin, European and Global titles.
  */
 export default function Explore() {
   const router = useRouter();
@@ -328,6 +328,22 @@ export default function Explore() {
             contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
             renderItem={({ item: f }) => <Chip label={`${f.flag} ${f.short}`} onPress={() => router.push(`/world/${f.id}`)} />}
           />
+          {/* Hubs cross worlds. BL is the flagship: a Thai BL and a Korean BL both appear here,
+              and search carries the world label on every result. */}
+          <FlatList
+            horizontal
+            data={HUBS}
+            keyExtractor={(h) => h.id}
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
+            renderItem={({ item: h }) => (
+              <Chip
+                label={h.label}
+                tone={h.primary ? 'accent' : 'default'}
+                onPress={() => router.push(`/hub/${h.id}`)}
+              />
+            )}
+          />
           {quickTags.length > 0 ? (
             <FlatList
               horizontal
@@ -344,9 +360,9 @@ export default function Explore() {
 
         <View style={styles.section}>
           <SectionHeader
-            eyebrow="Fandoms"
-            title="Four worlds, one community"
-            subtitle="Hallyu shows you all four at once. Step into one when that is what you want."
+            eyebrow="Worlds"
+            title="Every world, one community"
+            subtitle="Every drama industry in one feed. Step into a world when that is what you want."
             actionLabel="Fandom rooms"
             onAction={() => router.push('/communities')}
           />
@@ -649,7 +665,9 @@ export default function Explore() {
 
         {rails.wall.length > 0 ? (
           <View style={styles.section}>
-            <SectionHeader eyebrow="Discover" title="The wall" subtitle="More standouts across all four worlds" />
+            <SectionHeader             eyebrow="Discover"
+            title="The wall"
+            subtitle="More standouts from every world" />
             <FlatList
               data={rails.wall}
               keyExtractor={(d) => d.id}

@@ -10,7 +10,6 @@ import { colors, radius, space } from '../../constants/theme';
 import { Text } from '../ui/Text';
 import { Wordmark } from '../ui/TopBar';
 import { useTourClock, useTourTick } from './tourClock';
-import { TOUR_SCENES } from './tourScript';
 
 interface Props {
   muted: boolean;
@@ -23,7 +22,7 @@ export function TourControls({ muted, onToggleMute, onClose }: Props) {
   useTourTick(6);
   const { width } = useWindowDimensions();
 
-  const { sceneIndex, playing, ended, getLocalMs, scene } = clock;
+  const { sceneIndex, playing, ended, getLocalMs, scene, scenes, quality, setQuality } = clock;
   const local = getLocalMs();
   const wide = width >= 420;
 
@@ -41,6 +40,28 @@ export function TourControls({ muted, onToggleMute, onClose }: Props) {
         </View>
 
         <View style={styles.actions}>
+          {quality !== 'full' ? (
+            <Pressable
+              onPress={() => setQuality('full')}
+              style={styles.skip}
+              accessibilityRole="button"
+              accessibilityLabel="Play the full film with every chapter"
+            >
+              <Ionicons name="film-outline" size={12} color={colors.textSecondary} />
+              <Text variant="label" tone="secondary">Full film</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => setQuality('lite')}
+              style={styles.skip}
+              accessibilityRole="button"
+              accessibilityLabel="Play the short film"
+            >
+              <Ionicons name="flash-outline" size={12} color={colors.textSecondary} />
+              <Text variant="label" tone="secondary">Short film</Text>
+            </Pressable>
+          )}
+
           <Pressable
             onPress={() => clock.skip()}
             style={styles.skip}
@@ -90,9 +111,9 @@ export function TourControls({ muted, onToggleMute, onClose }: Props) {
       {/* Row 2 — chapter progress */}
       <View
         style={styles.progressRow}
-        accessibilityLabel={`Scene ${sceneIndex + 1} of ${TOUR_SCENES.length}: ${scene.label}`}
+        accessibilityLabel={`Scene ${sceneIndex + 1} of ${scenes.length}: ${scene.label}`}
       >
-        {TOUR_SCENES.map((s, i) => {
+        {scenes.map((s, i) => {
           const fill = i < sceneIndex ? 1 : i > sceneIndex ? 0 : Math.min(1, Math.max(0, local / s.durationMs));
           // Display-only: the film never requires a manual scene tap to advance.
           return (
