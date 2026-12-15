@@ -2404,6 +2404,94 @@ async function checkAndConsumeApprovedAction(ctx, toolName, input) {
 }
 var MEMBER_FIELDS = "id,handle,display_name,bio,worlds,verified,role,account_status,follower_count,following_count,post_count,comment_count,is_ai,created_at";
 var handlers = {
+  // ── Hallyu Awards (spec §14): controlled, auditable, draft-only writes ─────────────────────
+  "awards.status": async (ctx, input) => {
+    const slug = typeof input.edition_slug === "string" ? input.edition_slug : null;
+    const catId = typeof input.category_id === "string" ? input.category_id : null;
+    let query = ctx.admin.from("award_editions").select("id, slug, title, year, status, opens_at, closes_at, timezone");
+    if (slug) query = query.eq("slug", slug);
+    const { data: editions, error } = await query.order("year", { ascending: false }).limit(1);
+    if (error) return fail("status_read_failed", error.message);
+    const edition = editions?.[0] ?? null;
+    let categories = [];
+    if (edition) {
+      const { data: cats, error: cErr } = await ctx.admin.from("award_categories").select("id, title, status, opens_at, closes_at, votes_visible, program:award_programs!inner(slug, title, edition_id)").eq("program.edition_id", edition.id).neq("status", "draft");
+      if (cErr) return fail("status_read_failed", cErr.message);
+      categories = cats ?? [];
+    }
+    let category = null;
+    if (catId) {
+      const { data: cat, error: catErr } = await ctx.admin.from("award_categories").select("id, title, status, opens_at, closes_at, votes_visible, allow_vote_edit").eq("id", catId).maybeSingle();
+      if (catErr) return fail("status_read_failed", catErr.message);
+      category = cat;
+    }
+    return {
+      ok: true,
+      data: { edition, categories, category, timezone: "Africa/Lagos", note: "Campaign times display in WAT; storage is UTC." }
+    };
+  },
+  "awards.summarize_votes": async (ctx, input) => {
+    const id = typeof input.category_id === "string" ? input.category_id : "";
+    if (!id) return fail("invalid_arguments", "category_id is required");
+    const { data, error } = await ctx.admin.rpc("award_category_standings", { p_category: id });
+    if (error) return fail("standings_failed", error.message);
+    const standings = data ?? [];
+    return {
+      ok: true,
+      data: {
+        category_id: id,
+        total_votes: standings.reduce((sum, row) => sum + Number(row.votes ?? 0), 0),
+        standings,
+        note: "Figures derive from trusted award_votes rows only."
+      }
+    };
+  },
+  "awards.draft_announcement": async (ctx, input) => {
+    const type = typeof input.type === "string" ? input.type : "";
+    const title = typeof input.title === "string" ? input.title : "";
+    const body = typeof input.body === "string" ? input.body : "";
+    const allowed = ["campaign", "deadline", "extension", "results", "winner", "custom"];
+    if (!allowed.includes(type)) return fail("invalid_arguments", `type must be one of ${allowed.join(", ")}`);
+    if (title.trim().length < 3 || title.length > 160) return fail("invalid_arguments", "title must be 3-160 characters");
+    if (body.trim().length < 10 || body.length > 4e3) return fail("invalid_arguments", "body must be 10-4000 characters");
+    const { data, error } = await ctx.admin.from("award_announcements").insert({
+      type,
+      title: title.trim(),
+      body: body.trim(),
+      category_id: typeof input.category_id === "string" ? input.category_id : null,
+      status: "draft",
+      created_by: null
+    }).select("id, type, title, status, created_at").limit(1).maybeSingle();
+    if (error) return fail("draft_save_failed", error.message);
+    return {
+      ok: true,
+      data: { announcement: data, note: "Saved as draft only \u2014 sending requires human approval and verified source data." }
+    };
+  },
+  "awards.card_request": async (ctx, input) => {
+    const subjectType = typeof input.subject_type === "string" ? input.subject_type : "";
+    const subjectId = typeof input.subject_id === "string" ? input.subject_id : "";
+    const template = typeof input.template === "string" ? input.template : "";
+    const allowed = ["campaign", "program", "category", "nominee", "result"];
+    if (!allowed.includes(subjectType)) return fail("invalid_arguments", `subject_type must be one of ${allowed.join(", ")}`);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(subjectId)) {
+      return fail("invalid_arguments", "subject_id must be a uuid");
+    }
+    if (template.trim().length < 3 || template.length > 60) return fail("invalid_arguments", "template must be 3-60 characters");
+    const { data, error } = await ctx.admin.from("award_share_assets").insert({
+      subject_type: subjectType,
+      subject_id: subjectId,
+      template: template.trim(),
+      variant: input.variant === "square" ? "square" : "portrait",
+      status: "draft",
+      created_by: null
+    }).select("id, subject_type, template, variant, status, created_at").limit(1).maybeSingle();
+    if (error) return fail("card_request_failed", error.message);
+    return {
+      ok: true,
+      data: { asset: data, note: "Draft asset recorded \u2014 publishing the card requires human approval. No image URL was invented." }
+    };
+  },
   "task.plan": async (ctx, input) => {
     const check = validateExecutionPlan({
       goal: input.goal,

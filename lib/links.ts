@@ -86,6 +86,31 @@ export function buildWebUrl(routePath: string): string {
 
 export const buildHallyuUrl = buildWebUrl;
 
+/**
+ * Canonical production web origin (spec §17). ONE central configuration for every externally
+ * visible Hallyu URL: the configured `EXPO_PUBLIC_CANONICAL_ORIGIN` (the actual deployed domain)
+ * wins; otherwise the repository's canonical GitHub Pages web target. Never hand-assemble
+ * public URLs — build them through `canonicalUrl()` / `awardsUrl()`.
+ */
+export function canonicalOrigin(): string {
+  const configured = (process.env.EXPO_PUBLIC_CANONICAL_ORIGIN ?? '').trim().replace(/\/+$/, '');
+  return configured || PRODUCTION_WEB_ORIGIN;
+}
+
+/** Absolute URL for a path on the canonical web origin (base path applies to the legacy host only). */
+export function canonicalUrl(path: string): string {
+  const origin = canonicalOrigin();
+  const basePath = origin === PRODUCTION_WEB_ORIGIN ? PRODUCTION_WEB_BASE_PATH : '';
+  const p = path.startsWith('/') ? path : `/${path}`;
+  return `${origin}${basePath}${p}`.replace(/([^:])\/{2,}/g, '$1/');
+}
+
+/** Canonical URL for any Hallyu Awards screen (deep links, social cards, in-app shares — spec §11.1/§17). */
+export function awardsUrl(path: string): string {
+  const p = path.startsWith('/awards') ? path : `/awards${path.startsWith('/') ? path : `/${path}`}`;
+  return canonicalUrl(p);
+}
+
 export const sharePostUrl = (postId: string) => buildWebUrl(`/post/${encodeURIComponent(postId)}`);
 export const shareUserUrl = (handle: string) =>
   buildWebUrl(`/u/${encodeURIComponent(handle.replace(/^@/, ''))}`);

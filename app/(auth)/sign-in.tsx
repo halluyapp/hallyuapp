@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { resumePendingVoteAfterAuth } from '../../lib/api/awards';
 import React, { useState } from 'react';
 import { View } from 'react-native';
 import { Button } from '../../components/ui/Button';
@@ -32,6 +33,7 @@ export default function SignIn() {
     setError(null);
     try {
       await auth.signIn(email, password);
+      if (resumePendingVoteAfterAuth(router)) return;
       router.replace('/');
     } catch (e) {
       const err = e instanceof AuthError ? e : new AuthError('unknown', e instanceof Error ? e.message : 'Sign-in failed — try again.');

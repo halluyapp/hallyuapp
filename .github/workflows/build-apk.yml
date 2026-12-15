@@ -157,6 +157,19 @@ jobs:
           echo "size=$SIZE" >> "$GITHUB_OUTPUT"
           echo "Universal APK v$VERSION_NAME ($VERSION_CODE) — sha256 $SHA256, $SIZE bytes"
 
+      - name: Enforce 49 MiB APK size budget (fail fast, annotate)
+        run: |
+          SIZE="${{ steps.meta.outputs.size }}"
+          BUDGET=$((49 * 1024 * 1024))
+          echo "APK size: $SIZE bytes (hard budget $BUDGET bytes)"
+          echo "::notice title=APK size measurement::$SIZE bytes — hard budget $BUDGET bytes"
+          if [ "$SIZE" -gt "$BUDGET" ]; then
+            echo "::error title=APK over 49 MiB::Built APK is $SIZE bytes, which exceeds the 49 MiB hard budget. Investigate bundle/package growth before release."
+            exit 1
+          fi
+          echo "APK size OK — headroom $((BUDGET - SIZE)) bytes"
+        shell: bash
+
       - name: Publish to the backend (signed upload URL + registration through the gateway)
         env:
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}

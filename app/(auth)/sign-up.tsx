@@ -1,4 +1,5 @@
 import { useRouter } from 'expo-router';
+import { resumePendingVoteAfterAuth } from '../../lib/api/awards';
 import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Button } from '../../components/ui/Button';
@@ -45,6 +46,7 @@ export default function SignUp() {
       if (outcome === 'verify') {
         router.replace({ pathname: '/(auth)/verify', params: { email: email.trim().toLowerCase() } });
       } else {
+        if (resumePendingVoteAfterAuth(router)) return;
         router.replace('/');
       }
     } catch (e) {

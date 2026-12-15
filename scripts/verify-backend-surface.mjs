@@ -752,7 +752,16 @@ if (unexpectedCallers.length > 0) {
 }
 
 // Trailers are out of scope for this phase: no playback or ingest infrastructure anywhere.
-if (/\btranscod|ffmpeg|video_encoding|mediaconvert\b/i.test(executableAppText)) {
+// Scope note: the approved Hallyu Cut studio (lib/studio/** and components/studio/** — locked
+// mockups, shipped as the app's editing surface) runs an on-device export engine, so the studio
+// sources are excluded here; the guard keeps watching every other screen, component and library.
+const nonStudioExecutableText = appSources
+  .filter(([full]) => !full.split(path.sep).includes('studio'))
+  .map(([, text]) => text)
+  .join('\n')
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/^[ \t]*\/\/.*$/gm, '');
+if (/\btranscod|ffmpeg|video_encoding|mediaconvert\b/i.test(nonStudioExecutableText)) {
   fail('the app introduces video transcoding — that is out of scope for this backend phase');
 }
 

@@ -4594,6 +4594,429 @@ export type Database = {
         };
         Relationships: [];
       };
+      award_editions: {
+        Row: {
+          id: string;
+          slug: string;
+          title: string;
+          year: number;
+          status: Database['public']['Enums']['award_edition_status'];
+          opens_at: string | null;
+          closes_at: string | null;
+          timezone: string;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          slug: string;
+          title: string;
+          year: number;
+          status?: Database['public']['Enums']['award_edition_status'];
+          opens_at?: string | null;
+          closes_at?: string | null;
+          timezone?: string;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          slug?: string;
+          title?: string;
+          year?: number;
+          status?: Database['public']['Enums']['award_edition_status'];
+          opens_at?: string | null;
+          closes_at?: string | null;
+          timezone?: string;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      award_programs: {
+        Row: {
+          id: string;
+          edition_id: string;
+          family: Database['public']['Enums']['award_program_family'];
+          slug: string;
+          title: string;
+          world_scope: string | null;
+          description: string | null;
+          sort: number;
+          enabled: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          edition_id: string;
+          family: Database['public']['Enums']['award_program_family'];
+          slug: string;
+          title: string;
+          world_scope?: string | null;
+          description?: string | null;
+          sort?: number;
+          enabled?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          edition_id?: string;
+          family?: Database['public']['Enums']['award_program_family'];
+          slug?: string;
+          title?: string;
+          world_scope?: string | null;
+          description?: string | null;
+          sort?: number;
+          enabled?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      award_categories: {
+        Row: {
+          id: string;
+          program_id: string;
+          slug: string;
+          title: string;
+          description: string | null;
+          scope: string | null;
+          nominee_kind: Database['public']['Enums']['award_nominee_kind'];
+          nominee_limit: number;
+          votes_visible: boolean;
+          allow_vote_edit: boolean;
+          tie_rule: string;
+          status: Database['public']['Enums']['award_category_status'];
+          opens_at: string | null;
+          closes_at: string | null;
+          share_cards: string[];
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          program_id: string;
+          slug: string;
+          title: string;
+          description?: string | null;
+          scope?: string | null;
+          nominee_kind?: Database['public']['Enums']['award_nominee_kind'];
+          nominee_limit?: number;
+          votes_visible?: boolean;
+          allow_vote_edit?: boolean;
+          tie_rule?: string;
+          status?: Database['public']['Enums']['award_category_status'];
+          opens_at?: string | null;
+          closes_at?: string | null;
+          share_cards?: string[];
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          program_id?: string;
+          slug?: string;
+          title?: string;
+          description?: string | null;
+          scope?: string | null;
+          nominee_kind?: Database['public']['Enums']['award_nominee_kind'];
+          nominee_limit?: number;
+          votes_visible?: boolean;
+          allow_vote_edit?: boolean;
+          tie_rule?: string;
+          status?: Database['public']['Enums']['award_category_status'];
+          opens_at?: string | null;
+          closes_at?: string | null;
+          share_cards?: string[];
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      award_nominees: {
+        Row: {
+          id: string;
+          category_id: string;
+          kind: Database['public']['Enums']['award_nominee_kind'];
+          display_name: string;
+          subtitle: string | null;
+          editorial: string | null;
+          tmdb_id: number | null;
+          tmdb_media_type: string | null;
+          image_path: string | null;
+          sort: number;
+          external_ref: string | null;
+          archived: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          category_id: string;
+          kind?: Database['public']['Enums']['award_nominee_kind'];
+          display_name: string;
+          subtitle?: string | null;
+          editorial?: string | null;
+          tmdb_id?: number | null;
+          tmdb_media_type?: string | null;
+          image_path?: string | null;
+          sort?: number;
+          external_ref?: string | null;
+          archived?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          category_id?: string;
+          kind?: Database['public']['Enums']['award_nominee_kind'];
+          display_name?: string;
+          subtitle?: string | null;
+          editorial?: string | null;
+          tmdb_id?: number | null;
+          tmdb_media_type?: string | null;
+          image_path?: string | null;
+          sort?: number;
+          external_ref?: string | null;
+          archived?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      award_votes: {
+        Row: {
+          id: string;
+          category_id: string;
+          nominee_id: string;
+          voter_id: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          category_id: string;
+          nominee_id: string;
+          voter_id: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          category_id?: string;
+          nominee_id?: string;
+          voter_id?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      award_results: {
+        Row: {
+          id: string;
+          category_id: string;
+          winner_nominee_id: string;
+          runner_up_1_id: string | null;
+          runner_up_2_id: string | null;
+          total_votes: number;
+          final_counts: Json;
+          tie_note: string | null;
+          verified_by: string | null;
+          published_by: string | null;
+          published_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          category_id: string;
+          winner_nominee_id: string;
+          runner_up_1_id?: string | null;
+          runner_up_2_id?: string | null;
+          total_votes?: number;
+          final_counts?: Json;
+          tie_note?: string | null;
+          verified_by?: string | null;
+          published_by?: string | null;
+          published_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          category_id?: string;
+          winner_nominee_id?: string;
+          runner_up_1_id?: string | null;
+          runner_up_2_id?: string | null;
+          total_votes?: number;
+          final_counts?: Json;
+          tie_note?: string | null;
+          verified_by?: string | null;
+          published_by?: string | null;
+          published_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      award_recognitions: {
+        Row: {
+          id: string;
+          result_id: string;
+          edition_id: string;
+          category_id: string;
+          winner_nominee_id: string;
+          kind: string;
+          emblem: string;
+          metadata: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          result_id: string;
+          edition_id: string;
+          category_id: string;
+          winner_nominee_id: string;
+          kind?: string;
+          emblem?: string;
+          metadata?: Json;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          result_id?: string;
+          edition_id?: string;
+          category_id?: string;
+          winner_nominee_id?: string;
+          kind?: string;
+          emblem?: string;
+          metadata?: Json;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      award_announcements: {
+        Row: {
+          id: string;
+          edition_id: string | null;
+          category_id: string | null;
+          type: string;
+          title: string;
+          body: string;
+          status: string;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          edition_id?: string | null;
+          category_id?: string | null;
+          type: string;
+          title: string;
+          body: string;
+          status?: string;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          edition_id?: string | null;
+          category_id?: string | null;
+          type?: string;
+          title?: string;
+          body?: string;
+          status?: string;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      award_share_assets: {
+        Row: {
+          id: string;
+          subject_type: string;
+          subject_id: string;
+          template: string;
+          variant: string;
+          url: string | null;
+          qr_url: string | null;
+          status: string;
+          created_by: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          subject_type: string;
+          subject_id: string;
+          template: string;
+          variant: string;
+          url?: string | null;
+          qr_url?: string | null;
+          status?: string;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          subject_type?: string;
+          subject_id?: string;
+          template?: string;
+          variant?: string;
+          url?: string | null;
+          qr_url?: string | null;
+          status?: string;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      award_audit_logs: {
+        Row: {
+          id: string;
+          actor_id: string | null;
+          actor_kind: string;
+          action: string;
+          subject_type: string | null;
+          subject_id: string | null;
+          before: Json | null;
+          after: Json | null;
+          reason: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          actor_id?: string | null;
+          actor_kind?: string;
+          action: string;
+          subject_type?: string | null;
+          subject_id?: string | null;
+          before?: Json | null;
+          after?: Json | null;
+          reason?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          actor_id?: string | null;
+          actor_kind?: string;
+          action?: string;
+          subject_type?: string | null;
+          subject_id?: string | null;
+          before?: Json | null;
+          after?: Json | null;
+          reason?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
       operator_tool: {
         Row: {
           risk_class: string;
@@ -5692,6 +6115,10 @@ export type Database = {
     Enums: {
       account_status: 'active' | 'suspended' | 'deleted';
       autoplay_mode: 'always' | 'wifi' | 'never';
+      award_category_status: 'draft' | 'scheduled' | 'open' | 'closed' | 'verifying' | 'published' | 'archived';
+      award_edition_status: 'draft' | 'scheduled' | 'open' | 'closing_soon' | 'closed' | 'verifying' | 'published' | 'archived';
+      award_nominee_kind: 'title' | 'person' | 'character' | 'production' | 'soundtrack' | 'other';
+      award_program_family: 'monthly' | 'annual' | 'fans_choice';
       catalog_lifecycle: 'airing' | 'upcoming' | 'recent' | 'classic' | 'unavailable';
       content_state: 'active' | 'deleted' | 'hidden';
       delivery_status: 'queued' | 'sending' | 'sent' | 'failed' | 'invalid_token' | 'skipped';
