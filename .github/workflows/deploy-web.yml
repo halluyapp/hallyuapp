@@ -111,6 +111,7 @@ jobs:
       - name: Export & stamp GitHub Pages bundle (/hallyuapp) + clean root bundle
         env:
           GITHUB_REPOSITORY_OWNER: "${{ github.repository_owner }}"
+          EXPO_PUBLIC_CANONICAL_ORIGIN: "https://hallyuapp.vercel.app"
         run: |
           set -euo pipefail
           EXPO_PUBLIC_BASE_PATH="/${{ github.event.repository.name }}" \

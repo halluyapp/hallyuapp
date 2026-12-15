@@ -19,9 +19,8 @@ const indexPath = path.join(distDir, 'index.html');
 const basePath = (process.env.EXPO_PUBLIC_BASE_PATH || '').trim().replace(/\/$/, '');
 const assetPrefix = basePath || '';
 const ghOwner = (process.env.GITHUB_REPOSITORY_OWNER || 'halluyapp').trim().toLowerCase();
-const canonicalSiteUrl = basePath
-  ? `https://${ghOwner}.github.io${basePath}`
-  : 'https://halluyapp.github.io/hallyuapp';
+const canonicalSiteUrl = (process.env.EXPO_PUBLIC_CANONICAL_ORIGIN || '').trim().replace(/\/+$/, '')
+  || (basePath ? `https://${ghOwner}.github.io${basePath}` : 'https://halluyapp.github.io/hallyuapp');
 
 function readGitValue(cmd, fallback = 'unknown') {
   try {
