@@ -24,7 +24,18 @@ export type AnalyticsEvent =
   | 'search.query'
   | 'catalog.import'
   | 'error.boundary'
-  | 'error.async';
+  | 'error.async'
+  // Hallyu Awards (spec §5/§9/§11)
+  | 'awards.visit'
+  | 'awards.program_visit'
+  | 'awards.category_visit'
+  | 'awards.nominee_visit'
+  | 'awards.winner_visit'
+  | 'awards.vote_click'
+  | 'awards.auth_gate'
+  | 'awards.vote_success'
+  | 'awards.share'
+  | 'awards.admin_action';
 
 export interface AnalyticsSink {
   track(event: AnalyticsEvent, props?: Record<string, unknown>): void;

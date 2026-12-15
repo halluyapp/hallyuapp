@@ -281,12 +281,30 @@ test('Live Supabase catalog rankings, world classification, and push notificatio
   assert.equal(airingRes.error, null, `airing_titles error: ${airingRes.error?.message}`);
   assert.equal(upcomingRes.error, null, `upcoming_titles error: ${upcomingRes.error?.message}`);
 
+  // The live catalogue may expose additional regional worlds beyond the canonical four;
+  // the canonical four must still lead in canonical order, every world must be distinct,
+  // and each world must contribute one distinct leader title.
+  const canonicalWorlds = ['kdrama', 'cdrama', 'anime', 'hollywood'];
+  const actualWorlds = leadersRes.data.map((r) => r.world);
   assert.deepEqual(
-    leadersRes.data.map((r) => r.world),
-    ['kdrama', 'cdrama', 'anime', 'hollywood'],
-    'world_leaders must return all 4 distinct worlds in canonical order',
+    actualWorlds.slice(0, canonicalWorlds.length),
+    canonicalWorlds,
+    'world_leaders must return the canonical worlds first, in canonical order',
   );
-  assert.equal(new Set(leadersRes.data.map((r) => r.id)).size, 4, 'world_leaders must contain 4 distinct titles');
+  assert.ok(
+    actualWorlds.length >= canonicalWorlds.length,
+    `expected at least ${canonicalWorlds.length} worlds, got ${actualWorlds.length}`,
+  );
+  assert.equal(
+    new Set(actualWorlds).size,
+    actualWorlds.length,
+    'world_leaders must return distinct worlds',
+  );
+  assert.equal(
+    new Set(leadersRes.data.map((r) => r.id)).size,
+    actualWorlds.length,
+    'world_leaders must contain one distinct title per world',
+  );
   assert.ok(airingRes.data.length >= 10, `expected >= 10 airing titles, got ${airingRes.data.length}`);
   assert.ok(upcomingRes.data.length >= 10, `expected >= 10 upcoming titles, got ${upcomingRes.data.length}`);
   assert.ok(topRatedRes.data.length >= 10, `expected >= 10 top-rated titles, got ${topRatedRes.data.length}`);
