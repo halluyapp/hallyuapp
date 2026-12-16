@@ -24,22 +24,24 @@ function UserRowBase({ user, reason, style, showFollow = true, right }: UserRowP
   const router = useRouter();
   const { me } = useApp();
   return (
-    <Tap onPress={() => router.push(`/user/${user.handle}`)} accessibilityRole="button" accessibilityLabel={`${user.displayName}, @${user.handle}`} style={[styles.row, style]}>
-      <Avatar uri={user.avatarUrl} name={user.displayName} size="md" />
-      <View style={{ flex: 1 }}>
-        <View style={styles.name}>
-          <Text variant="titleSmall" numberOfLines={1}>
-            {user.displayName}
+    <View style={[styles.row, style]}>
+      <Tap onPress={() => router.push(`/user/${user.handle}`)} accessibilityRole="button" accessibilityLabel={`${user.displayName}, @${user.handle}`} style={styles.rowMain}>
+        <Avatar uri={user.avatarUrl} name={user.displayName} size="md" />
+        <View style={{ flex: 1 }}>
+          <View style={styles.name}>
+            <Text variant="titleSmall" numberOfLines={1}>
+              {user.displayName}
+            </Text>
+            <VerificationSeal tier={user.verificationTier} verified={user.verified} size={15} />
+            {user.isPrivate ? <Ionicons name="lock-closed" size={12} color={colors.textTertiary} /> : null}
+          </View>
+          <Text variant="caption" tone="secondary" numberOfLines={1}>
+            {reason ?? `@${user.handle} · ${compact(user.followers)} followers`}
           </Text>
-          <VerificationSeal tier={user.verificationTier} verified={user.verified} size={15} />
-          {user.isPrivate ? <Ionicons name="lock-closed" size={12} color={colors.textTertiary} /> : null}
         </View>
-        <Text variant="caption" tone="secondary" numberOfLines={1}>
-          {reason ?? `@${user.handle} · ${compact(user.followers)} followers`}
-        </Text>
-      </View>
+      </Tap>
       {right ?? (showFollow && user.id !== me.id ? <FollowButton kind="users" id={user.id} name={user.displayName} /> : null)}
-    </Tap>
+    </View>
   );
 }
 
@@ -67,6 +69,7 @@ export function UserCard({ user, reason }: { user: User; reason?: string }) {
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: space.x3, paddingVertical: space.x2 },
+  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.x3 },
   name: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   card: { width: 156, backgroundColor: colors.surface1, borderRadius: 16, padding: space.x4, alignItems: 'stretch' },
 });

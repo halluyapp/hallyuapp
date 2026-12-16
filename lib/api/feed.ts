@@ -5,7 +5,7 @@
  * The store (lib/store.tsx) stays the cache every screen renders from; lib/sync.ts adopts these
  * server results into it on sign-in, on public cold start, and when screens pull to refresh.
  */
-import { fandomById } from '../fandoms';
+import { fandomById, reconcileWorldFormat, worldToFormat } from '../fandoms';
 import type {
   Collection,
   Comment,
@@ -143,15 +143,11 @@ interface ServerProfileRow {
 
 export function serverTitleToDrama(row: ServerTitleRow): Drama {
   const mediaType = row.media_type ?? 'tv';
-  const format: Drama['format'] =
-    row.world === 'kdrama' || row.world === 'cdrama' || row.world === 'anime'
-      ? row.world
-      : mediaType === 'movie'
-        ? 'hollywood-movie'
-        : 'hollywood-series';
+  const format = worldToFormat(row.world, mediaType);
   const rawStatus = row.status ?? 'completed';
-  const status: Drama['status'] = rawStatus === 'airing' || rawStatus === 'upcoming' ? rawStatus : 'completed';
-  return {
+  const status: Drama['status'] =
+    rawStatus === 'airing' || rawStatus === 'upcoming' || rawStatus === 'canceled' ? rawStatus : 'completed';
+  return reconcileWorldFormat({
     id: mediaType === 'movie' ? `tmdb-movie-${row.external_id}` : `tmdb-${row.external_id}`,
     title: row.title,
     originalTitle: row.original_title ?? undefined,
@@ -180,7 +176,7 @@ export function serverTitleToDrama(row: ServerTitleRow): Drama {
     nextEpisodeAt: row.next_episode_at ?? undefined,
     followerCount: Math.round(row.follower_count ?? 0),
     provider: { name: 'tmdb', id: Number(row.external_id), mediaType },
-  };
+  });
 }
 
 let guestCatalogAt = 0;

@@ -17,17 +17,18 @@ import { ShortsRail } from '../../components/feed/ShortCard';
 import { useTabBarMotion } from '../../components/navigation/TabBarMotion';
 import { UserCard } from '../../components/people/UserRow';
 import { Button } from '../../components/ui/Button';
-import { Chip } from '../../components/ui/Chip';
 import { CoachMarks } from '../../components/ui/CoachMarks';
 import { IconButton } from '../../components/ui/IconButton';
 import { useRefresh } from '../../components/ui/Refresh';
 import { Screen, useColumn, useListPadding } from '../../components/ui/Screen';
 import { SectionHeader } from '../../components/ui/Section';
 import { Segmented } from '../../components/ui/Segmented';
+import { Sheet } from '../../components/ui/Sheet';
 import { PostSkeleton } from '../../components/ui/Skeleton';
 import { EmptyState, InlineNotice } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { LiveIndicator, TopBar, Wordmark } from '../../components/ui/TopBar';
+import { useToast } from '../../components/ui/Toast';
 import { WebAppInstallBanner } from '../../components/web/WebAppInstallBanner';
 import { SeasonalHero } from '../../components/seasonal/SeasonalHero';
 import { Snowfall } from '../../components/seasonal/Snowfall';
@@ -38,22 +39,27 @@ import { fetchConversations, fetchHallyuEvents, type HallyuLiveEvent, subscribeD
 import { fetchHomeDiscovery } from '../../lib/api/homeDiscovery';
 import { useAuth } from '../../lib/auth';
 import { catalog } from '../../lib/catalog';
-import { FANDOMS, formatFandomOf } from '../../lib/fandoms';
+import { FANDOMS, fandomById, isFandomId } from '../../lib/fandoms';
 import { haptic, useApp, useBackendHealth, useLayout, useLoad, useReduceMotion } from '../../lib/hooks';
 import { feedSnapshotEqual, type FeedSnapshotItem } from '../../lib/feedSnapshot';
 import { useI18n } from '../../lib/i18n';
 import { useInteractionGate } from '../../lib/interactive';
-import { FandomId, Post } from '../../lib/model';
+import { Post } from '../../lib/model';
 import {
+  HOME_FEED_CATEGORIES,
+  type HomeFeedFilterKey,
   airingEpisodes,
   anchorDrama,
   following,
   forYou,
+  homeFeedFilterLabel,
+  isSnoozeActive,
+  matchesHomeFeedFilter,
   recommendedPeople,
   shorts,
   trendingDiscussions,
 } from '../../lib/selectors';
-import { getState } from '../../lib/store';
+import { type FeedSnooze, getState } from '../../lib/store';
 import { onTabReTap } from '../../lib/tabEvents';
 import { adoptLocal, loadMoreSocialFeed, refreshSocialFeed } from '../../lib/sync';
 
@@ -66,12 +72,15 @@ type Row =
 
 type FeedItem = FeedSnapshotItem<Post>;
 
-const UNIVERSE_TINT: Partial<Record<FandomId, string>> = {
-  kdrama: '#FF2D55',
-  cdrama: '#10B981',
-  anime: '#8B5CF6',
-  hollywood: '#F59E0B',
-};
+function formatSnoozeRemaining(until: string | null): string {
+  if (!until) return 'Muted';
+  const diffMs = Date.parse(until) - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return 'Expired';
+  const hours = Math.ceil(diffMs / 3_600_000);
+  if (hours <= 24) return `${hours}h left`;
+  const days = Math.ceil(diffMs / 86_400_000);
+  return `${days}d left`;
+}
 
 /**
  * Home — Pure Social-First Timeline.
@@ -97,12 +106,15 @@ function Home() {
   const router = useRouter();
   const tabBar = useTabBarMotion();
   const auth = useAuth();
+  const toast = useToast();
   const { t } = useI18n();
   const [unreadDmCount, setUnreadDmCount] = useState(0);
   const [featuredEvent, setFeaturedEvent] = useState<HallyuLiveEvent | null>(null);
-  const { state, getDrama } = useApp();
+  const { state, dispatch, getDrama } = useApp();
   const [tab, setTab] = useState<'forYou' | 'following'>('forYou');
-  const [universe, setUniverse] = useState<FandomId | 'all'>('all');
+  const [feedFilter, setFeedFilter] = useState<HomeFeedFilterKey>('all');
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [snoozePickerTarget, setSnoozePickerTarget] = useState<string | null>(null);
   const listRef = useRef<FlatList<Row>>(null);
   const viewport = useViewabilityTracker<Row>((r) =>
     r.kind === 'post' && r.post.video ? r.post.id : null,
@@ -137,13 +149,14 @@ function Home() {
   const anchor = useMemo(() => anchorDrama(state), [state]);
   const catalogReady = useMemo(() => !!anchor && !guest && catalog.available && deferred, [anchor, guest, deferred]);
 
+  const eventScope = isFandomId(feedFilter) ? feedFilter : 'all';
   useLoad(
     async () => {
-      const list = await fetchHallyuEvents(universe);
+      const list = await fetchHallyuEvents(eventScope);
       if (list.length > 0) setFeaturedEvent(list[0]!);
       return list;
     },
-    [universe],
+    [eventScope],
     deferred || catalogReady || guest,
   );
 
@@ -165,15 +178,16 @@ function Home() {
     [state],
   );
 
+  const activeSnoozes = useMemo(
+    () => (state.prefs.feedSnoozes ?? []).filter((s) => isSnoozeActive(s)),
+    [state.prefs.feedSnoozes],
+  );
+
   const liveFeed = useMemo(() => {
     const base = tab === 'forYou' ? forYou(state) : following(state);
-    if (universe === 'all' || tab !== 'forYou') return base;
-    return base.filter((r) => {
-      const id = r.post.context?.dramaId;
-      const d = id ? getDrama(id) : undefined;
-      return !!d && formatFandomOf(d) === universe;
-    });
-  }, [state, tab, universe, getDrama]);
+    if (feedFilter === 'all') return base;
+    return base.filter((r) => matchesHomeFeedFilter(r.post, feedFilter, getDrama));
+  }, [state, tab, feedFilter, getDrama]);
 
   const [feed, setFeed] = useState(liveFeed);
   const atTop = useRef(true);
@@ -195,17 +209,42 @@ function Home() {
   useEffect(() => {
     atTop.current = true;
     adoptFeed(liveFeed);
-    setUniverse('all');
     setPage(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+  }, [tab, feedFilter]);
 
-  useEffect(() => {
-    atTop.current = true;
-    adoptFeed(liveFeed);
-    setPage(1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [universe]);
+  const applySnooze = useCallback(
+    (item: { id: string; kind: 'world' | 'category'; label: string }, hours: 24 | 168 | null) => {
+      haptic.select();
+      const until = hours ? new Date(Date.now() + hours * 3_600_000).toISOString() : null;
+      const next: FeedSnooze[] = [
+        ...(state.prefs.feedSnoozes ?? []).filter((s) => s.id !== item.id && isSnoozeActive(s)),
+        { id: item.id, kind: item.kind, label: item.label, until },
+      ];
+      dispatch({ type: 'prefs', patch: { feedSnoozes: next } });
+      if (feedFilter === item.id) setFeedFilter('all');
+      setSnoozePickerTarget(null);
+      const durationText = hours === 24 ? 'for 24 hours' : hours === 168 ? 'for 7 days' : 'until unmuted';
+      toast.show({ message: `Snoozed ${item.label} ${durationText}`, icon: 'notifications-off-outline' });
+    },
+    [state.prefs.feedSnoozes, dispatch, feedFilter, toast],
+  );
+
+  const removeSnooze = useCallback(
+    (id: string) => {
+      haptic.select();
+      const next = (state.prefs.feedSnoozes ?? []).filter((s) => s.id !== id && isSnoozeActive(s));
+      dispatch({ type: 'prefs', patch: { feedSnoozes: next } });
+      toast.show({ message: 'Removed snooze from feed', icon: 'checkmark-circle-outline' });
+    },
+    [state.prefs.feedSnoozes, dispatch, toast],
+  );
+
+  const clearAllSnoozes = useCallback(() => {
+    haptic.select();
+    dispatch({ type: 'prefs', patch: { feedSnoozes: [] } });
+    toast.show({ message: 'Cleared all feed snoozes' });
+  }, [dispatch, toast]);
 
   const showNew = () => {
     adoptFeed(liveFeed);
@@ -301,7 +340,7 @@ function Home() {
   const rows = useMemo<Row[]>(() => {
     const out: Row[] = [];
     if (guest) out.push({ key: 'guest', kind: 'guest' });
-    const modules = tab === 'forYou' && universe === 'all';
+    const modules = tab === 'forYou' && feedFilter === 'all';
     feed.slice(0, page * PAGE).forEach((r, i) => {
       out.push({ key: r.post.id, kind: 'post', post: r.post, reason: r.reason });
       if (modules) {
@@ -314,19 +353,24 @@ function Home() {
       out.push({ key: 'people', kind: 'people' });
     }
     return out;
-  }, [feed, page, guest, tab, universe, shortList.length, people.length, discussions.length]);
+  }, [feed, page, guest, tab, feedFilter, shortList.length, people.length, discussions.length]);
 
   const onRefresh = useCallback(async () => {
     if (!(await pull())) return;
-    const list = await fetchHallyuEvents(universe).catch((err) => {
+    const list = await fetchHallyuEvents(eventScope).catch((err) => {
       reportError('home.events', err);
       return [] as HallyuLiveEvent[];
     });
     if (list.length > 0) setFeaturedEvent(list[0]!);
     const fresh = getState();
-    adoptFeed(tab === 'forYou' ? forYou(fresh) : following(fresh));
+    const freshList = tab === 'forYou' ? forYou(fresh) : following(fresh);
+    adoptFeed(
+      feedFilter === 'all'
+        ? freshList
+        : freshList.filter((r) => matchesHomeFeedFilter(r.post, feedFilter, (id) => getDrama(id))),
+    );
     setPage(1);
-  }, [pull, tab, adoptFeed, universe]);
+  }, [pull, tab, adoptFeed, eventScope, feedFilter, getDrama]);
 
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -459,16 +503,21 @@ function Home() {
     </View>
   );
 
-  const universes = useMemo(
-    () => [
-      { id: 'all' as const, label: 'All' },
-      ...FANDOMS.map((f) => ({ id: f.id, label: f.short })),
-    ],
-    [],
-  );
+  const activeWorldTint = isFandomId(feedFilter) ? fandomById(feedFilter).tint : null;
+  const activeFilterLabel = homeFeedFilterLabel(feedFilter);
 
   const empty =
-    tab === 'following' ? (
+    feedFilter !== 'all' && state.hydrated ? (
+      <EmptyState
+        icon="filter-outline"
+        title={`No posts in ${activeFilterLabel} yet`}
+        body="No timeline posts match that feed view right now, or some worlds are snoozed."
+        actionLabel="Show All"
+        onAction={() => setFeedFilter('all')}
+        secondaryLabel={activeSnoozes.length ? 'Manage snoozes' : undefined}
+        onSecondary={activeSnoozes.length ? () => setFilterSheetOpen(true) : undefined}
+      />
+    ) : tab === 'following' ? (
       guest ? (
         <EmptyState
           icon="people-outline"
@@ -490,11 +539,15 @@ function Home() {
       )
     ) : state.hydrated ? (
       <EmptyState
-        icon="chatbubbles-outline"
-        title="Start the conversation"
-        body="Share your latest watch thought, review, or clip — or browse live shows on Explore."
-        actionLabel="Explore shows"
-        onAction={() => router.push('/(tabs)/explore')}
+        icon={activeSnoozes.length ? 'notifications-off-outline' : 'chatbubbles-outline'}
+        title={activeSnoozes.length ? 'Your feed filters hid these posts' : 'Start the conversation'}
+        body={
+          activeSnoozes.length
+            ? 'Adjust your snoozed worlds or categories to bring posts back into your timeline.'
+            : 'Share your latest watch thought, review, or clip — or browse live shows on Explore.'
+        }
+        actionLabel={activeSnoozes.length ? 'Manage snoozes' : 'Explore shows'}
+        onAction={() => (activeSnoozes.length ? setFilterSheetOpen(true) : router.push('/(tabs)/explore'))}
       />
     ) : (
       <View accessibilityLabel="Loading your feed">
@@ -507,112 +560,126 @@ function Home() {
     <Screen
       onStartShouldSetResponderCapture={capture}
       header={
-        <View>
-          <TopBar
-            mode="root"
-            center={<Wordmark />}
-            right={
-              <>
-                <IconButton icon="search-outline" label="Search" onPress={() => router.push('/search')} />
-                <IconButton icon="flame-outline" label={t('home.liveEvents')} onPress={() => router.push('/events')} />
-                <IconButton icon="trophy-outline" label="Hallyu Awards" onPress={() => router.push('/awards')} />
-                {!guest ? (
-                  <View style={{ position: 'relative' }}>
-                    <IconButton
-                      icon="chatbubble-ellipses-outline"
-                      label="Direct messages"
-                      onPress={() => router.push('/messages')}
-                    />
-                    {unreadDmCount > 0 ? (
-                      <View
-                        pointerEvents="none"
-                        style={{
-                          position: 'absolute',
-                          top: 6,
-                          right: 6,
-                          minWidth: 16,
-                          height: 16,
-                          paddingHorizontal: 4,
-                          borderRadius: 8,
-                          backgroundColor: colors.accent,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <Text style={{ fontSize: 9.5, lineHeight: 11, color: colors.onAccent, fontWeight: '700' }}>
-                          {unreadDmCount > 9 ? '9+' : String(unreadDmCount)}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-                ) : null}
-                <LiveIndicator count={tonightCount} onPress={() => router.push('/events')} />
-                {guest ? (
+        <TopBar
+          mode="root"
+          center={<Wordmark />}
+          right={
+            <>
+              <IconButton icon="search-outline" label="Search" onPress={() => router.push('/search')} />
+              <IconButton icon="flame-outline" label={t('home.liveEvents')} onPress={() => router.push('/events')} />
+              {!guest ? (
+                <View style={{ position: 'relative' }}>
                   <IconButton
-                    icon="person-circle-outline"
-                    label="Sign in"
-                    onPress={() => router.push('/(auth)/welcome')}
+                    icon="chatbubble-ellipses-outline"
+                    label="Direct messages"
+                    onPress={() => router.push('/messages')}
                   />
-                ) : null}
-              </>
-            }
-          />
-          {tab === 'forYou' ? (
-            <FlatList
-              horizontal
-              data={universes}
-              keyExtractor={(u) => u.id}
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ paddingHorizontal: space.margin, paddingBottom: space.x2, gap: space.x2 }}
-              renderItem={({ item: u }) => (
-                <Chip
-                  label={u.label}
-                  selected={universe === u.id}
-                  size="sm"
-                  onPress={() => {
-                    haptic.select();
-                    setUniverse(u.id);
-                    setPage(1);
-                    listRef.current?.scrollToOffset({ offset: 0, animated: false });
-                  }}
+                  {unreadDmCount > 0 ? (
+                    <View
+                      pointerEvents="none"
+                      style={{
+                        position: 'absolute',
+                        top: 6,
+                        right: 6,
+                        minWidth: 16,
+                        height: 16,
+                        paddingHorizontal: 4,
+                        borderRadius: 8,
+                        backgroundColor: colors.accent,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 9.5, lineHeight: 11, color: colors.onAccent, fontWeight: '700' }}>
+                        {unreadDmCount > 9 ? '9+' : String(unreadDmCount)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+              <LiveIndicator count={tonightCount} onPress={() => router.push('/events')} />
+              {guest ? (
+                <IconButton
+                  icon="person-circle-outline"
+                  label="Sign in"
+                  onPress={() => router.push('/(auth)/welcome')}
                 />
-              )}
-            />
-          ) : null}
-        </View>
+              ) : null}
+            </>
+          }
+        />
       }
     >
-      {universe !== 'all' && UNIVERSE_TINT[universe] ? (
+      {activeWorldTint ? (
         <View
           pointerEvents="none"
           style={[
             StyleSheet.absoluteFillObject,
             {
-              backgroundColor: UNIVERSE_TINT[universe],
+              backgroundColor: activeWorldTint,
               opacity: 0.045,
               zIndex: 0,
             },
           ]}
         />
       ) : null}
-      <Segmented
-        items={[
-          { key: 'forYou', label: t('home.forYou') },
-          {
-            key: 'following',
-            label: t('home.following'),
-            dot:
-              tab !== 'following' &&
-              following(state).some((r) => new Date(r.post.createdAt) > new Date(state.lastSeenActivity)) &&
-              !guest,
-          },
-        ]}
-        value={tab}
-        onChange={(nextTab) => {
-          setTab(nextTab);
-          listRef.current?.scrollToOffset({ offset: 0, animated: false });
-        }}
-      />
+      <View style={styles.navFeedBar}>
+        <View style={{ flex: 1 }}>
+          <Segmented
+            items={[
+              { key: 'forYou', label: t('home.forYou') },
+              {
+                key: 'following',
+                label: t('home.following'),
+                dot:
+                  tab !== 'following' &&
+                  following(state).some((r) => new Date(r.post.createdAt) > new Date(state.lastSeenActivity)) &&
+                  !guest,
+              },
+            ]}
+            value={tab}
+            onChange={(nextTab) => {
+              setTab(nextTab);
+              listRef.current?.scrollToOffset({ offset: 0, animated: false });
+            }}
+          />
+        </View>
+        <Pressable
+          onPress={() => {
+            haptic.select();
+            setSnoozePickerTarget(null);
+            setFilterSheetOpen(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={`Feed filter: ${activeFilterLabel}${activeSnoozes.length ? `, ${activeSnoozes.length} snoozed` : ''}`}
+          style={({ pressed }) => [
+            styles.dropdownTrigger,
+            feedFilter !== 'all' ? styles.dropdownTriggerActive : null,
+            pressed ? { opacity: 0.8 } : null,
+          ]}
+        >
+          <Text
+            variant="label"
+            numberOfLines={1}
+            style={{ color: feedFilter !== 'all' ? colors.accentText : colors.textPrimary, maxWidth: 118 }}
+          >
+            {activeFilterLabel}
+          </Text>
+          {activeSnoozes.length > 0 ? (
+            <View style={styles.snoozeCountDot}>
+              <Ionicons name="notifications-off" size={10} color={colors.textSecondary} />
+              <Text variant="caption" style={{ fontSize: 10, lineHeight: 12, color: colors.textSecondary }} numeric>
+                {activeSnoozes.length}
+              </Text>
+            </View>
+          ) : null}
+          <Ionicons
+            name="chevron-down"
+            size={14}
+            color={feedFilter !== 'all' ? colors.accentText : colors.textSecondary}
+          />
+        </Pressable>
+      </View>
       <FlatList
         ref={listRef}
         onScroll={onScroll}
@@ -700,6 +767,224 @@ function Home() {
           </Pressable>
         </Animated.View>
       ) : null}
+      <Sheet
+        visible={filterSheetOpen}
+        onClose={() => {
+          setFilterSheetOpen(false);
+          setSnoozePickerTarget(null);
+        }}
+        title="Feed view & snooze"
+        subtitle="Switch worlds or categories, or snooze what you want a break from"
+      >
+        <View style={{ gap: space.x4, paddingBottom: space.x4 }}>
+          {activeSnoozes.length > 0 ? (
+            <View style={styles.filterSection}>
+              <View style={styles.filterSectionHead}>
+                <Text variant="overline" tone="accent">
+                  SNOOZED FROM YOUR FEED
+                </Text>
+                <Pressable onPress={clearAllSnoozes} hitSlop={8} accessibilityRole="button">
+                  <Text variant="caption" tone="accent">
+                    Clear all
+                  </Text>
+                </Pressable>
+              </View>
+              {activeSnoozes.map((s) => (
+                <View key={s.id} style={styles.filterRowWrap}>
+                  <View style={styles.filterRowMain}>
+                    <Ionicons name="notifications-off-outline" size={18} color={colors.textSecondary} />
+                    <View style={{ flex: 1 }}>
+                      <Text variant="label">{s.label}</Text>
+                      <Text variant="caption" tone="tertiary">
+                        {formatSnoozeRemaining(s.until)}
+                      </Text>
+                    </View>
+                  </View>
+                  <Pressable
+                    onPress={() => removeSnooze(s.id)}
+                    style={styles.unsnoozeBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Unsnooze ${s.label}`}
+                  >
+                    <Text variant="caption" style={{ color: colors.accentText, fontFamily: fonts.semibold }}>
+                      Unsnooze
+                    </Text>
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          <View style={styles.filterSection}>
+            <Text variant="overline" tone="tertiary">
+              FEED VIEW
+            </Text>
+            <Pressable
+              onPress={() => {
+                haptic.select();
+                setFeedFilter('all');
+                setFilterSheetOpen(false);
+              }}
+              style={[styles.filterSelectRow, feedFilter === 'all' ? styles.filterSelectRowActive : null]}
+              accessibilityRole="button"
+              accessibilityLabel="Show all worlds and formats"
+            >
+              <Ionicons name="planet-outline" size={20} color={feedFilter === 'all' ? colors.accent : colors.textPrimary} />
+              <View style={{ flex: 1 }}>
+                <Text variant="label">All</Text>
+                <Text variant="caption" tone="secondary">
+                  Every world & format together (excluding snoozed)
+                </Text>
+              </View>
+              {feedFilter === 'all' ? <Ionicons name="checkmark-circle" size={20} color={colors.accent} /> : null}
+            </Pressable>
+          </View>
+
+          <View style={styles.filterSection}>
+            <Text variant="overline" tone="tertiary">
+              CATEGORIES
+            </Text>
+            {HOME_FEED_CATEGORIES.map((cat) => {
+              const selected = feedFilter === cat.id;
+              const snooze = activeSnoozes.find((s) => s.id === cat.id);
+              const picking = snoozePickerTarget === cat.id;
+              return (
+                <View key={cat.id} style={styles.filterItemBlock}>
+                  <View style={[styles.filterRowWrap, selected ? styles.filterSelectRowActive : null]}>
+                    <Pressable
+                      onPress={() => {
+                        haptic.select();
+                        setFeedFilter(cat.id);
+                        setFilterSheetOpen(false);
+                      }}
+                      style={styles.filterRowMain}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Filter feed to ${cat.label}`}
+                    >
+                      <Ionicons
+                        name={cat.id === 'cat:bl' || cat.id === 'cat:gl' ? 'heart-outline' : cat.id === 'cat:cartoons' ? 'sparkles-outline' : cat.id === 'cat:documentaries' ? 'videocam-outline' : cat.id === 'cat:movies' ? 'film-outline' : 'tv-outline'}
+                        size={18}
+                        color={selected ? colors.accent : colors.textSecondary}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text variant="label">{cat.label}</Text>
+                        <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                          {snooze ? `Snoozed (${formatSnoozeRemaining(snooze.until)})` : cat.subtitle}
+                        </Text>
+                      </View>
+                      {selected ? <Ionicons name="checkmark-circle" size={18} color={colors.accent} /> : null}
+                    </Pressable>
+                    {snooze ? (
+                      <Pressable
+                        onPress={() => removeSnooze(cat.id)}
+                        style={styles.unsnoozeBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Unsnooze ${cat.label}`}
+                      >
+                        <Text variant="caption" style={{ color: colors.accentText }}>
+                          Unsnooze
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <Pressable
+                        onPress={() => setSnoozePickerTarget(picking ? null : cat.id)}
+                        style={styles.snoozeBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Snooze ${cat.label}`}
+                      >
+                        <Ionicons name="notifications-off-outline" size={16} color={colors.textSecondary} />
+                      </Pressable>
+                    )}
+                  </View>
+                  {picking ? (
+                    <View style={styles.snoozeDurations}>
+                      <Pressable onPress={() => applySnooze({ id: cat.id, kind: 'category', label: cat.label }, 24)} style={styles.durationBtn} accessibilityRole="button">
+                        <Text variant="caption">Snooze 24h</Text>
+                      </Pressable>
+                      <Pressable onPress={() => applySnooze({ id: cat.id, kind: 'category', label: cat.label }, 168)} style={styles.durationBtn} accessibilityRole="button">
+                        <Text variant="caption">7 days</Text>
+                      </Pressable>
+                      <Pressable onPress={() => applySnooze({ id: cat.id, kind: 'category', label: cat.label }, null)} style={styles.durationBtn} accessibilityRole="button">
+                        <Text variant="caption" tone="accent">Mute</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+
+          <View style={styles.filterSection}>
+            <Text variant="overline" tone="tertiary">
+              WORLDS ({FANDOMS.length})
+            </Text>
+            {FANDOMS.map((w) => {
+              const selected = feedFilter === w.id;
+              const snooze = activeSnoozes.find((s) => s.id === w.id);
+              const picking = snoozePickerTarget === w.id;
+              return (
+                <View key={w.id} style={styles.filterItemBlock}>
+                  <View style={[styles.filterRowWrap, selected ? styles.filterSelectRowActive : null]}>
+                    <Pressable
+                      onPress={() => {
+                        haptic.select();
+                        setFeedFilter(w.id);
+                        setFilterSheetOpen(false);
+                      }}
+                      style={styles.filterRowMain}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Filter feed to ${w.label}`}
+                    >
+                      <Text style={{ fontSize: 18 }}>{w.flag}</Text>
+                      <View style={{ flex: 1 }}>
+                        <Text variant="label">{w.label}</Text>
+                        <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                          {snooze ? `Snoozed (${formatSnoozeRemaining(snooze.until)})` : w.home}
+                        </Text>
+                      </View>
+                      {selected ? <Ionicons name="checkmark-circle" size={18} color={w.tint} /> : null}
+                    </Pressable>
+                    {snooze ? (
+                      <Pressable
+                        onPress={() => removeSnooze(w.id)}
+                        style={styles.unsnoozeBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Unsnooze ${w.label}`}
+                      >
+                        <Text variant="caption" style={{ color: colors.accentText }}>
+                          Unsnooze
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <Pressable
+                        onPress={() => setSnoozePickerTarget(picking ? null : w.id)}
+                        style={styles.snoozeBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Snooze ${w.label}`}
+                      >
+                        <Ionicons name="notifications-off-outline" size={16} color={colors.textSecondary} />
+                      </Pressable>
+                    )}
+                  </View>
+                  {picking ? (
+                    <View style={styles.snoozeDurations}>
+                      <Pressable onPress={() => applySnooze({ id: w.id, kind: 'world', label: w.label }, 24)} style={styles.durationBtn} accessibilityRole="button">
+                        <Text variant="caption">Snooze 24h</Text>
+                      </Pressable>
+                      <Pressable onPress={() => applySnooze({ id: w.id, kind: 'world', label: w.label }, 168)} style={styles.durationBtn} accessibilityRole="button">
+                        <Text variant="caption">7 days</Text>
+                      </Pressable>
+                      <Pressable onPress={() => applySnooze({ id: w.id, kind: 'world', label: w.label }, null)} style={styles.durationBtn} accessibilityRole="button">
+                        <Text variant="caption" tone="accent">Mute</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        </View>
+      </Sheet>
       <Snowfall />
     </Screen>
   );
@@ -708,6 +993,113 @@ function Home() {
 const FEED_MAX = sizes.readingColumn + space.x8;
 
 const styles = StyleSheet.create({
+  navFeedBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingRight: space.margin,
+    gap: space.x2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.borderSubtle,
+  },
+  dropdownTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
+  },
+  dropdownTriggerActive: {
+    borderColor: colors.accent,
+    backgroundColor: colors.accentSoft,
+  },
+  snoozeCountDot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 4,
+    height: 16,
+    borderRadius: 4,
+    backgroundColor: colors.surface3,
+  },
+  filterSection: {
+    gap: space.x2,
+  },
+  filterSectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  filterItemBlock: {
+    gap: 4,
+  },
+  filterSelectRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x3,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+  },
+  filterSelectRowActive: {
+    borderColor: colors.accent,
+    backgroundColor: colors.accentSoft,
+  },
+  filterRowWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x2,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+  },
+  filterRowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
+    paddingVertical: 4,
+  },
+  snoozeBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface2,
+  },
+  unsnoozeBtn: {
+    paddingHorizontal: 10,
+    height: 30,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.accentSoft,
+  },
+  snoozeDurations: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: space.x2,
+    paddingHorizontal: space.x2,
+  },
+  durationBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
+  },
   guest: {
     margin: space.margin,
     marginTop: 0,

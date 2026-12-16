@@ -1,22 +1,23 @@
 import { Ionicons } from '@expo/vector-icons';
-import { ResizeMode, Video } from 'expo-av';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as MediaLibrary from 'expo-media-library';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { captureRef } from 'react-native-view-shot';
+import { CrossPlatformVideo, VideoResizeMode } from '../media/CrossPlatformVideo';
 import { colors, fonts, radius, space } from '../../constants/theme';
 import { normalizeMediaUrl } from '../../lib/api/client';
 import { recordPostShare } from '../../lib/api/features';
 import { refreshSignedUrl } from '../../lib/api/media';
-import { extractOstFromBody } from '../../lib/api/ost';
+import { extractOstFromBody, formatTrackDuration } from '../../lib/api/ost';
 import { compact } from '../../lib/format';
 import { haptic } from '../../lib/hooks';
 import { saveVideo } from '../../lib/media';
 import type { Drama, Post, User } from '../../lib/model';
 import {
   buildExportFilename,
+  exportBrandedAudioPostVideoWeb,
   exportBrandedPostVideoWeb,
   resolvePostVideoUri,
 } from '../../lib/videoCardExport';
@@ -117,7 +118,12 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
   const [exportPct, setExportPct] = useState(0);
   const [themeKey, setThemeKey] = useState<CardThemeKey>('obsidian');
   const [previewMuted, setPreviewMuted] = useState(true);
+  const [includeBrandedCard, setIncludeBrandedCard] = useState(true);
 
+  const { textWithoutOst: cleanSnapshotBody, ost: snapshotOst } = useMemo(
+    () => extractOstFromBody(post.body),
+    [post.body],
+  );
   const initialVideoUri = useMemo(() => {
     const raw = resolvePostVideoUri(post);
     return raw ? (normalizeMediaUrl(raw) ?? raw) : null;
@@ -125,7 +131,9 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
   const [activeVideoUri, setActiveVideoUri] = useState<string | null>(initialVideoUri);
   const resolvedVideoUri = activeVideoUri ?? initialVideoUri;
   const hasVideo = Boolean(resolvedVideoUri || post.video?.storagePath);
-  const [mode, setMode] = useState<ExportMode>(hasVideo ? 'video' : 'image');
+  const hasOstAudio = Boolean(snapshotOst?.previewUrl);
+  const canExportVideo = hasVideo || hasOstAudio;
+  const [mode, setMode] = useState<ExportMode>(canExportVideo ? 'video' : 'image');
 
   useEffect(() => {
     setActiveVideoUri(initialVideoUri);
@@ -133,7 +141,7 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
 
   useEffect(() => {
     if (visible) {
-      setMode(hasVideo ? 'video' : 'image');
+      setMode(canExportVideo ? 'video' : 'image');
       setExportPct(0);
       setPreviewMuted(true);
       const storageTarget = post.video?.storagePath;
@@ -150,7 +158,7 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
       abortRef.current.abort();
       abortRef.current = null;
     }
-  }, [visible, hasVideo, post.video?.storagePath, initialVideoUri]);
+  }, [visible, canExportVideo, post.video?.storagePath, initialVideoUri]);
 
   const theme = CARD_THEMES.find((t) => t.key === themeKey) ?? CARD_THEMES[0];
 
@@ -160,10 +168,6 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
   );
   const videoPoster = validUri(post.video?.poster) ? post.video!.poster : null;
   const heading = post.title || post.verdict;
-  const { textWithoutOst: cleanSnapshotBody, ost: snapshotOst } = useMemo(
-    () => extractOstFromBody(post.body),
-    [post.body],
-  );
   const reactionTotal = useMemo(
     () => Object.values(post.reactions ?? {}).reduce((sum, n) => sum + (n || 0), 0),
     [post.reactions],
@@ -192,12 +196,66 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
   };
 
   const saveVideoCard = async () => {
-    if ((!resolvedVideoUri && !post.video?.storagePath) || busy) return;
+    if ((!resolvedVideoUri && !post.video?.storagePath && !hasOstAudio) || busy) return;
     setBusy(true);
     setExportPct(2);
     const controller = new AbortController();
     abortRef.current = controller;
     try {
+      const stem = buildExportFilename(author?.handle, post.id, 'mp4').replace(/\.mp4$/, '');
+
+      // OST / Song post without a post video -> export animated branded audio video card
+      if (!hasVideo && hasOstAudio && snapshotOst) {
+        if (Platform.OS !== 'web') {
+          throw new Error('Branded OST video rendering is available on Web. Switch to Still image on mobile.');
+        }
+        const totalVotes = post.poll?.totalVotes || 0;
+        const isFullTrack = Boolean(snapshotOst.fullLength || snapshotOst.isFullLength || (snapshotOst.durationSec && snapshotOst.durationSec > 35));
+        const res = await exportBrandedAudioPostVideoWeb({
+          ost: snapshotOst,
+          maxDurationSec: isFullTrack ? Math.min(180, Math.max(30, snapshotOst.durationSec ?? 180)) : 30,
+          loopAudio: true,
+          authorName: author?.displayName ?? 'Hallyu member',
+          authorHandle: author?.handle ?? 'member',
+          authorAvatarUrl: author?.avatarUrl ?? null,
+          verified: Boolean(author?.verified || author?.verificationTier),
+          rating: post.rating ?? null,
+          heading: heading ?? null,
+          body: cleanSnapshotBody || null,
+          photos,
+          poll: post.poll
+            ? {
+                question: post.poll.question,
+                totalVotes,
+                options: post.poll.options.slice(0, 4).map((opt, idx) => {
+                  const v = post.poll?.counts?.[idx] ?? 0;
+                  return { label: opt, pct: totalVotes > 0 ? Math.round((v / totalVotes) * 100) : 0 };
+                }),
+              }
+            : null,
+          dramaLabel: drama ? `${drama.title} (${drama.year})` : null,
+          dateLabel: formatSnapshotDate(post.createdAt),
+          statsLabel: statsLabel || null,
+          filenameStem: stem,
+          theme: {
+            ...theme,
+            accent: colors.accent,
+            warm: colors.warm,
+          },
+          onProgress: (pct) => setExportPct(pct),
+          signal: controller.signal,
+        });
+        toast.show({
+          message: `OST video card downloaded (.${res.ext})`,
+          icon: 'videocam-outline',
+          tone: 'success',
+        });
+        haptic.success();
+        void recordPostShare(post.id, 'save_video').catch(() => {});
+        onClose();
+        return;
+      }
+
       let playableUri = resolvedVideoUri;
       if ((!playableUri || !validUri(playableUri)) && post.video?.storagePath) {
         const fresh = await refreshSignedUrl(post.video.storagePath, true);
@@ -210,7 +268,6 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
         throw new Error('Sign in to download this member video.');
       }
       if (Platform.OS === 'web') {
-        const stem = buildExportFilename(author?.handle, post.id, 'mp4').replace(/\.mp4$/, '');
         const res = await exportBrandedPostVideoWeb({
           videoUri: playableUri,
           posterUri: videoPoster,
@@ -249,8 +306,22 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
           postId: post.id,
           onProgress: (p) => setExportPct(p.percent),
         });
+        let cardSaved = false;
+        if (includeBrandedCard && cardRef.current) {
+          try {
+            const cardUri = await captureRef(cardRef, { format: 'png', quality: 1, result: 'tmpfile' });
+            await MediaLibrary.saveToLibraryAsync(cardUri);
+            cardSaved = true;
+          } catch {
+            // Video succeeded; ignore optional companion card capture error
+          }
+        }
         toast.show({
-          message: res.already ? 'Video is already saved to your device' : 'Saved video to your device',
+          message: cardSaved
+            ? 'Saved video + matching Hallyu card to your photos'
+            : res.already
+              ? 'Video is already saved to your device'
+              : 'Saved video to your device',
           icon: 'videocam-outline',
           tone: 'success',
         });
@@ -327,10 +398,12 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
     }
   };
 
-  const isVideoMode = hasVideo && mode === 'video';
+  const isVideoMode = canExportVideo && mode === 'video';
   const sheetTitle = isVideoMode ? 'Save post as video' : 'Save post as image';
   const sheetSubtitle = isVideoMode
-    ? 'Same Hallyu card format · exports as playable video'
+    ? hasVideo
+      ? 'Same Hallyu card format · exports as playable video'
+      : 'Branded Hallyu music card · exports as playable video with soundtrack audio'
     : 'Ready to share anywhere';
 
   const primaryButtonLabel = isVideoMode
@@ -339,8 +412,12 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
         ? `Rendering video… ${exportPct}%`
         : 'Preparing video…'
       : Platform.OS === 'web'
-        ? 'Download branded video'
-        : 'Save video to device'
+        ? hasVideo
+          ? 'Download branded video'
+          : 'Download OST video'
+        : includeBrandedCard
+          ? 'Save video + branded card'
+          : 'Save video to device'
     : busy
       ? 'Rendering image…'
       : Platform.OS === 'web'
@@ -386,8 +463,8 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
     >
       <View style={styles.scrollContent}>
         <View style={styles.container}>
-          {/* Format switcher when post contains video */}
-          {hasVideo ? (
+          {/* Format switcher when post contains video or OST/song */}
+          {canExportVideo ? (
             <View style={styles.themeRow} accessibilityRole="tablist">
               <Pressable
                 onPress={() => {
@@ -430,6 +507,27 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
                 </Text>
               </Pressable>
             </View>
+          ) : null}
+
+          {hasVideo && mode === 'video' && Platform.OS !== 'web' ? (
+            <Pressable
+              onPress={() => {
+                haptic.select();
+                setIncludeBrandedCard((v) => !v);
+              }}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: includeBrandedCard }}
+              style={styles.companionToggle}
+            >
+              <Ionicons
+                name={includeBrandedCard ? 'checkbox' : 'square-outline'}
+                size={18}
+                color={includeBrandedCard ? colors.accent : colors.textSecondary}
+              />
+              <Text variant="caption" tone="secondary" style={{ flex: 1 }}>
+                Also save high-res branded post card snapshot alongside video
+              </Text>
+            </Pressable>
           ) : null}
 
           {/* Theme selector */}
@@ -505,26 +603,41 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
 
               {snapshotOst ? (
                 <View style={[styles.dramaRow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-                  <Ionicons name="musical-notes" size={16} color={colors.accent} />
+                  <View style={styles.ostArtworkDisc}>
+                    {snapshotOst.artworkUrl ? (
+                      <ExpoImage source={{ uri: snapshotOst.artworkUrl }} style={StyleSheet.absoluteFill} contentFit="cover" />
+                    ) : (
+                      <Ionicons name="musical-notes" size={16} color={colors.accent} />
+                    )}
+                  </View>
                   <View style={{ flex: 1 }}>
                     <Text variant="label" numberOfLines={1} style={{ color: theme.textPrimary }}>
                       {snapshotOst.title}
                     </Text>
                     <Text variant="caption" numberOfLines={1} style={{ color: theme.textTertiary }}>
-                      {snapshotOst.artist} · OST
+                      {snapshotOst.artist}
+                      {snapshotOst.durationSec ? ` · ${formatTrackDuration(snapshotOst.durationSec)}` : ' · OST'}
                     </Text>
                   </View>
+                  {isVideoMode && !hasVideo ? (
+                    <View style={styles.ostVideoPill}>
+                      <Ionicons name="videocam" size={11} color="#fff" />
+                      <Text variant="caption" style={{ color: '#fff', fontSize: 10, fontFamily: fonts.bold }}>
+                        VIDEO
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
               ) : null}
 
               {hasVideo && isVideoMode && resolvedVideoUri ? (
                 <View style={styles.videoWrap}>
-                  <Video
+                  <CrossPlatformVideo
                     source={{ uri: resolvedVideoUri }}
                     posterSource={videoPoster ? { uri: videoPoster } : undefined}
                     usePoster={Boolean(videoPoster)}
                     style={styles.videoPreview}
-                    resizeMode={ResizeMode.COVER}
+                    resizeMode={VideoResizeMode.COVER}
                     shouldPlay={visible && !busy}
                     isLooping
                     isMuted={previewMuted}
@@ -678,6 +791,17 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: 1,
   },
+  companionToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x2,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+  },
   canvas: {
     borderRadius: radius.lg,
     overflow: 'hidden',
@@ -773,5 +897,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  ostArtworkDisc: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(225,29,72,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ostVideoPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: colors.accent,
   },
 });

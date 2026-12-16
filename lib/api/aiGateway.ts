@@ -17,14 +17,13 @@ export interface GatewayMessage {
   content: string;
 }
 
-/** Curated six-model line-up for Nari Chat (Direct Gemini default + Coarena models). */
+/** Curated modern Google Gemini lineup for Nari & Hallyu Cut Studio. */
 export const NARI_MODELS: Array<{ id: string; label: string; blurb: string; vision?: boolean; audio?: boolean }> = [
-  { id: 'gemini:gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', blurb: 'Google Direct · fast & sharp · default', vision: true, audio: true },
-  { id: 'gemini:gemini-3-flash-preview', label: 'Gemini 3 Flash', blurb: 'Google Direct · deep reasoning & vision', vision: true },
-  { id: 'coarena:gpt-6-luna', label: 'GPT-6 Luna (Coarena)', blurb: 'Coarena · fast fallback & vision', vision: true },
-  { id: 'coarena:deepseek-v4-1-flash-1017', label: 'DeepSeek V4.1 Flash', blurb: 'Coarena · reasoning & vision', vision: true },
-  { id: 'coarena:gemini-3-8-flash', label: 'Gemini 3.8 Flash', blurb: 'Coarena · multimodal & tools', vision: true },
-  { id: 'coarena:grok-4-7', label: 'Grok 4.7', blurb: 'Coarena · creative & witty', vision: true },
+  { id: 'gemini:gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro', blurb: 'Google Flagship · multimodal video editing director & vision', vision: true, audio: true },
+  { id: 'gemini:gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', blurb: 'Google Direct · fast & sharp · real-time assistant', vision: true, audio: true },
+  { id: 'gemini:gemini-4-hydrogen', label: 'Gemini 4 Flash', blurb: 'Google Next-Gen · multimodal high speed generation', vision: true, audio: true },
+  { id: 'gemini:gemini-4-carbon', label: 'Gemini 4 Carbon', blurb: 'Google Deep Think · deep creative reasoning & script analysis', vision: true },
+  { id: 'gemini:gemini-3.5-transcribe', label: 'Gemini 3.5 Transcribe', blurb: 'Google Audio · speech-to-text auto-captions', audio: true },
 ];
 
 export const NARI_DEFAULT_MODEL = NARI_MODELS[0].id;

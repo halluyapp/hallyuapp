@@ -38,11 +38,14 @@ export default function Root({ children }: PropsWithChildren) {
           content="Join live Watch Parties, vote in episode predictions, react with friends & track K-Dramas, C-Dramas, Anime & Cinema with zero spoilers."
         />
         <meta property="og:image" content={`${prefix}/apple-touch-icon.png`} />
-        <meta name="twitter:card" content="summary" />
+        <meta property="og:image:width" content="512" />
+        <meta property="og:image:height" content="512" />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:image" content={`${prefix}/apple-touch-icon.png`} />
         <meta name="twitter:title" content="Hallyu — Every Episode Night. Together." />
         <meta
           name="twitter:description"
-          content="Live Watch Parties, social reactions & spoiler-protected rooms across K-Drama, C-Drama, Anime & Cinema."
+          content="Live Watch Parties, Hallyu Cut video edits, full music library & spoiler-protected rooms across K-Drama, C-Drama, Anime & Cinema."
         />
 
         <link rel="manifest" href={`${prefix}/manifest.json`} />

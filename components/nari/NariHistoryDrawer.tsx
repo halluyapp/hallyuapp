@@ -184,24 +184,26 @@ export function NariHistoryDrawer({
                     }
                     return (
                       <View key={t.id}>
-                        <Pressable
-                          onPress={() => onOpenThread(t)}
-                          onLongPress={() => {
-                            haptic.medium();
-                            setMenuFor(t.id);
-                          }}
-                          style={({ pressed }) => [styles.row, active ? styles.rowActive : null, pressed ? { backgroundColor: colors.surface2 } : null]}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Open chat ${t.title}`}
-                          accessibilityHint="Long press for rename and delete"
-                        >
-                          <Text variant="bodySmall" numberOfLines={1} style={{ flex: 1 }}>
-                            {t.title}
-                          </Text>
+                        <View style={[styles.row, active ? styles.rowActive : null]}>
+                          <Pressable
+                            onPress={() => onOpenThread(t)}
+                            onLongPress={() => {
+                              haptic.medium();
+                              setMenuFor(t.id);
+                            }}
+                            style={({ pressed }) => [{ flex: 1 }, pressed ? { opacity: 0.75 } : null]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Open chat ${t.title}`}
+                            accessibilityHint="Long press for rename and delete"
+                          >
+                            <Text variant="bodySmall" numberOfLines={1}>
+                              {t.title}
+                            </Text>
+                          </Pressable>
                           <Pressable onPress={() => setMenuFor(menuFor === t.id ? null : t.id)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Chat options">
                             <Ionicons name="ellipsis-horizontal" size={16} color={colors.textTertiary} />
                           </Pressable>
-                        </Pressable>
+                        </View>
                         {menuFor === t.id ? (
                           <View style={styles.menu}>
                             {confirmDelete === t.id ? (

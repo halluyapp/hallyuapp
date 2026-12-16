@@ -388,43 +388,45 @@ export default function Activity() {
           const actor = n.actorIds?.[0] ? getUser(n.actorIds[0]) : undefined;
           const drama = getDrama(n.dramaId);
           return (
-            <Pressable
-              onPress={() => {
-                dispatch({ type: 'readNotifications', id: n.id });
-                d.go();
-              }}
-              onLongPress={() => {
-                haptic.select();
-                dispatch({ type: 'readNotifications', id: n.id });
-                setOpenId(n.id);
-              }}
-              delayLongPress={320}
-              style={({ pressed }) => [styles.row, !n.read ? styles.unread : null, pressed ? { backgroundColor: colors.surface2 } : null]}
-              accessibilityRole="button"
-              accessibilityLabel={`${n.read ? '' : 'Unread. '}${d.text}${d.sub ? `. ${d.sub}` : ''}. ${timeAgo(n.createdAt)}`}
-            >
-              {actor ? (
-                <Avatar uri={actor.avatarUrl} name={actor.displayName} size="md" />
-              ) : drama ? (
-                <Poster drama={drama} width={40} rounded={6} />
-              ) : (
-                <View style={styles.sysIcon}>
-                  <Ionicons name={d.icon} size={20} color={colors.textPrimary} />
-                </View>
-              )}
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text variant="bodySmall" numberOfLines={3} style={!n.read ? { color: colors.textPrimary } : undefined}>
-                  {d.text}
-                </Text>
-                {d.sub ? (
-                  <Text variant="caption" tone="secondary" numberOfLines={2}>
-                    {d.sub}
+            <View style={[styles.row, !n.read ? styles.unread : null]}>
+              <Pressable
+                onPress={() => {
+                  dispatch({ type: 'readNotifications', id: n.id });
+                  d.go();
+                }}
+                onLongPress={() => {
+                  haptic.select();
+                  dispatch({ type: 'readNotifications', id: n.id });
+                  setOpenId(n.id);
+                }}
+                delayLongPress={320}
+                style={({ pressed }) => [styles.rowMain, pressed ? { opacity: 0.75 } : null]}
+                accessibilityRole="button"
+                accessibilityLabel={`${n.read ? '' : 'Unread. '}${d.text}${d.sub ? `. ${d.sub}` : ''}. ${timeAgo(n.createdAt)}`}
+              >
+                {actor ? (
+                  <Avatar uri={actor.avatarUrl} name={actor.displayName} size="md" />
+                ) : drama ? (
+                  <Poster drama={drama} width={40} rounded={6} />
+                ) : (
+                  <View style={styles.sysIcon}>
+                    <Ionicons name={d.icon} size={20} color={colors.textPrimary} />
+                  </View>
+                )}
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text variant="bodySmall" numberOfLines={3} style={!n.read ? { color: colors.textPrimary } : undefined}>
+                    {d.text}
                   </Text>
-                ) : null}
-                <Text variant="caption" tone="tertiary" style={{ marginTop: 2 }}>
-                  {timeAgo(n.createdAt)} · {GROUP_LABEL[n.group]}
-                </Text>
-              </View>
+                  {d.sub ? (
+                    <Text variant="caption" tone="secondary" numberOfLines={2}>
+                      {d.sub}
+                    </Text>
+                  ) : null}
+                  <Text variant="caption" tone="tertiary" style={{ marginTop: 2 }}>
+                    {timeAgo(n.createdAt)} · {GROUP_LABEL[n.group]}
+                  </Text>
+                </View>
+              </Pressable>
               <View style={styles.rowActions}>
                 {n.kind === 'follow' && actor && (n.actorIds?.length ?? 0) === 1 ? (
                   <FollowButton kind="users" id={actor.id} name={actor.displayName} size="sm" />
@@ -443,7 +445,7 @@ export default function Activity() {
                   <Ionicons name="ellipsis-horizontal" size={16} color={!n.read ? colors.accentText : colors.textTertiary} />
                 </Pressable>
               </View>
-            </Pressable>
+            </View>
           );
         }}
       />
@@ -550,6 +552,12 @@ const styles = StyleSheet.create({
     paddingVertical: space.x3 + 2,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.borderSubtle,
+  },
+  rowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
   },
   unread: { backgroundColor: colors.surface1 },
   sysIcon: {

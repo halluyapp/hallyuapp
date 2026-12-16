@@ -88,11 +88,11 @@ export default function Explore() {
   const upcomingLoad = useDramas((s) => catalog.upcoming(s));
   const netflixLoad = useDramas((s) => catalog.onProvider(NETFLIX, s));
   const thisYearLoad = useDramas(
-    () => discoverCatalogTitles({ minYear: currentYear, sort: 'popular', limit: 40 }, state.importedDramas),
+    () => discoverCatalogTitles({ minYear: currentYear, maxYear: currentYear, sort: 'popular', limit: 40 }, state.importedDramas),
     [currentYear],
   );
   const lastYearLoad = useDramas(
-    () => discoverCatalogTitles({ minYear: lastYear, sort: 'popular', limit: 40 }, state.importedDramas),
+    () => discoverCatalogTitles({ minYear: lastYear, maxYear: lastYear, sort: 'popular', limit: 40 }, state.importedDramas),
     [lastYear],
   );
   const faces = useLoad<Actor[]>(async (s) => adoptActors(await catalog.trendingPeople(s)), [], catalog.available);
@@ -614,7 +614,7 @@ export default function Explore() {
         <LiveRail
           eyebrow="Trending"
           title="Everyone’s talking about"
-          subtitle="Balanced across K-Dramas, C-Dramas, Anime and Hollywood"
+          subtitle="Balanced across all 13 Hallyu worlds"
           state={trendingState}
           size="m"
           onAction={() => router.push('/trending')}
@@ -635,7 +635,7 @@ export default function Explore() {
         <LiveRail
           eyebrow={`${rails.currentYearNum} Lineup`}
           title={`New in ${rails.currentYearNum}`}
-          subtitle="Verified releases from this year across all four worlds"
+          subtitle="Verified releases from this year across all 13 worlds"
           state={thisYearState}
           size="m"
         />

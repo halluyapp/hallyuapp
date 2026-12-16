@@ -34,8 +34,10 @@ import { TopBar } from '../../components/ui/TopBar';
 import { VideoAccessSheet } from '../../components/video/VideoAccessSheet';
 import { PhotoStudioModal } from '../../components/studio/PhotoStudioModal';
 import { OstPickerSheet } from '../../components/studio/OstPickerSheet';
+import { NariEditAssistSheet } from '../../components/studio/NariEditAssistSheet';
 import { SoundtrackPill } from '../../components/feed/SoundtrackPill';
 import { appendOstToBody, extractOstFromBody, type OstTrack, parseOstParam } from '../../lib/api/ost';
+import { consumePendingCutExport } from '../../lib/hallyuCutTransfer';
 import { fetchVideoAccessStatus, type VideoAccessStatus } from '../../lib/api/features';
 import { colors, fonts, radius, space } from '../../constants/theme';
 import { useAuth } from '../../lib/auth';
@@ -121,7 +123,7 @@ export default function Composer() {
   const toast = useToast();
   const auth = useAuth();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ type: PostType; dramaId?: string; season?: string; episode?: string; actorId?: string; communityId?: string; draftId?: string; tag?: string; editId?: string; poll?: string; ost?: string }>();
+  const params = useLocalSearchParams<{ type: PostType; dramaId?: string; season?: string; episode?: string; actorId?: string; communityId?: string; draftId?: string; tag?: string; editId?: string; poll?: string; ost?: string; fromCut?: string }>();
   const { state, dispatch, me, getDrama, getPost, watch } = useApp();
   const type: PostType = (CREATE_TYPES.some((t) => t.type === params.type) ? params.type : 'post') as PostType;
   const meta = CREATE_TYPES.find((t) => t.type === type)!;
@@ -132,6 +134,8 @@ export default function Composer() {
   const [body, setBody] = useState(initialParsed.textWithoutOst || (params.tag ? `#${params.tag} ` : ''));
   const [ostTrack, setOstTrack] = useState<OstTrack | null>(() => parseOstParam(params.ost) ?? initialParsed.ost);
   const [ostPickerOpen, setOstPickerOpen] = useState(false);
+  const [ostInitialQuery, setOstInitialQuery] = useState<string | undefined>(undefined);
+  const [nariAssistOpen, setNariAssistOpen] = useState(false);
   const [studioIndex, setStudioIndex] = useState<number | null>(null);
   const [title, setTitle] = useState(draft?.title ?? editing?.title ?? '');
   const [kind, setKind] = useState<DiscussionKind>(draft?.kind ?? editing?.kind ?? 'general');
@@ -168,6 +172,16 @@ export default function Composer() {
   const [posting, setPosting] = useState(false);
   const [videoAccessOpen, setVideoAccessOpen] = useState(false);
   const [videoAccess, setVideoAccess] = useState<VideoAccessStatus | null>(null);
+
+  useEffect(() => {
+    if (params.fromCut !== '1') return;
+    const cutPayload = consumePendingCutExport();
+    if (!cutPayload) return;
+    setVideo({ uri: cutPayload.uri, duration: cutPayload.duration });
+    if (cutPayload.ostTrack) setOstTrack(cutPayload.ostTrack);
+    if (cutPayload.captionHint && !body.trim()) setBody(cutPayload.captionHint);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.fromCut]);
 
   const isStaff = hasModeratorAccess(me.role);
 
@@ -591,16 +605,18 @@ export default function Composer() {
     </View>
   ) : (
     <View style={styles.attachRow}>
-      <Pressable
-        onPress={() => setSheet('drama')}
-        style={[styles.attach, drama ? styles.attachOn : null]}
-        accessibilityRole="button"
-        accessibilityLabel={drama ? `Drama: ${drama.title}` : 'Attach a drama'}
-      >
-        {drama ? <Poster drama={drama} width={20} rounded={3} /> : <Ionicons name="film-outline" size={16} color={colors.textSecondary} />}
-        <Text variant="label" numberOfLines={1} style={{ maxWidth: 160 }}>
-          {drama ? drama.title : needsDrama ? 'Drama (required)' : 'Drama'}
-        </Text>
+      <View style={[styles.attach, drama ? styles.attachOn : null]}>
+        <Pressable
+          onPress={() => setSheet('drama')}
+          style={styles.attachMain}
+          accessibilityRole="button"
+          accessibilityLabel={drama ? `Drama: ${drama.title}` : 'Attach a drama'}
+        >
+          {drama ? <Poster drama={drama} width={20} rounded={3} /> : <Ionicons name="film-outline" size={16} color={colors.textSecondary} />}
+          <Text variant="label" numberOfLines={1} style={{ maxWidth: 160 }}>
+            {drama ? drama.title : needsDrama ? 'Drama (required)' : 'Drama'}
+          </Text>
+        </Pressable>
         {drama && !needsDrama ? (
           <Pressable
             onPress={() => {
@@ -609,12 +625,13 @@ export default function Composer() {
               if (spoiler !== 'none') setSpoiler('none');
             }}
             hitSlop={8}
+            accessibilityRole="button"
             accessibilityLabel="Remove drama"
           >
             <Ionicons name="close" size={14} color={colors.textSecondary} />
           </Pressable>
         ) : null}
-      </Pressable>
+      </View>
       {drama ? (
         <Pressable
           onPress={() => setSheet('episode')}
@@ -1156,6 +1173,35 @@ export default function Composer() {
                 <Ionicons name={ostTrack ? 'musical-notes' : 'musical-notes-outline'} size={21} color={ostTrack ? colors.accent : colors.textPrimary} />
               </Pressable>
             ) : null}
+            {!editing && (type === 'post' || type === 'short') ? (
+              <Pressable
+                onPress={() => {
+                  haptic.select();
+                  router.push({
+                    pathname: '/cut',
+                    params: dramaId ? { dramaId } : undefined,
+                  });
+                }}
+                style={styles.tool}
+                accessibilityRole="button"
+                accessibilityLabel="Open Hallyu Cut video studio"
+              >
+                <Ionicons name="film-outline" size={21} color={colors.textPrimary} />
+              </Pressable>
+            ) : null}
+            {!editing ? (
+              <Pressable
+                onPress={() => {
+                  haptic.select();
+                  setNariAssistOpen(true);
+                }}
+                style={styles.tool}
+                accessibilityRole="button"
+                accessibilityLabel="Open Nari creative studio assistant"
+              >
+                <Ionicons name="sparkles-outline" size={20} color={colors.accent} />
+              </Pressable>
+            ) : null}
             {!editing && images.length > 0 ? (
               <Pressable
                 onPress={() => {
@@ -1231,12 +1277,31 @@ export default function Composer() {
       />
       <OstPickerSheet
         visible={ostPickerOpen}
-        initialQuery={drama?.title}
+        initialQuery={ostInitialQuery || drama?.title}
         selectedId={ostTrack?.id}
-        onClose={() => setOstPickerOpen(false)}
+        onClose={() => {
+          setOstPickerOpen(false);
+          setOstInitialQuery(undefined);
+        }}
         onSelect={(track) => {
           setOstTrack(track);
-          toast.show({ message: `Attached OST: ${track.title}`, icon: 'musical-notes', tone: 'success' });
+          toast.show({ message: `Attached sound: ${track.title}`, icon: 'musical-notes', tone: 'success' });
+        }}
+      />
+      <NariEditAssistSheet
+        visible={nariAssistOpen}
+        dramaTitle={drama?.title}
+        episode={ep?.episode}
+        onClose={() => setNariAssistOpen(false)}
+        onInsertCopy={(headline, draftBody) => {
+          if (type === 'discussion' && !title.trim()) setTitle(headline);
+          else if (type === 'review' && !verdict.trim()) setVerdict(headline);
+          setBody((prev) => (prev.trim() ? `${prev.trim()}\n\n${draftBody}` : draftBody));
+          toast.show({ message: 'Inserted Nari draft', icon: 'sparkles', tone: 'success' });
+        }}
+        onRecommendSong={(songQuery) => {
+          setOstInitialQuery(songQuery);
+          setOstPickerOpen(true);
         }}
       />
       <PhotoStudioModal
@@ -1357,6 +1422,7 @@ const styles = StyleSheet.create({
     borderColor: colors.borderSubtle,
   },
   attachOn: { borderColor: colors.borderStrong, backgroundColor: colors.surface2 },
+  attachMain: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   attachWarn: { borderColor: colors.warm, backgroundColor: colors.surface2 },
   tool: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
 });

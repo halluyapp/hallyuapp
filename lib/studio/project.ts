@@ -19,6 +19,8 @@ export const AUDIO_BITRATE_BPS = 128_000;
 
 export const MIN_CLIP_SPEED = 0.1;
 export const MAX_CLIP_SPEED = 10;
+export const MIN_SPEED = MIN_CLIP_SPEED;
+export const MAX_SPEED = MAX_CLIP_SPEED;
 export const SPEEDS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 10] as const;
 
 export type HslChannel = 'red' | 'orange' | 'yellow' | 'green' | 'aqua' | 'blue' | 'purple' | 'magenta';
@@ -168,6 +170,19 @@ export interface ClipModel {
   blendMode?: BlendMode;
   /** Chroma key (green/blue screen). */
   chromaKey?: { on: boolean; color: string; tolerance: number; edgeSoftness?: number; spill?: number } | null;
+  spin?: number;
+  keyframes?: ClipKeyframe[];
+}
+
+export interface ClipKeyframe {
+  /** Ms from the start of the clip's playback window (timeline time, after speed). */
+  atMs: number;
+  ease?: KeyframeEase;
+  tx?: number;
+  ty?: number;
+  scale?: number;
+  spin?: number;
+  opacity?: number;
 }
 
 export type KeyframeEase = 'linear' | 'ease-in' | 'ease-out' | 'smooth' | 'snap' | 'bezier';
@@ -579,6 +594,13 @@ export function effectiveSpeedAt(clip: ClipModel, normalizedProgress: number): n
   if (!pts || pts.length < 2) return clip.speed;
   const u = Math.max(0, Math.min(1, normalizedProgress));
   return sampleCurveSpeed(pts, u);
+}
+
+export function instantRateAt(clip: ClipModel, elapsedInClipMs: number): number {
+  const dur = clipDurationMs(clip);
+  if (dur <= 0) return clip.speed;
+  const u = Math.max(0, Math.min(1, elapsedInClipMs / dur));
+  return effectiveSpeedAt(clip, u);
 }
 
 /** Playback duration of one clip after constant speed or velocity speed-ramp integration. */

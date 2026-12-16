@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { AVPlaybackStatus, ResizeMode, Video } from 'expo-av';
+import type { AVPlaybackStatus } from 'expo-av';
 import { Image } from 'expo-image';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
@@ -8,6 +8,7 @@ import { normalizeMediaUrl } from '../../lib/api/client';
 import { refreshSignedUrl } from '../../lib/api/media';
 import { haptic, useAutoplayAllowed } from '../../lib/hooks';
 import { Post } from '../../lib/model';
+import { CrossPlatformVideo, type CrossPlatformVideoHandle, VideoResizeMode } from './CrossPlatformVideo';
 import { Text } from '../ui/Text';
 import { feedSound, useFeedViewport } from './FeedViewport';
 
@@ -48,7 +49,7 @@ function FeedVideoBase({ post, width, onOpen, detail }: Props) {
   const [retried, setRetried] = useState(false);
   const [progress, setProgress] = useState<{ pos: number; dur: number; playing: boolean }>({ pos: 0, dur: video.duration * 1000, playing: false });
   const [aspect, setAspect] = useState<number | null>(post.type === 'short' ? 9 / 16 : null); // shorts are portrait by definition
-  const ref = useRef<Video>(null);
+  const ref = useRef<CrossPlatformVideoHandle>(null);
 
   useEffect(() => {
     setVideoUri(normalizeMediaUrl(video.url) ?? video.url);
@@ -113,22 +114,20 @@ function FeedVideoBase({ post, width, onOpen, detail }: Props) {
     <View style={[styles.frame, { width, height }]} accessible accessibilityLabel={`Video, ${clock(video.duration * 1000)}${post.type === 'short' ? ', short' : ''}`}>
       {poster ? <Image source={typeof poster === 'string' ? { uri: poster } : poster} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} /> : null}
       {armed ? (
-        <Video
+        <CrossPlatformVideo
           ref={ref}
           source={{ uri: videoUri }}
           style={[StyleSheet.absoluteFill, { opacity: ready ? 1 : 0 }]}
-          resizeMode={ResizeMode.COVER}
+          resizeMode={VideoResizeMode.COVER}
           shouldPlay={shouldPlay}
           isMuted={muted}
           isLooping
           progressUpdateIntervalMillis={250}
           onPlaybackStatusUpdate={onStatus}
           onReadyForDisplay={(e) => {
-            // Native reports naturalSize; on web the argument is the DOM `canplay` event, so read the element.
             const n = e?.naturalSize;
-            const el = (e as unknown as { target?: { videoWidth?: number; videoHeight?: number } })?.target;
-            const w = n?.width || el?.videoWidth;
-            const h = n?.height || el?.videoHeight;
+            const w = n?.width;
+            const h = n?.height;
             if (w && h) setAspect(n?.orientation === 'portrait' && w > h ? h / w : w / h);
             setReady(true);
           }}

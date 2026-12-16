@@ -19,7 +19,7 @@ import { Drama, FandomId } from '../lib/model';
 import { trendingDiscussions, trendingDramas } from '../lib/selectors';
 import { computeTopBillboard, formatBillboardUpdatedAt } from '../lib/topBillboard';
 
-/** Trending — auto-updating Top 10 Billboard & weekly momentum across all four Hallyu worlds. */
+/** Trending — auto-updating Top 10 Billboard & weekly momentum across all 13 Hallyu worlds. */
 export default function Trending() {
   const { state, getDrama } = useApp();
   const padding = useListPadding(false);
@@ -110,7 +110,7 @@ export default function Trending() {
             tab === 'dramas'
               ? live.data
                 ? `Auto-updating · ${formatBillboardUpdatedAt(updatedAt)}`
-                : 'Across K-Drama, C-Drama, Anime & Hollywood'
+                : 'Across all 13 Hallyu worlds'
               : 'Top conversations'
           }
         />

@@ -16,9 +16,16 @@
  * the TMDB adapter — that is the honest "local mode" build, not a production fallback: connected
  * builds never fall back to TMDB, and failures here surface as catalog errors, not empty success.
  */
-import { CatalogError, setHealth, type CatalogProvider } from '../catalog';
+import {
+  CatalogError,
+  hasGlobalSearchIntent,
+  hasTmdbCredentials,
+  searchTmdbGlobal,
+  setHealth,
+  type CatalogProvider,
+} from '../catalog';
 import { getBackendAccessToken, supabase, isBackendConfigured } from './client';
-import { FANDOMS, fandomById, isValidWorldDrama, reconcileWorldFormat } from '../fandoms';
+import { FANDOMS, fandomById, isValidWorldDrama, reconcileWorldFormat, worldToFormat } from '../fandoms';
 import type { Actor, Drama, Episode, FandomId, MediaType } from '../model';
 
 // ── Row shapes (as returned by the backend surface) ─────────────────────────────────────────────
@@ -38,6 +45,7 @@ interface TitleRow {
   streaming_on?: string[] | null;
   genres: string[];
   tags?: string[] | null;
+  tropes?: string[] | null;
   synopsis: string | null;
   poster_url: string | null;
   backdrop_url: string | null;
@@ -69,6 +77,8 @@ export interface SlimTitleRow {
   status?: string;
   lifecycle?: string;
   genres: string[];
+  tags?: string[] | null;
+  tropes?: string[] | null;
   synopsis: string | null;
   poster_url: string | null;
   backdrop_url: string | null;
@@ -133,10 +143,7 @@ interface DiscoveryPayload {
 const dramaIdOf = (externalId: string, mediaType: MediaType): string =>
   mediaType === 'movie' ? `tmdb-movie-${externalId}` : `tmdb-${externalId}`;
 
-const formatOf = (world: string, mediaType: MediaType): Drama['format'] => {
-  if (world === 'kdrama' || world === 'cdrama' || world === 'anime') return world;
-  return mediaType === 'movie' ? 'hollywood-movie' : 'hollywood-series';
-};
+const formatOf = (world: string, mediaType: MediaType): Drama['format'] => worldToFormat(world, mediaType);
 
 const statusOf = (
   row: { status?: string; lifecycle?: string },
@@ -172,7 +179,7 @@ function toDramaRaw(row: TitleRow): Drama {
     network: row.network ?? undefined,
     streamingOn: row.streaming_on ?? undefined,
     genres: row.genres ?? [],
-    tags: row.tags ?? undefined,
+    tags: row.tags ?? row.tropes ?? undefined,
     synopsis: row.synopsis ?? '',
     posterUrl: row.poster_url ?? undefined,
     backdropUrl: row.backdrop_url ?? undefined,
@@ -214,7 +221,7 @@ function slimToDrama(
   const premiereDate = row.first_air_date ?? meta.first_air_date ?? undefined;
   const nextEpisodeAt =
     row.next_episode_at ?? (premiereDate ? `${premiereDate}T00:00:00Z` : undefined);
-  return {
+  return reconcileWorldFormat({
     id: dramaIdOf(meta.external_id, mediaType),
     title: row.title,
     originalTitle: row.original_title ?? undefined,
@@ -226,6 +233,7 @@ function slimToDrama(
     status: resolvedStatus,
     network: row.network ?? undefined,
     genres: row.genres ?? [],
+    tags: row.tags ?? row.tropes ?? undefined,
     synopsis: row.synopsis ?? '',
     posterUrl: row.poster_url ?? undefined,
     backdropUrl: row.backdrop_url ?? undefined,
@@ -239,7 +247,7 @@ function slimToDrama(
     nextEpisodeAt,
     followerCount: Math.round(row.follower_count ?? 0),
     provider: { name: 'tmdb', id: Number(meta.external_id), mediaType },
-  };
+  });
 }
 
 const resolvedMetaCache = new Map<string, HydratedTitleMeta>();
@@ -449,6 +457,25 @@ export async function hydrateSlim(
   }
 
   let stillMissing = missing.filter((r) => !resolvedMetaCache.has(r.id));
+  if (stillMissing.length && supabase) {
+    const chunks: string[][] = [];
+    for (let i = 0; i < stillMissing.length; i += 100) {
+      chunks.push(stillMissing.slice(i, i + 100).map((r) => r.id));
+    }
+    for (const ids of chunks) {
+      const { data, error } = await runRpc(priority, signal, () => {
+        const q = supabase!.rpc('resolve_titles_meta', { p_ids: ids });
+        return signal ? q.abortSignal(signal) : q;
+      });
+      if (!error && Array.isArray(data)) {
+        for (const row of data as HydratedTitleMeta[]) {
+          if (row?.id && row?.external_id) resolvedMetaCache.set(row.id, row);
+        }
+      }
+    }
+    stillMissing = stillMissing.filter((r) => !resolvedMetaCache.has(r.id));
+  }
+
   if (stillMissing.length) {
     await warmMetaFromCatalogRpcs(signal, Math.min(2, priority));
     stillMissing = stillMissing.filter((r) => !resolvedMetaCache.has(r.id));
@@ -580,12 +607,30 @@ export const serverProvider: CatalogProvider = {
 
   async searchDramas(query, signal) {
     return call('search', async (abort) => {
-      const { data, error } = await runRpc(0, abort, () => {
-        const req = supabase!.rpc('search_titles', { p_query: query, p_limit: 24 });
-        return abort ? req.abortSignal(abort) : req;
-      });
+      const [{ data, error }, tmdbMatches] = await Promise.all([
+        runRpc(0, abort, () => {
+          const req = supabase!.rpc('search_titles', { p_query: query, p_limit: 24 });
+          return abort ? req.abortSignal(abort) : req;
+        }),
+        hasGlobalSearchIntent(query) && hasTmdbCredentials()
+          ? searchTmdbGlobal(query, abort).catch(() => [] as Drama[])
+          : Promise.resolve([] as Drama[]),
+      ]);
       if (error) throw new CatalogError(`search failed: ${error.message}`, 500);
-      return ((data ?? []) as TitleRow[]).map(toDrama).filter(isValidWorldDrama).slice(0, 20);
+      const serverResults = ((data ?? []) as TitleRow[]).map(toDrama).filter(isValidWorldDrama);
+      let extraTmdb = tmdbMatches;
+      if (!extraTmdb.length && serverResults.length < 8 && hasTmdbCredentials()) {
+        extraTmdb = await searchTmdbGlobal(query, abort).catch(() => [] as Drama[]);
+      }
+      if (!extraTmdb.length) return serverResults.slice(0, 24);
+      const seen = new Set<string>();
+      const merged: Drama[] = [];
+      for (const d of [...serverResults, ...extraTmdb]) {
+        if (!d?.id || seen.has(d.id)) continue;
+        seen.add(d.id);
+        merged.push(d);
+      }
+      return merged.slice(0, 24);
     }, signal);
   },
 

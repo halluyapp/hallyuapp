@@ -145,34 +145,36 @@ export function DramaRail({ dramas, size = 'm', reasons, style, onPressItem, bad
 export function DramaListRow({ drama, right, subtitle, onPress, onLongPress, style, title, badge, accessibilityHint }: { drama: Drama; right?: React.ReactNode; subtitle?: string; onPress?: () => void; onLongPress?: () => void; style?: StyleProp<ViewStyle>; title?: string; badge?: string; accessibilityHint?: string }) {
   const router = useRouter();
   return (
-    <Tap
-      onPress={onPress ?? (() => router.push(`/drama/${drama.id}`))}
-      onLongPress={onLongPress}
-      accessibilityRole="button"
-      accessibilityLabel={`${title ?? drama.title}${drama.year ? `, ${drama.year}` : ''}${subtitle ? `, ${subtitle}` : ''}${badge ? `, ${badge}` : ''}`}
-      accessibilityHint={accessibilityHint}
-      style={[styles.row, style]}
-    >
-      <Poster drama={drama} width={56} rounded={radius.xs} />
-      <View style={{ flex: 1 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Text variant="titleSmall" numberOfLines={1} style={{ flexShrink: 1 }}>
-            {title ?? drama.title}
+    <View style={[styles.row, style]}>
+      <Tap
+        onPress={onPress ?? (() => router.push(`/drama/${drama.id}`))}
+        onLongPress={onLongPress}
+        accessibilityRole="button"
+        accessibilityLabel={`${title ?? drama.title}${drama.year ? `, ${drama.year}` : ''}${subtitle ? `, ${subtitle}` : ''}${badge ? `, ${badge}` : ''}`}
+        accessibilityHint={accessibilityHint}
+        style={styles.rowMain}
+      >
+        <Poster drama={drama} width={56} rounded={radius.xs} />
+        <View style={{ flex: 1 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Text variant="titleSmall" numberOfLines={1} style={{ flexShrink: 1 }}>
+              {title ?? drama.title}
+            </Text>
+            {badge ? (
+              <View style={styles.rowBadge}>
+                <Text variant="overline" tone="secondary">
+                  {badge}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+          <Text variant="caption" tone="secondary" numberOfLines={1}>
+            {subtitle ?? `${drama.year} · ${drama.genres.slice(0, 2).join(', ')}${drama.network ? ` · ${drama.network}` : ''}`}
           </Text>
-          {badge ? (
-            <View style={styles.rowBadge}>
-              <Text variant="overline" tone="secondary">
-                {badge}
-              </Text>
-            </View>
-          ) : null}
         </View>
-        <Text variant="caption" tone="secondary" numberOfLines={1}>
-          {subtitle ?? `${drama.year} · ${drama.genres.slice(0, 2).join(', ')}${drama.network ? ` · ${drama.network}` : ''}`}
-        </Text>
-      </View>
+      </Tap>
       {right}
-    </Tap>
+    </View>
   );
 }
 
@@ -185,6 +187,7 @@ const styles = StyleSheet.create({
   selected: { borderWidth: 2, borderColor: colors.accent },
   check: { position: 'absolute', top: 6, right: 6, width: 22, height: 22, borderRadius: 11, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.x3, paddingVertical: space.x2 },
+  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.x3 },
 });
 
 /** Memoised: with tracked store getters, a card re-renders only when its own data changes. */

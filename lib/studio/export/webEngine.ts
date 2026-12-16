@@ -284,7 +284,7 @@ async function runWebCodecsExport(
       }
       throw new ExportError('Export cancelled.', 'cancelled');
     }
-    if (encodeError) throw new ExportError(encodeError.message, 'encode');
+    if (encodeError) throw new ExportError((encodeError as Error).message, 'encode');
 
     const tMs = Math.min(totalMs, Math.round((i * 1000) / fps));
     const windows = timeline.windows;

@@ -495,6 +495,38 @@ export function formatFandom(format: Format): FandomId {
   return FORMAT_TO_FANDOM[format] ?? 'international';
 }
 
+export function worldToFormat(world: string, mediaType: MediaType = 'tv'): Format {
+  switch (world) {
+    case 'kdrama':
+      return 'kdrama';
+    case 'cdrama':
+      return 'cdrama';
+    case 'anime':
+      return 'anime';
+    case 'hollywood':
+      return mediaType === 'movie' ? 'hollywood-movie' : 'hollywood-series';
+    case 'thai':
+      return 'thai-drama';
+    case 'japanese':
+      return 'japanese-drama';
+    case 'taiwanese':
+      return 'taiwanese-drama';
+    case 'philippine':
+      return 'philippine-drama';
+    case 'indian':
+      return 'indian-series';
+    case 'turkish':
+      return 'turkish-drama';
+    case 'latin':
+      return 'latin-drama';
+    case 'european':
+      return mediaType === 'movie' ? 'european-movie' : 'european-series';
+    case 'international':
+    default:
+      return mediaType === 'movie' ? 'intl-movie' : 'intl-series';
+  }
+}
+
 /** The world a record lives in. */
 export function dramaFandom(d: Drama): Fandom {
   return fandomById(formatFandom(dramaFormat(d)));
@@ -543,7 +575,7 @@ export function dramaLabel(d: Drama): string {
 
 /** A film has no episode list; a series does. Media type is the reliable signal. */
 export const isFilm = (d: Drama): boolean =>
-  (d.mediaType ?? (dramaFormat(d) === 'hollywood-movie' ? 'movie' : 'tv')) === 'movie';
+  (d.mediaType ?? (dramaFormat(d).endsWith('-movie') ? 'movie' : 'tv')) === 'movie';
 
 /** "2h 18m" / "68 min" — films and episodes each have a runtime. */
 export function runtimeLabel(minutes?: number): string | undefined {

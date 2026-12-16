@@ -41,7 +41,8 @@
     "test:storage-cleanup": "node --test scripts/test-storage-cleanup.mjs",
     "test:operator": "node scripts/verify-operator.mjs",
     "test:auth-repairs": "node --test scripts/test-auth-repairs.mjs",
-    "test:stabilization": "node --test scripts/test-stabilization-repairs.mjs"
+    "test:stabilization": "node --test scripts/test-stabilization-repairs.mjs",
+    "test:studio": "npx tsx scripts/tests/phase1-foundation.test.ts && npx tsx scripts/tests/phase2-workbench.test.ts && npx tsx scripts/tests/phase3-shaders.test.ts && npx tsx scripts/tests/phase4-export-audio.test.ts"
   },
   "dependencies": {
     "@expo/cli": "^0.18.31",

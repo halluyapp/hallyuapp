@@ -513,17 +513,30 @@ export default function DramaHub() {
             </Text>
           ) : null}
         </Pressable>
-        {(drama.streamingOn?.length || drama.trailerUrl) ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.x2, marginTop: space.x3 }}>
-            {drama.trailerUrl ? (
-              <Pressable onPress={openTrailer} style={styles.trailerPill} accessibilityRole="button" accessibilityLabel={`Watch ${drama.title} trailer`}>
-                <Ionicons name="play" size={13} color={colors.accentText} />
-                <Text variant="label" tone="accent">
-                  Watch trailer
-                </Text>
-              </Pressable>
-            ) : null}
-            {drama.streamingOn?.map((providerName) => {
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.x2, marginTop: space.x3 }}>
+          <Pressable
+            onPress={() => {
+              haptic.light();
+              router.push({ pathname: '/party/[dramaId]', params: { dramaId: drama.id } });
+            }}
+            style={styles.trailerPill}
+            accessibilityRole="button"
+            accessibilityLabel={`Join Watch Party for ${drama.title}`}
+          >
+            <Ionicons name="tv-outline" size={13} color={colors.accentText} />
+            <Text variant="label" tone="accent">
+              Watch Party
+            </Text>
+          </Pressable>
+          {drama.trailerUrl ? (
+            <Pressable onPress={openTrailer} style={styles.trailerPill} accessibilityRole="button" accessibilityLabel={`Watch ${drama.title} trailer`}>
+              <Ionicons name="play" size={13} color={colors.accentText} />
+              <Text variant="label" tone="accent">
+                Watch trailer
+              </Text>
+            </Pressable>
+          ) : null}
+          {drama.streamingOn?.map((providerName) => {
               const low = providerName.toLowerCase();
               const official = officialWatchLink(providerName, drama.title);
               const brandDot = low.includes('netflix')
@@ -568,8 +581,7 @@ export default function DramaHub() {
                   </Pressable>
                 );
             })}
-          </View>
-        ) : null}
+        </View>
 
         {/* Instant 1–10 Community Score Strip */}
         <View style={styles.quickRateCard}>

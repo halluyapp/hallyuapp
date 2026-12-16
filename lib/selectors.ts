@@ -1,5 +1,16 @@
-import { Fandom, fandomById, formatFandomOf, toFandoms } from './fandoms';
+import { FANDOM_IDS, Fandom, fandomById, formatFandomOf, toFandoms } from './fandoms';
 import { now } from './format';
+import {
+  HOME_FEED_CATEGORIES,
+  dramaMatchesCategory,
+  homeFeedFilterLabel,
+  isPostSnoozed,
+  isSnoozeActive,
+  matchesHomeFeedFilter,
+  type HomeFeedCategoryKey,
+  type HomeFeedCategoryMeta,
+  type HomeFeedFilterKey,
+} from './homeFeedFilter';
 import { Actor, Collection, Comment, Drama, Episode, FandomId, Post, ReactionKind, User, WatchlistItem } from './model';
 import { isVeiled, Viewer } from './spoiler';
 import { AppState, allActors, allDramas } from './store';
@@ -79,6 +90,22 @@ export function visiblePosts(s: AppState, posts: Post[] = s.posts): Post[] {
 // Feed ordering
 // ---------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------
+// Home feed view filters & snoozes (All, 13 worlds, cross-world categories)
+// ---------------------------------------------------------------------------------------------
+
+export {
+  HOME_FEED_CATEGORIES,
+  dramaMatchesCategory,
+  homeFeedFilterLabel,
+  isPostSnoozed,
+  isSnoozeActive,
+  matchesHomeFeedFilter,
+  type HomeFeedCategoryKey,
+  type HomeFeedCategoryMeta,
+  type HomeFeedFilterKey,
+};
+
 export interface Ranked {
   post: Post;
   reason?: string;
@@ -93,7 +120,10 @@ export function forYou(s: AppState): Ranked[] {
 }
 
 export function following(s: AppState): Ranked[] {
+  const snoozes = s.prefs.feedSnoozes ?? [];
+  const resolveDrama = (id?: string) => getDrama(s, id);
   return visiblePosts(s)
+    .filter((p) => !isPostSnoozed(p, snoozes, resolveDrama))
     .filter((p) => s.follows.users.includes(p.authorId) || (p.context.dramaId && s.follows.dramas.includes(p.context.dramaId)) || p.context.actorIds?.some((a) => s.follows.actors.includes(a)))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((post) => ({
@@ -113,7 +143,9 @@ export function following(s: AppState): Ranked[] {
 
 /** The ranking behind For You: engagement, recency and the member's own taste. */
 function localForYou(s: AppState): Ranked[] {
-  const posts = visiblePosts(s);
+  const snoozes = s.prefs.feedSnoozes ?? [];
+  const resolveDrama = (id?: string) => getDrama(s, id);
+  const posts = visiblePosts(s).filter((p) => !isPostSnoozed(p, snoozes, resolveDrama));
   const genres = new Set([...s.onboarding.genres, ...s.profile.favoriteGenres]);
   return posts
     .map((post) => {
@@ -474,13 +506,13 @@ export function followsAnyone(s: AppState): boolean {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Fandoms — the four worlds, as identity and as discovery
+// Fandoms — all 13 worlds, as identity and as discovery
 // ---------------------------------------------------------------------------------------------
 
 /**
  * The worlds the member belongs to. Profile wins over the onboarding answer, because the profile is
  * what they can come back and change later; an empty list means ALL, which is the default Hallyu
- * experience — never a filter that hides three quarters of the app.
+ * experience — never a filter that hides the rest of the catalog.
  */
 export function myWorlds(s: AppState): FandomId[] {
   return toFandoms(s.profile.fandoms?.length ? s.profile.fandoms : s.onboarding.fandoms);
@@ -494,8 +526,11 @@ export function followsWorld(s: AppState, id: FandomId): boolean {
 
 /** How many titles of each world the device holds — rails hide a world they have nothing for. */
 export function worldCounts(s: AppState): Record<FandomId, number> {
-  const out = { kdrama: 0, cdrama: 0, anime: 0, hollywood: 0 } as Record<FandomId, number>;
-  for (const d of allDramas(s)) out[formatFandomOf(d)] += 1;
+  const out = Object.fromEntries(FANDOM_IDS.map((id) => [id, 0])) as Record<FandomId, number>;
+  for (const d of allDramas(s)) {
+    const w = formatFandomOf(d);
+    out[w] = (out[w] ?? 0) + 1;
+  }
   return out;
 }
 
@@ -555,6 +590,6 @@ export function postsInWorld(s: AppState, id: FandomId, n = 6): Post[] {
 export function activeWorlds(s: AppState): Fandom[] {
   const counts = worldCounts(s);
   const mine = myWorlds(s);
-  const ids: FandomId[] = mine.length ? mine : (['kdrama', 'cdrama', 'anime', 'hollywood'] as FandomId[]);
+  const ids: FandomId[] = mine.length ? mine : FANDOM_IDS;
   return ids.map(fandomById).filter((f) => (counts[f.id] ?? 0) > 0);
 }

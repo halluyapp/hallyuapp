@@ -52,6 +52,10 @@ const GENRE_KEYWORDS: [RegExp, string][] = [
   [/\b(horror|scary|creepy|ghosts?|haunted)\b/, 'Horror'],
   [/\b(sci[- ]?fi|science fiction|futuristic|space|alien\w*)\b/, 'Sci-fi'],
   [/\b(slice of life|slice-of-life|everyday life)\b/, 'Slice of life'],
+  [/\b(bl|boys?\s*love|yaoi)\b/, 'Boys Love'],
+  [/\b(gl|girls?\s*love|yuri|sapphic)\b/, 'Girls Love'],
+  [/\b(cartoons?|animated|animation)\b/, 'Animation'],
+  [/\b(documentar\w*|docuseries)\b/, 'Documentary'],
 ];
 
 /** Mood words are soft: they raise a title whose own synopsis or tags use the same idea. */
@@ -72,8 +76,17 @@ const AVOID_MOOD_KEYWORDS: [RegExp, string, string[]][] = [
 const WORLD_RULES: [RegExp, FandomId][] = [
   [/\b(k-?drama|korean|korea|k drama)\b/, 'kdrama'],
   [/\b(c-?drama|chinese|china|mainland)\b/, 'cdrama'],
-  [/\b(anime|japanese|japan)\b/, 'anime'],
+  [/\b(anime)\b/, 'anime'],
+  [/\b(j-?drama|jdrama|japanese drama|japanese live[- ]action)\b/, 'japanese'],
   [/\b(hollywood|american|us series|english-language)\b/, 'hollywood'],
+  [/\b(thai|thailand|lakorn)\b/, 'thai'],
+  [/\b(taiwanese|taiwan)\b/, 'taiwanese'],
+  [/\b(pinoy|filipino|philippine|teleserye)\b/, 'philippine'],
+  [/\b(indian|bollywood|hindi|tamil|telugu)\b/, 'indian'],
+  [/\b(turkish|türkiye|turkey|dizi)\b/, 'turkish'],
+  [/\b(latin|telenovela|spanish|mexican|brazilian)\b/, 'latin'],
+  [/\b(european|french|german|nordic|scandinavian|british)\b/, 'european'],
+  [/\b(global|international cinema|world cinema)\b/, 'international'],
 ];
 
 function normalize(raw: string): string {
@@ -258,12 +271,14 @@ export function rankVibeResults(candidates: readonly Drama[], query: VibeQuery, 
     if (query.excludeCompleted && (d.status === 'completed' || completed.has(d.id))) continue;
 
     const genres = lower(d.genres);
+    const tags = lower(d.tags);
+    const attributes = [...genres, ...tags];
 
     if (query.world && worldOf(d) !== query.world) continue;
     if (query.mediaType && d.mediaType !== query.mediaType) continue;
     if (query.status && d.status !== query.status) continue;
-    if (wantGenres.length && !wantGenres.some((g) => genres.includes(g))) continue;
-    if (avoidGenres.some((g) => genres.includes(g))) continue;
+    if (wantGenres.length && !wantGenres.some((g) => attributes.includes(g))) continue;
+    if (avoidGenres.some((g) => attributes.includes(g))) continue;
     if (query.minRating !== null && (typeof d.rating !== 'number' || d.rating < query.minRating)) continue;
     if (query.maxEpisodes !== null) {
       // A short-series request needs a known episode count and a series, never a film.
@@ -273,7 +288,9 @@ export function rankVibeResults(candidates: readonly Drama[], query: VibeQuery, 
     let score = 0;
     const reasons: string[] = [];
 
-    const matchedGenres = (d.genres ?? []).filter((g) => wantGenres.includes(g.toLowerCase()));
+    const matchedGenres = [...new Set([...(d.genres ?? []), ...(d.tags ?? [])])].filter((g) =>
+      wantGenres.includes(g.toLowerCase()),
+    );
     if (matchedGenres.length) {
       score += 3 * matchedGenres.length;
       reasons.push(`${matchedGenres.join(' and ')} ${matchedGenres.length === 1 ? 'title' : 'titles'} you asked for`);

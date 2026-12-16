@@ -1,10 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import { ResizeMode, Video } from 'expo-av';
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useMemo, useRef, useState } from 'react';
 import { Animated, FlatList, PanResponder, Pressable, Share, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CrossPlatformVideo, VideoResizeMode } from '../components/media/CrossPlatformVideo';
 import { IconButton } from '../components/ui/IconButton';
 import { Text } from '../components/ui/Text';
 import { useToast } from '../components/ui/Toast';
@@ -105,12 +105,12 @@ export default function MediaViewer() {
             renderItem={({ item }) =>
               item.kind === 'video' ? (
                 <View style={{ width, height, justifyContent: 'center' }} accessibilityLabel="Video">
-                  <Video
+                  <CrossPlatformVideo
                     source={{ uri: item.uri }}
                     posterSource={typeof item.poster === 'string' ? { uri: item.poster } : item.poster}
                     usePoster={!!item.poster}
                     style={{ width, height: height * 0.8 }}
-                    resizeMode={ResizeMode.CONTAIN}
+                    resizeMode={VideoResizeMode.CONTAIN}
                     shouldPlay
                     isLooping
                     useNativeControls

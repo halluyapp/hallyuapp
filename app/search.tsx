@@ -161,15 +161,15 @@ export default function Search() {
               VIBE FINDER
             </Text>
             <Text variant="body" tone="secondary" style={{ marginTop: space.x1 }}>
-              Describe the drama you’re in the mood for, in a sentence. Hallyu reads it with filters on this device (no AI model is connected yet).
+              Describe the drama you’re in the mood for, or type any world like Thai BL, GL, Anime, Cartoons, or Documentaries.
             </Text>
             <ChipRow style={{ marginTop: space.x2 }}>
               {[
-                'A dark historical K-Drama with political intrigue and revenge',
+                'A Thai Boys Love drama with campus romance',
                 'A completed C-Drama with a powerful female lead',
-                'Something funny and comforting after a stressful day',
-                'Anime with clever battles and little romance',
-                'A short series with a satisfying ending',
+                'A dark historical K-Drama with political intrigue and revenge',
+                'Girls Love romance across Asian dramas',
+                'An animated series or cartoon with great battles',
               ].map((example) => (
                 <Chip key={example} label={example} onPress={() => { haptic.select(); setQ(example); }} />
               ))}
@@ -294,7 +294,7 @@ export default function Search() {
 
             {/* Genre Filter */}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.margin, gap: space.x2 }}>
-              {GENRES.slice(0, 10).map((g) => (
+              {GENRES.map((g) => (
                 <Chip
                   key={g}
                   label={g}
@@ -374,7 +374,7 @@ export default function Search() {
           </View>
           {!catalog.available ? (
             <View style={{ paddingHorizontal: space.margin }}>
-              <InlineNotice tone="info" icon="information-circle-outline" text="Searching the local catalog across K-Dramas, C-Dramas, Anime & Hollywood." />
+              <InlineNotice tone="info" icon="information-circle-outline" text="Searching the local catalog across all 13 Hallyu worlds." />
             </View>
           ) : null}
         </ScrollView>

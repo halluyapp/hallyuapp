@@ -1,10 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { ResizeMode, Video } from 'expo-av';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, FlatList, PanResponder, Pressable, StatusBar, StyleSheet, TextInput, useWindowDimensions, View, ViewToken } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CrossPlatformVideo, type CrossPlatformVideoHandle, VideoResizeMode } from '../components/media/CrossPlatformVideo';
 import { hasModeratorAccess } from '../lib/roles';
 import { formatClock } from '../lib/watchRules';
 import { ShareCardModal } from '../components/share/ShareCardModal';
@@ -217,7 +217,7 @@ function ShortItem({
   const [scrubRatio, setScrubRatio] = useState<number | null>(null);
   const [heartCoords, setHeartCoords] = useState<{ x: number; y: number } | null>(null);
   const postComments = useMemo(() => commentsFor(state, post.id), [state, post.id]);
-  const videoRef = useRef<Video>(null);
+  const videoRef = useRef<CrossPlatformVideoHandle>(null);
   const heart = useRef(new Animated.Value(0)).current;
   const lastTap = useRef(0);
   const singleTapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -349,11 +349,11 @@ function ShortItem({
   return (
     <View style={{ height, width, backgroundColor: drama?.tone ?? '#000' }}>
       {!veiled && post.video && videoUri && !failed && (active || !!nearActive) ? (
-        <Video
+        <CrossPlatformVideo
           ref={videoRef}
           source={{ uri: videoUri }}
           style={StyleSheet.absoluteFill}
-          resizeMode={ResizeMode.COVER}
+          resizeMode={VideoResizeMode.COVER}
           shouldPlay={playing}
           isLooping
           isMuted={muted}

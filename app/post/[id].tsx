@@ -232,12 +232,14 @@ export default function PostDetail() {
           ListEmptyComponent={<EmptyState compact icon="chatbubble-ellipses-outline" title="No comments yet" body={post.type === 'discussion' ? 'The author asked a question. Answer it.' : 'Be first. Kind, specific, spoiler-tagged if it needs it.'} actionLabel="Write a comment" onAction={() => require('comment', () => inputRef.current?.focus())} />}
         />
         {auth.status !== 'signedIn' ? (
-          <Pressable onPress={() => require('comment', () => {})} style={[styles.composer, { paddingBottom: insets.bottom + space.x2, flexDirection: 'row', alignItems: 'center', gap: space.x3 }]} accessibilityRole="button" accessibilityLabel="Sign in to comment">
-            <Text variant="body" tone="tertiary" style={{ flex: 1 }}>
-              Sign in to join the conversation
-            </Text>
+          <View style={[styles.composer, { paddingBottom: insets.bottom + space.x2, flexDirection: 'row', alignItems: 'center', gap: space.x3 }]}>
+            <Pressable onPress={() => require('comment', () => {})} style={{ flex: 1 }} accessibilityRole="button" accessibilityLabel="Sign in to join the conversation">
+              <Text variant="body" tone="tertiary">
+                Sign in to join the conversation
+              </Text>
+            </Pressable>
             <Button label="Sign in" size="sm" onPress={() => require('comment', () => {})} />
-          </Pressable>
+          </View>
         ) : (
           <View style={[styles.composer, { paddingBottom: insets.bottom + space.x2 }]}>
             {mentionMatches.length ? (

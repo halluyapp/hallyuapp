@@ -118,7 +118,7 @@ export default function Settings() {
             <SettingsRow
               icon="people-circle-outline"
               label="Fandom Rooms"
-              detail="Browse & join community rooms across all 4 worlds"
+              detail="Browse & join community rooms across all 13 worlds"
               onPress={() => router.push('/communities')}
             />
           </SettingsGroup>

@@ -11,6 +11,7 @@ import { Platform } from 'react-native';
 import { TMDB_ACCESS_TOKEN, TMDB_API_KEY } from '../constants/keys';
 import { FANDOMS, Fandom, fandomById, formatFandomOf, inferFormat, isValidWorldDrama } from './fandoms';
 import { clearServerCatalogLists, serverProvider } from './api/serverCatalog';
+import { GLOBAL_SEARCH_INTENTS, hasGlobalSearchIntent } from './globalSearchIntent';
 import { Actor, Drama, Episode, FandomId, MediaType } from './model';
 
 // Credentials live in constants/keys.ts (wired into the app; env overrides only when non-empty).
@@ -573,13 +574,82 @@ const GENRE_QUERY: Record<string, { tv?: number[]; movie?: number[]; keywords?: 
   'Slice of life': { keywords: ['slice of life'] },
   Mystery: { tv: [9648], movie: [9648] },
   Action: { tv: [10759], movie: [28] },
+  'Boys Love': { keywords: ['boys love', 'bl', 'yaoi'] },
+  'Girls Love': { keywords: ['girls love', 'gl', 'yuri'] },
+  Animation: { tv: [16], movie: [16] },
+  Documentary: { tv: [99], movie: [99] },
   Medical: { keywords: ['hospital', 'doctor', 'medical drama'] },
   Legal: { keywords: ['lawyer', 'legal drama', 'prosecutor'] },
   Youth: { keywords: ['high school', 'coming of age', 'youth'] },
   Family: { tv: [10751], movie: [10751] },
   Horror: { movie: [27], keywords: ['horror', 'zombie', 'ghost'] },
   'Sci-fi': { tv: [10765], movie: [878], keywords: ['science fiction', 'time travel'] },
+  School: { keywords: ['high school', 'school', 'campus'] },
+  Sports: { keywords: ['sports'] },
+  Supernatural: { keywords: ['supernatural'] },
+  Isekai: { keywords: ['isekai', 'reincarnation'] },
 };
+
+export { GLOBAL_SEARCH_INTENTS, hasGlobalSearchIntent };
+
+export function hasTmdbCredentials(): boolean {
+  return TMDB_TOKEN.length > 0 || TMDB_KEY.length > 0;
+}
+
+export async function searchTmdbGlobal(query: string, signal?: AbortSignal): Promise<Drama[]> {
+  if (!hasTmdbCredentials()) return [];
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  const matchedEndpoints = GLOBAL_SEARCH_INTENTS.filter((rule) => rule.re.test(trimmed)).flatMap((r) => r.endpoints);
+
+  const [multiRes, ...discoverResults] = await Promise.allSettled([
+    tmdb<{ results: (TmdbTv & TmdbMovie & { media_type?: string })[] }>(
+      '/search/multi',
+      { query: trimmed, include_adult: 'false' },
+      signal,
+    ),
+    ...matchedEndpoints.map(async (ep) => {
+      const data = await tmdb<{ results: (TmdbTv & TmdbMovie)[] }>(
+        `/discover/${ep.media}`,
+        { include_adult: 'false', ...ep.params },
+        signal,
+      );
+      return data.results.map((r) => (ep.media === 'movie' ? mapMovie(r as unknown as TmdbMovie) : mapTv(r as unknown as TmdbTv)));
+    }),
+  ]);
+
+  const seen = new Set<string>();
+  const out: Drama[] = [];
+
+  const pushUnique = (list: Drama[]) => {
+    for (const d of list) {
+      if (!d?.id || seen.has(d.id) || !hasWorld(d)) continue;
+      seen.add(d.id);
+      out.push(d);
+    }
+  };
+
+  if (multiRes.status === 'fulfilled') {
+    const multiDramas = multiRes.value.results
+      .filter((r) => r.media_type === 'movie' || r.media_type === 'tv')
+      .map((r) => (r.media_type === 'movie' ? mapMovie(r) : mapTv(r)))
+      .sort((a, b) => b.followerCount - a.followerCount);
+    pushUnique(multiDramas);
+  } else if (isAbort(multiRes.reason)) {
+    throw multiRes.reason;
+  }
+
+  for (const res of discoverResults) {
+    if (res.status === 'fulfilled') {
+      pushUnique(res.value);
+    } else if (isAbort(res.reason)) {
+      throw res.reason;
+    }
+  }
+
+  return out.slice(0, 24);
+}
 
 const isoDay = (offsetDays = 0) => new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
 
@@ -709,14 +779,9 @@ export const tmdbProvider: CatalogProvider = {
 
   async searchDramas(query, signal) {
     try {
-      // One request searches all four worlds: /search/multi returns series and films together.
-      const data = await tmdb<{ results: (TmdbTv & TmdbMovie & { media_type?: string })[] }>('/search/multi', { query, include_adult: 'false' }, signal);
-      return data.results
-        .filter((r) => r.media_type === 'movie' || r.media_type === 'tv')
-        .map((r) => (r.media_type === 'movie' ? mapMovie(r) : mapTv(r)))
-        .filter(hasWorld)
-        .sort((a, b) => b.followerCount - a.followerCount)
-        .slice(0, 20);
+      // Searches every world via /search/multi plus intent-aware TMDB /discover for BL, GL, Thai,
+      // cartoons, documentaries, etc.
+      return await searchTmdbGlobal(query, signal);
     } catch (e) {
       if (isAbort(e)) throw e;
       markDegraded();

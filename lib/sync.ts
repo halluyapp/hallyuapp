@@ -49,6 +49,7 @@ import { ensureBackendSessionToken, getBackendAccessToken, supabase } from './ap
 import { isServerPostRemoved, pruneInactivePosts, selectReconcileCandidateIds } from './syncReconcile';
 import type { AppState, Action, Prefs } from './store';
 import type { Collection, Comment, Community, Drama, FandomId, Post, ReactionKind, User, WatchlistItem } from './model';
+import { formatFandomOf } from './fandoms';
 
 // ── Failed writes ──────────────────────────────────────────────────────────────────────────────
 
@@ -212,10 +213,8 @@ function write(action: Action, prev: AppState, scope: string, work: Promise<unkn
 
 export function worldOf(state: AppState, dramaId?: string): string | null {
   if (!dramaId) return null;
-  const format = state.importedDramas.find((d) => d.id === dramaId)?.format;
-  if (!format) return null;
-  if (format === 'kdrama' || format === 'cdrama' || format === 'anime') return format;
-  return format.startsWith('hollywood') ? 'hollywood' : null;
+  const drama = state.importedDramas.find((d) => d.id === dramaId);
+  return drama ? formatFandomOf(drama) : null;
 }
 
 const FOLLOW_KINDS: Record<keyof AppState['follows'], social.FollowKind> = {
@@ -448,6 +447,7 @@ function adoptPrefs(server: ServerPrefs | null, current: Prefs): Prefs {
     guidelinesAccepted: server.guidelines_accepted ?? current.guidelinesAccepted,
     dataSaver: server.data_saver ?? current.dataSaver,
     termsVersion: server.terms_version ?? current.termsVersion,
+    feedSnoozes: current.feedSnoozes ?? [],
   };
 }
 

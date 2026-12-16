@@ -14,6 +14,7 @@
  * Nothing here runs without a session: `hasSession()` gates the mirror, so a device-local build or a
  * signed-out member keeps the original device-local behaviour untouched.
  */
+import { formatFandomOf } from '../fandoms';
 import type { Actor, Collection, Comment, Drama, NotificationGroup, Post, ReactionKind, User } from '../model';
 import type { Prefs } from '../store';
 import { ensureBackendSessionToken, getBackendAccessToken, supabase } from './client';
@@ -67,9 +68,7 @@ function parseProviderSlug(clientId: string): { external: string; mediaType: 'tv
 }
 
 function worldForDrama(drama?: Drama): string {
-  if (!drama) return 'hollywood';
-  if (drama.format === 'kdrama' || drama.format === 'cdrama' || drama.format === 'anime') return drama.format;
-  return 'hollywood';
+  return drama ? formatFandomOf(drama) : 'international';
 }
 
 /** Client drama id (`tmdb-…`) → `titles.id` uuid, materialising imported TMDB titles on demand. */

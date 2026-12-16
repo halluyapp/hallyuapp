@@ -34,20 +34,22 @@ export default function Drafts() {
           const drama = getDrama(d.context.dramaId);
           const preview = d.title || d.verdict || d.body || (d.images.length ? `${d.images.length} image${d.images.length > 1 ? 's' : ''}` : 'Empty draft');
           return (
-            <Pressable onPress={() => router.push({ pathname: '/create/[type]', params: { type: d.type, draftId: d.id } })} style={({ pressed }) => [styles.row, pressed ? { backgroundColor: colors.surface2 } : null]} accessibilityRole="button" accessibilityLabel={`${meta.label} draft: ${preview}`}>
-              {drama ? <Poster drama={drama} width={40} rounded={4} /> : <View style={styles.icon}><Ionicons name={meta.icon} size={18} color={colors.textSecondary} /></View>}
-              <View style={{ flex: 1 }}>
-                <Text variant="caption" tone="secondary">
-                  {meta.label}
-                  {drama ? ` · ${drama.title}` : ''}
-                  {d.context.episode ? ` · Ep ${d.context.episode}` : ''} · {timeAgo(d.updatedAt)}
-                </Text>
-                <Text variant="body" numberOfLines={2}>
-                  {preview}
-                </Text>
-              </View>
+            <View style={styles.row}>
+              <Pressable onPress={() => router.push({ pathname: '/create/[type]', params: { type: d.type, draftId: d.id } })} style={({ pressed }) => [styles.rowMain, pressed ? { opacity: 0.78 } : null]} accessibilityRole="button" accessibilityLabel={`${meta.label} draft: ${preview}`}>
+                {drama ? <Poster drama={drama} width={40} rounded={4} /> : <View style={styles.icon}><Ionicons name={meta.icon} size={18} color={colors.textSecondary} /></View>}
+                <View style={{ flex: 1 }}>
+                  <Text variant="caption" tone="secondary">
+                    {meta.label}
+                    {drama ? ` · ${drama.title}` : ''}
+                    {d.context.episode ? ` · Ep ${d.context.episode}` : ''} · {timeAgo(d.updatedAt)}
+                  </Text>
+                  <Text variant="body" numberOfLines={2}>
+                    {preview}
+                  </Text>
+                </View>
+              </Pressable>
               <IconButton icon="trash-outline" label="Delete draft" onPress={() => setConfirm(d.id)} />
-            </Pressable>
+            </View>
           );
         }}
         ListEmptyComponent={<EmptyState icon="document-text-outline" title="No drafts" body="Leave the composer with something written and we’ll keep it here." actionLabel="Start a post" onAction={() => router.replace('/create/post')} />}
@@ -59,5 +61,6 @@ export default function Drafts() {
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: space.x3, paddingHorizontal: space.margin, paddingVertical: space.x3, borderBottomWidth: 1, borderBottomColor: colors.borderSubtle },
+  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.x3 },
   icon: { width: 40, height: 40, borderRadius: radius.sm, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' },
 });

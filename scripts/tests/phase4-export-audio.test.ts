@@ -159,14 +159,18 @@ test('FFmpeg graph construction for multi-track audio & voice ducking', () => {
   ];
   const graph = buildFfmpegGraph(
     {
+      v: 2,
       clips: [{ id: 'c1', uri: 'vid.mp4', inMs: 0, outMs: 12_000, sourceDurationMs: 15_000, speed: 1, volume: 1, muted: false, filterId: 'none', grade: null, effects: [], rotate: 0, flipH: false, flipV: false, kenBurns: null, transitionOut: null }],
       audio: audioTracks,
       ratio: '9:16',
       quality: '1080p',
       fps: 30,
       watermark: false,
+      outro: false,
       overlays: [],
       timelineEffects: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
     },
     {
       clipPaths: { c1: '/tmp/vid.mp4' },

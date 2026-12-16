@@ -47,7 +47,10 @@ export async function probeAudioDurationMs(uri: string, fallbackMs = 30_000): Pr
   if (!uri) return fallbackMs;
   if (Platform.OS === 'web' && typeof document !== 'undefined') {
     const metaMs = await new Promise<number | null>((resolve) => {
-      const el = new Audio();
+      const el =
+        typeof window !== 'undefined' && typeof window.Audio !== 'undefined'
+          ? new window.Audio()
+          : document.createElement('audio');
       let settled = false;
       const done = (ms: number | null) => {
         if (settled) return;

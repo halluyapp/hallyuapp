@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, TextInput, View } from 'react-native';
 import { colors, radius, sizes, space } from '../../constants/theme';
 import { hasModeratorAccess } from '../../lib/roles';
-import { Fandom, fandomById, isFandomId } from '../../lib/fandoms';
+import { FANDOM_IDS, Fandom, fandomById, formatFandomOf, isFandomId } from '../../lib/fandoms';
 import { compact } from '../../lib/format';
 import { useApp } from '../../lib/hooks';
 import { Post, User } from '../../lib/model';
@@ -117,33 +117,34 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
     const items = isMe ? Object.values(state.watchlist) : [];
     let episodesWatched = 0;
     let minutesWatched = 0;
-    const worldTally: Record<string, number> = { kdrama: 0, cdrama: 0, anime: 0, hollywood: 0 };
+    const worldTally = Object.fromEntries(FANDOM_IDS.map((id) => [id, 0])) as Record<string, number>;
 
     for (const w of items) {
       const d = getDrama(w.dramaId);
       const eps = Math.max(0, w.currentEpisode ?? 0);
       episodesWatched += eps;
       minutesWatched += eps * (d?.runtime ?? 55);
-      const fmt = d?.format;
-      if (fmt === 'kdrama' || fmt === 'cdrama' || fmt === 'anime') worldTally[fmt] += Math.max(1, eps);
-      else if (fmt) worldTally.hollywood += Math.max(1, eps);
+      if (d) {
+        const fid = formatFandomOf(d);
+        worldTally[fid] = (worldTally[fid] ?? 0) + Math.max(1, eps);
+      }
     }
     for (const fav of favorites) {
       if (!fav) continue;
-      const fmt = fav.format;
-      if (fmt === 'kdrama' || fmt === 'cdrama' || fmt === 'anime') worldTally[fmt] += 3;
-      else worldTally.hollywood += 3;
+      const fid = formatFandomOf(fav);
+      worldTally[fid] = (worldTally[fid] ?? 0) + 3;
     }
     for (const w of myWorlds) {
       worldTally[w.id] = (worldTally[w.id] ?? 0) + 2;
     }
     const totalWeight = Math.max(1, Object.values(worldTally).reduce((s, n) => s + n, 0));
-    const segments = (['kdrama', 'cdrama', 'anime', 'hollywood'] as const)
+    const segments = FANDOM_IDS
       .map((id) => ({
         world: fandomById(id),
         pct: Math.round(((worldTally[id] ?? 0) / totalWeight) * 100),
       }))
-      .filter((seg) => seg.pct > 0);
+      .filter((seg) => seg.pct > 0)
+      .sort((a, b) => b.pct - a.pct);
     return {
       episodesWatched,
       hoursWatched: Math.round(minutesWatched / 60),
@@ -222,7 +223,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
           </Text>
         </Pressable>
       ) : null}
-      {/* My Fandoms — the identity line: which of the four worlds this member belongs to. */}
+      {/* My Fandoms — the identity line: which worlds this member belongs to. */}
       {myWorlds.length ? (
         <View style={styles.worlds}>
           {myWorlds.map((f) => (

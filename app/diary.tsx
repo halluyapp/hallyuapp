@@ -244,8 +244,8 @@ function DiaryRow({
 
   return (
     <View style={styles.row}>
-      <Pressable style={styles.rowTop} onPress={onToggleEdit} accessibilityRole="button" accessibilityLabel={`Edit ${entry.title}`}>
-        <View style={styles.rowBody}>
+      <View style={styles.rowTop}>
+        <Pressable style={styles.rowBody} onPress={onToggleEdit} accessibilityRole="button" accessibilityLabel={`Edit ${entry.title}`}>
           <Text variant="body" numberOfLines={1}>{entry.title}</Text>
           <Text variant="caption" tone="secondary" numberOfLines={1}>
             {entry.unit === 'episode' && entry.season != null && entry.episode != null
@@ -257,7 +257,7 @@ function DiaryRow({
           {entry.note && !editing ? (
             <Text variant="caption" tone="tertiary" numberOfLines={2}>{entry.note}</Text>
           ) : null}
-        </View>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Remove ${entry.title} from diary`}
@@ -266,7 +266,7 @@ function DiaryRow({
         >
           <Ionicons name="trash-outline" size={18} color={colors.textTertiary} />
         </Pressable>
-      </Pressable>
+      </View>
 
       {editing ? (
         <View style={styles.editor}>

@@ -23,6 +23,7 @@ import { BackendReadError, classifyReadError } from './errors';
 import { serverTitleToDrama, type ServerTitleRow } from './feed';
 import { signedUrls, uploadDmImage, type UploadProgress } from './media';
 import { isUuid, resolveTitleUuid } from './social';
+import { formatFandomOf } from '../fandoms';
 
 interface RawPollPayload {
   post_id?: string;
@@ -372,10 +373,12 @@ export function subscribeDirectMessages(
 export interface CatalogFilterQuery {
   world?: FandomId | null;
   genre?: string | null;
+  trope?: string | null;
   provider?: string | null;
   status?: 'airing' | 'upcoming' | 'completed' | null;
   minRating?: number | null;
   minYear?: number | null;
+  maxYear?: number | null;
   sort?: 'relevance' | 'rating' | 'popular' | 'newest' | 'random';
   limit?: number;
   offset?: number;
@@ -396,6 +399,8 @@ export async function discoverCatalogTitles(
       p_status: query.status ?? null,
       p_min_rating: query.minRating ?? null,
       p_min_year: query.minYear ?? null,
+      p_max_year: query.maxYear ?? null,
+      p_trope: query.trope ?? null,
       p_sort: query.sort ?? 'relevance',
       p_limit: query.limit ?? 30,
       p_offset: query.offset ?? 0,
@@ -408,15 +413,23 @@ export async function discoverCatalogTitles(
   // Honest offline fallback against already-cached real dramas in device store
   let list = [...fallbackList];
   if (query.world) {
-    list = list.filter((d) =>
-      query.world === 'hollywood'
-        ? d.format === 'hollywood-series' || d.format === 'hollywood-movie'
-        : d.format === query.world,
-    );
+    list = list.filter((d) => formatFandomOf(d) === query.world);
   }
   if (query.genre) {
     const g = query.genre.toLowerCase();
-    list = list.filter((d) => d.genres.some((item) => item.toLowerCase() === g));
+    list = list.filter(
+      (d) =>
+        d.genres.some((item) => item.toLowerCase() === g) ||
+        (d.tags ?? []).some((item) => item.toLowerCase() === g),
+    );
+  }
+  if (query.trope) {
+    const tr = query.trope.toLowerCase();
+    list = list.filter(
+      (d) =>
+        (d.tags ?? []).some((item) => item.toLowerCase() === tr) ||
+        d.genres.some((item) => item.toLowerCase() === tr),
+    );
   }
   if (query.provider) {
     const p = query.provider.toLowerCase();
@@ -431,6 +444,12 @@ export async function discoverCatalogTitles(
   }
   if (query.minRating) {
     list = list.filter((d) => (d.rating ?? 0) >= query.minRating!);
+  }
+  if (typeof query.minYear === 'number') {
+    list = list.filter((d) => (d.year ?? 0) >= query.minYear!);
+  }
+  if (typeof query.maxYear === 'number') {
+    list = list.filter((d) => (d.year ?? 0) <= query.maxYear!);
   }
   if (query.sort === 'rating') list.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
   else if (query.sort === 'newest') list.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));

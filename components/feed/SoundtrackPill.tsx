@@ -5,7 +5,12 @@ import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { colors, fonts, radius, space } from '../../constants/theme';
-import { type OstTrack, serializeOstParam } from '../../lib/api/ost';
+import {
+  clampTrimWindow,
+  formatTrackDuration,
+  type OstTrack,
+  serializeOstParam,
+} from '../../lib/api/ost';
 import { haptic } from '../../lib/hooks';
 import { Text } from '../ui/Text';
 
@@ -24,8 +29,8 @@ interface SoundtrackPillProps {
 }
 
 /**
- * Compact playable OST strip shown on posts (and inside the composer).
- * Plays official 30-second audio previews and offers a one-tap "Use sound" remix shortcut.
+ * Compact playable sound strip shown on posts, sound pages, and inside Hallyu Studio / Composer.
+ * Supports full-length songs, trimmed windows, OST previews, and links to the Sound Page (`/sound/[id]`).
  */
 export function SoundtrackPill({ track, compact = false, onRemove }: SoundtrackPillProps) {
   const router = useRouter();
@@ -34,6 +39,14 @@ export function SoundtrackPill({ track, compact = false, onRemove }: SoundtrackP
 
   const webAudioRef = useRef<HTMLAudioElement | null>(null);
   const nativeSoundRef = useRef<Audio.Sound | null>(null);
+
+  const hasTrim = typeof track.trimStartSec === 'number' || typeof track.trimEndSec === 'number';
+  const trimBounds = clampTrimWindow(track.durationSec, track.trimStartSec, track.trimEndSec);
+  const subtitleText = hasTrim
+    ? `${track.artist} · ${formatTrackDuration(trimBounds.startSec)}–${formatTrackDuration(trimBounds.endSec)}`
+    : track.fullLength
+      ? `${track.artist} · Full track (${formatTrackDuration(track.durationSec)})`
+      : `${track.artist} · ${track.genre || 'Sound'}`;
 
   const stop = useCallback(() => {
     setPlaying(false);
@@ -70,10 +83,20 @@ export function SoundtrackPill({ track, compact = false, onRemove }: SoundtrackP
     try {
       if (Platform.OS === 'web') {
         const audio = new window.Audio(track.previewUrl);
-        audio.ontimeupdate = () => {
-          if (audio.duration > 0) {
-            setProgress(Math.min(1, audio.currentTime / audio.duration));
+        audio.onloadedmetadata = () => {
+          if (trimBounds.startSec > 0 && Number.isFinite(audio.duration) && trimBounds.startSec < audio.duration) {
+            audio.currentTime = trimBounds.startSec;
           }
+        };
+        audio.ontimeupdate = () => {
+          const span = Math.max(1, trimBounds.endSec - trimBounds.startSec);
+          const rel = Math.max(0, audio.currentTime - trimBounds.startSec);
+          if (hasTrim && audio.currentTime >= trimBounds.endSec) {
+            stop();
+            return;
+          }
+          const total = hasTrim ? span : audio.duration || span;
+          if (total > 0) setProgress(Math.min(1, (hasTrim ? rel : audio.currentTime) / total));
         };
         audio.onended = () => stop();
         audio.onerror = () => stop();
@@ -82,12 +105,17 @@ export function SoundtrackPill({ track, compact = false, onRemove }: SoundtrackP
       } else {
         const { sound } = await Audio.Sound.createAsync(
           { uri: track.previewUrl },
-          { shouldPlay: true },
+          { shouldPlay: true, positionMillis: trimBounds.startSec * 1000 },
           (st) => {
             if (!st.isLoaded) return;
-            if (st.durationMillis && st.durationMillis > 0) {
-              setProgress(Math.min(1, st.positionMillis / st.durationMillis));
+            if (hasTrim && st.positionMillis >= trimBounds.endSec * 1000) {
+              stop();
+              return;
             }
+            const spanMs = Math.max(1000, trimBounds.clipDurationSec * 1000);
+            const posMs = hasTrim ? Math.max(0, st.positionMillis - trimBounds.startSec * 1000) : st.positionMillis;
+            const totalMs = hasTrim ? spanMs : st.durationMillis || spanMs;
+            setProgress(Math.min(1, posMs / totalMs));
             if (st.didJustFinish) stop();
           },
         );
@@ -98,13 +126,22 @@ export function SoundtrackPill({ track, compact = false, onRemove }: SoundtrackP
     }
   };
 
+  const openSoundPage = () => {
+    haptic.select();
+    stop();
+    router.push({
+      pathname: '/sound/[id]',
+      params: { id: track.id, ost: serializeOstParam(track) },
+    });
+  };
+
   return (
     <View style={styles.card}>
       <Pressable
         onPress={() => void toggle()}
         style={styles.playWrap}
         accessibilityRole="button"
-        accessibilityLabel={playing ? `Pause ${track.title}` : `Play ${track.title} OST preview`}
+        accessibilityLabel={playing ? `Pause ${track.title}` : `Play ${track.title}`}
       >
         {track.artworkUrl ? (
           <ExpoImage source={{ uri: track.artworkUrl }} style={StyleSheet.absoluteFill} contentFit="cover" />
@@ -114,7 +151,7 @@ export function SoundtrackPill({ track, compact = false, onRemove }: SoundtrackP
         </View>
       </Pressable>
 
-      <View style={{ flex: 1, gap: 3 }}>
+      <Pressable onPress={openSoundPage} style={{ flex: 1, gap: 3 }} accessibilityRole="link" accessibilityLabel={`Open sound page for ${track.title}`}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
           <Ionicons name="musical-notes" size={12} color={colors.accent} />
           <Text variant="label" numberOfLines={1} style={{ flexShrink: 1 }}>
@@ -122,17 +159,17 @@ export function SoundtrackPill({ track, compact = false, onRemove }: SoundtrackP
           </Text>
         </View>
         <Text variant="caption" tone="secondary" numberOfLines={1}>
-          {track.artist} · OST Preview
+          {subtitleText}
         </Text>
         {playing ? (
           <View style={styles.progressTrack}>
             <View style={[styles.progressFill, { width: `${Math.max(4, Math.round(progress * 100))}%` }]} />
           </View>
         ) : null}
-      </View>
+      </Pressable>
 
       {onRemove ? (
-        <Pressable onPress={onRemove} hitSlop={8} style={styles.iconAction} accessibilityRole="button" accessibilityLabel="Remove OST">
+        <Pressable onPress={onRemove} hitSlop={8} style={styles.iconAction} accessibilityRole="button" accessibilityLabel="Remove sound">
           <Ionicons name="close" size={16} color={colors.textSecondary} />
         </Pressable>
       ) : !compact ? (

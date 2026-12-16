@@ -1,12 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import React from 'react';
 import { FlatList, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import { aspect, colors, radius, space } from '../../constants/theme';
+import { normalizeMediaUrl } from '../../lib/api/client';
 import { compact } from '../../lib/format';
 import { useApp } from '../../lib/hooks';
 import { Post } from '../../lib/model';
 import { reactionTotal } from '../../lib/selectors';
+import { formatShortBadge, resolveShortCoverUri } from '../../lib/shortDisplay';
 import { Avatar } from '../ui/Avatar';
 import { Poster } from '../ui/Poster';
 import { Tap } from '../ui/Tap';
@@ -18,7 +22,7 @@ interface ShortCardProps {
   style?: StyleProp<ViewStyle>;
 }
 
-/** 9:16 tile: drama poster as the cover, duration, caption, author. Tap → Shorts viewer at this item. */
+/** 9:16 tile: video poster, drama poster, or sleek gradient backdrop, duration/Clip pill, caption, author. */
 function ShortCardBase({ post, width = 132, style }: ShortCardProps) {
   const router = useRouter();
   const { getUser, getDrama, isPostVeiled } = useApp();
@@ -26,11 +30,22 @@ function ShortCardBase({ post, width = 132, style }: ShortCardProps) {
   const drama = getDrama(post.context.dramaId);
   const veiled = isPostVeiled(post);
   const height = Math.round(width / aspect.short);
-  const d = post.video?.duration ?? 0;
+  const badgeLabel = formatShortBadge(post.video?.duration);
+  const coverRaw = resolveShortCoverUri(post, drama);
+  const coverUri = coverRaw ? normalizeMediaUrl(coverRaw) ?? coverRaw : null;
+
   return (
-    <Tap onPress={() => router.push({ pathname: '/shorts', params: { id: post.id } })} accessibilityRole="button" accessibilityLabel={`Short by ${author?.displayName}: ${post.body}`} style={[{ width }, style]}>
+    <Tap onPress={() => router.push({ pathname: '/shorts', params: { id: post.id } })} accessibilityRole="button" accessibilityLabel={`Short by ${author?.displayName ?? 'member'}: ${post.body}`} style={[{ width }, style]}>
       <View style={[styles.tile, { width, height, backgroundColor: drama?.tone ?? colors.surface2 }]}>
-        {drama ? <Poster drama={drama} width={width} rounded={0} style={{ height, opacity: veiled ? 0.25 : 0.9 }} /> : null}
+        {drama && !post.video?.poster ? (
+          <Poster drama={drama} width={width} rounded={0} style={{ height, opacity: veiled ? 0.25 : 0.9 }} />
+        ) : coverUri ? (
+          <Image source={{ uri: coverUri }} style={[StyleSheet.absoluteFill, { opacity: veiled ? 0.25 : 0.9 }]} contentFit="cover" transition={160} />
+        ) : (
+          <LinearGradient colors={['#26131D', '#121218', '#09090D']} style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', opacity: veiled ? 0.25 : 1 }]}>
+            <Ionicons name="film-outline" size={26} color="rgba(255,255,255,0.22)" />
+          </LinearGradient>
+        )}
         <View style={styles.scrim} />
         {veiled ? (
           <View style={styles.veil}>
@@ -41,9 +56,9 @@ function ShortCardBase({ post, width = 132, style }: ShortCardProps) {
           </View>
         ) : null}
         <View style={styles.play}>
-          <Ionicons name="play" size={14} color={colors.onMedia} />
+          <Ionicons name="play" size={12} color={colors.onMedia} />
           <Text variant="caption" style={{ color: colors.onMedia }} numeric>
-            {d}s
+            {badgeLabel}
           </Text>
         </View>
         <View style={styles.bottom}>
@@ -53,7 +68,7 @@ function ShortCardBase({ post, width = 132, style }: ShortCardProps) {
           <View style={styles.authorRow}>
             <Avatar uri={author?.avatarUrl} name={author?.displayName ?? '?'} size={18} />
             <Text variant="caption" style={{ color: colors.onMedia, flex: 1 }} numberOfLines={1}>
-              {author?.displayName}
+              {author?.displayName ?? 'Member'}
             </Text>
             <Ionicons name="heart" size={11} color={colors.onMedia} />
             <Text variant="caption" style={{ color: colors.onMedia }} numeric>
@@ -76,9 +91,20 @@ export function ShortTile({ post }: { post: Post }) {
   const { getDrama, isPostVeiled } = useApp();
   const drama = getDrama(post.context.dramaId);
   const veiled = isPostVeiled(post);
+  const coverRaw = resolveShortCoverUri(post, drama);
+  const coverUri = coverRaw ? normalizeMediaUrl(coverRaw) ?? coverRaw : null;
+
   return (
     <Tap onPress={() => router.push({ pathname: '/shorts', params: { id: post.id } })} accessibilityRole="button" accessibilityLabel={`Short: ${post.body}`} style={{ flex: 1, aspectRatio: 3 / 4, backgroundColor: drama?.tone ?? colors.surface2, overflow: 'hidden' }}>
-      {drama ? <Poster drama={drama} width={200} rounded={0} style={{ width: '100%', height: '100%', opacity: veiled ? 0.25 : 0.9 }} /> : null}
+      {drama && !post.video?.poster ? (
+        <Poster drama={drama} width={200} rounded={0} style={{ width: '100%', height: '100%', opacity: veiled ? 0.25 : 0.9 }} />
+      ) : coverUri ? (
+        <Image source={{ uri: coverUri }} style={[StyleSheet.absoluteFill, { opacity: veiled ? 0.25 : 0.9 }]} contentFit="cover" />
+      ) : (
+        <LinearGradient colors={['#26131D', '#121218', '#09090D']} style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', opacity: veiled ? 0.25 : 1 }]}>
+          <Ionicons name="film-outline" size={22} color="rgba(255,255,255,0.22)" />
+        </LinearGradient>
+      )}
       <View style={styles.play}>
         <Ionicons name="play" size={12} color={colors.onMedia} />
         <Text variant="caption" style={{ color: colors.onMedia }} numeric>

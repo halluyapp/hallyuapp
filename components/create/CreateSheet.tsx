@@ -72,6 +72,35 @@ export function CreateSheet({ visible, onClose, context }: CreateSheetProps) {
         <Ionicons name="chevron-forward" size={16} color={colors.accent} />
       </Pressable>
 
+      <Pressable
+        onPress={() => {
+          haptic.light();
+          onClose();
+          setTimeout(
+            () =>
+              router.push({
+                pathname: '/cut',
+                params: context?.dramaId ? { dramaId: context.dramaId } : undefined,
+              }),
+            160,
+          );
+        }}
+        style={({ pressed }) => [styles.pollBanner, { borderColor: colors.borderStrong }, pressed ? { opacity: 0.85 } : null]}
+        accessibilityRole="button"
+        accessibilityLabel="Open Hallyu Cut Video Studio"
+      >
+        <View style={[styles.pollIcon, { backgroundColor: colors.surface3 }]}>
+          <Ionicons name="film" size={19} color={colors.warm} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text variant="titleSmall">Hallyu Cut Studio</Text>
+          <Text variant="caption" tone="secondary">
+            Multi-clip timeline, full songs, yellow K-Drama subtitles & beat transitions
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
+      </Pressable>
+
       <View style={styles.grid}>
         {CREATE_TYPES.map((t) => (
           <Pressable key={t.type} onPress={() => open(t.type)} style={({ pressed }) => [styles.tile, pressed ? { backgroundColor: colors.surface3 } : null]} accessibilityRole="button" accessibilityLabel={t.label} accessibilityHint={t.hint}>

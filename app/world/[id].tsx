@@ -27,7 +27,7 @@ import { formatBillboardUpdatedAt } from '../../lib/topBillboard';
 type Sort = 'trending' | 'top' | 'new';
 
 /**
- * A world on its own: K-Dramas, C-Dramas, Anime or Hollywood.
+ * A world on its own across Hallyu's 13 global drama, anime & cinema worlds.
  *
  * The Hallyu default is ALL worlds mixed together — this page is what you get when you deliberately
  * narrow to one. It is also where the fandom chip on every card and every Content Hub leads, so a
@@ -240,7 +240,7 @@ export default function WorldScreen() {
         ) : null}
 
         <View style={styles.section}>
-          <SectionHeader eyebrow="Other worlds" title="One community, four fandoms" />
+          <SectionHeader eyebrow="Other worlds" title={`One community, ${FANDOMS.length} worlds`} />
           <FlatList
             horizontal
             data={FANDOMS.filter((f) => f.id !== world.id)}

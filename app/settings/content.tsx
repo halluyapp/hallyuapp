@@ -39,7 +39,7 @@ export default function ContentSettings() {
         </SettingsGroup>
         <SettingsGroup
           title="Your worlds"
-          footer="Your worlds lead For You and Explore — they never hide the others. Add a world back here any time; Hallyu shows all four when you belong to none."
+          footer={`Your worlds lead For You and Explore — they never hide the others. Add a world back here any time; Hallyu shows all ${FANDOMS.length} worlds when you belong to none.`}
         >
           <View style={{ padding: space.x4, gap: space.x3 }}>
             <ChipRow>
@@ -61,7 +61,7 @@ export default function ContentSettings() {
               })}
             </ChipRow>
             <Text variant="caption" tone="tertiary">
-              {state.profile.fandoms?.length ? `Following ${state.profile.fandoms.length} of 4 worlds.` : 'No worlds picked — showing all four equally.'}
+              {state.profile.fandoms?.length ? `Following ${state.profile.fandoms.length} of ${FANDOMS.length} worlds.` : `No worlds picked — showing all ${FANDOMS.length} equally.`}
             </Text>
           </View>
         </SettingsGroup>

@@ -14,6 +14,9 @@ const LEGACY_STORAGE_KEYS = ['hallyu.state.v4', 'hallyu.state.v3', 'hallyu.state
 
 export type Intent = 'discuss' | 'track' | 'discover' | 'reactions' | 'people' | 'actors';
 
+import type { FeedSnooze } from './homeFeedFilter';
+export type { FeedSnooze } from './homeFeedFilter';
+
 export interface Prefs {
   protection: SpoilerProtection;
   autoplay: 'always' | 'wifi' | 'never';
@@ -30,6 +33,8 @@ export interface Prefs {
   dataSaver: boolean;
   /** Version of the Terms/Guidelines the member accepted (Play UGC policy); 0 = not yet. */
   termsVersion: number;
+  /** Active Home feed snoozes & mutes for worlds or categories (24h, 7d, or forever). */
+  feedSnoozes: FeedSnooze[];
 }
 
 export interface AppState {
@@ -82,6 +87,7 @@ const defaultPrefs: Prefs = {
   dataSaver: false,
   language: 'en',
   termsVersion: 0,
+  feedSnoozes: [],
 };
 
 /** An anonymous visitor: empty until the public feeds land. */
@@ -727,6 +733,18 @@ export function sanitizePersistedState(data: Partial<AppState> | null | undefine
             ? c.reactions
             : { loved: 0, cried: 0, screamed: 0, swooned: 0, laughed: 0, furious: 0 },
       }));
+  }
+  if (cleaned.prefs && typeof cleaned.prefs === 'object') {
+    cleaned.prefs = {
+      ...defaultPrefs,
+      ...cleaned.prefs,
+      feedSnoozes: Array.isArray(cleaned.prefs.feedSnoozes)
+        ? cleaned.prefs.feedSnoozes.filter(
+            (x): x is FeedSnooze =>
+              Boolean(x && typeof x.id === 'string' && typeof x.label === 'string' && (x.kind === 'world' || x.kind === 'category')),
+          )
+        : [],
+    };
   }
   return cleaned;
 }

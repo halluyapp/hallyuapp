@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import { AVPlaybackStatus, ResizeMode, Video } from 'expo-av';
+import type { AVPlaybackStatus } from 'expo-av';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, BackHandler, PanResponder, Platform, Pressable, StatusBar, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { CrossPlatformVideo, type CrossPlatformVideoHandle, VideoResizeMode } from '../../components/media/CrossPlatformVideo';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { ScrollScreen, Screen } from '../../components/ui/Screen';
 import { ErrorState } from '../../components/ui/States';
@@ -76,7 +77,7 @@ export default function WatchPlayer() {
   };
   const isLocal = !!params.local;
 
-  const video = useRef<Video>(null);
+  const video = useRef<CrossPlatformVideoHandle>(null);
   const latest = useRef({ positionMs: 0, durationMs: 0 });
   const lastSaved = useRef(0);
   const pendingSeek = useRef<number | null>(null);
@@ -706,7 +707,7 @@ export default function WatchPlayer() {
   const stage = (
     <View style={fullScreen ? styles.stageFull : styles.stage}>
       {source && phase !== 'error' ? (
-        <Video
+        <CrossPlatformVideo
           ref={video}
           source={{
             uri: source.uri,
@@ -716,7 +717,7 @@ export default function WatchPlayer() {
             },
           }}
           style={StyleSheet.absoluteFill}
-          resizeMode={ResizeMode.CONTAIN}
+          resizeMode={VideoResizeMode.CONTAIN}
           useNativeControls={false}
           volume={volume}
           shouldPlay
