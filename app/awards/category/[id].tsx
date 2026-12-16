@@ -1,118 +1,141 @@
 /**
- * Award category — the ballot (§9): member auth gate, one vote per category, server-enforced
- * rules, configured standings, deadline states and canonical share links (§11).
+ * Award category — the ballot. Portrait nominee grid with K/C filter, pick → confirm in a sticky
+ * gold bar, one vote per category per day (server-enforced). Everyone sees who is leading; the
+ * percentages unlock only after the member has voted in this category.
  */
-import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { TopBar, Text, Button } from '../../../components/ui';
-import {
-  AwardsEmpty, AwardsHeading, Countdown, GoldRule, NomineeCard, Notice, StatusPill, shareAwardsUrl, type Phase,
-} from '../../../components/awards/kit';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Skeleton, Text, TopBar } from '../../../components/ui';
+import { AwardsEmpty, shareAwardsUrl } from '../../../components/awards/kit';
+import { Eyebrow, GOLD, GOLD_SOFT, NomineeTile, Serif } from '../../../components/awards/event';
 import { categoryPhase, formatWAT } from '../../../constants/awards';
-import { palette, space } from '../../../constants/theme';
+import { fonts, palette, radius, space } from '../../../constants/theme';
 import {
-  AwardsError, awardImageUrl, awardsShareUrl, castVote, fetchAwardCategory, fetchStandings, recordShare,
-  type AwardCategory, type AwardNominee, type AwardProgram, type AwardStanding,
+  AWARD_TIERS, AwardsError, awardImageUrl, awardsPaths, awardsShareUrl, castVote, fetchAwardCategory, fetchAwardsEvent,
+  fetchMyBallot, fetchStandings, recordShare,
+  type AwardCategory, type AwardLeader, type AwardNominee, type AwardRecognition, type AwardStanding, type MyBallot,
 } from '../../../lib/api/awards';
-import { supabase } from '../../../lib/api/client';
 import { useAuth } from '../../../lib/auth';
+import { haptic } from '../../../lib/hooks';
+
+type World = 'all' | 'K' | 'C';
 
 export default function CategoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const router = useRouter();
-  const auth = useAuth();
   const categoryId = String(id ?? '');
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const auth = useAuth();
+  const signedIn = Boolean(auth.user) && auth.status === 'signedIn';
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<AwardCategory | null>(null);
-  const [program, setProgram] = useState<AwardProgram | null>(null);
   const [nominees, setNominees] = useState<AwardNominee[]>([]);
-  const [myVote, setMyVote] = useState<string | null>(null);
+  const [order, setOrder] = useState<string[]>([]);
+  const [leader, setLeader] = useState<AwardLeader | null>(null);
+  const [winner, setWinner] = useState<AwardRecognition | null>(null);
+  const [ballot, setBallot] = useState<MyBallot>({ today: {}, total: {} });
   const [standings, setStandings] = useState<AwardStanding[] | null>(null);
-  const [winnerName, setWinnerName] = useState<string | null>(null);
+  const [world, setWorld] = useState<World>('all');
+  const [picked, setPicked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [flash, setFlash] = useState<string | null>(null);
-
-  const isAuthenticated = Boolean(auth.user) && auth.status === 'signedIn';
+  const [flash, setFlash] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
 
   const load = useCallback(async () => {
     if (!categoryId) return;
     try {
       setError(null);
-      const res = await fetchAwardCategory(categoryId);
-      setCategory(res.category);
-      setProgram(res.program);
-      setNominees(res.nominees);
-
-      const [{ data: voteRow }, { data: winner }] = await Promise.all([
-        supabase!.from('award_votes').select('nominee_id').eq('category_id', categoryId).maybeSingle(),
-        supabase!.from('award_recognitions')
-          .select('nominee:award_nominees(display_name)')
-          .eq('category_id', categoryId)
-          .eq('kind', 'winner')
-          .maybeSingle(),
-      ]);
-      setMyVote((voteRow as { nominee_id?: string } | null)?.nominee_id ?? null);
-      setWinnerName(((winner as { nominee?: { display_name?: string } } | null)?.nominee?.display_name) ?? null);
-
-      if (res.category.votes_visible && res.category.status !== 'draft' && res.category.status !== 'scheduled') {
-        try {
-          setStandings(await fetchStandings(categoryId));
-        } catch {
-          setStandings(null); // results not visible yet — surfaced as configured
-        }
+      const [ev, b] = await Promise.all([fetchAwardsEvent().catch(() => null), fetchMyBallot(signedIn)]);
+      let cat: AwardCategory | null = null;
+      let noms: AwardNominee[] = [];
+      const inEvent = ev?.categories.find((c) => c.id === categoryId);
+      if (inEvent) {
+        cat = inEvent; noms = inEvent.nominees;
+        setOrder(ev!.categories.map((c) => c.id));
+        setLeader(ev!.leaders[categoryId] ?? null);
+        setWinner(ev!.winners[categoryId] ?? null);
+      } else {
+        const res = await fetchAwardCategory(categoryId);
+        cat = res.category; noms = res.nominees;
+      }
+      setCategory(cat);
+      setNominees(noms);
+      setBallot(b);
+      if (signedIn && (b.total[categoryId] ?? 0) > 0) {
+        setStandings(await fetchStandings(categoryId).catch(() => null));
+      } else if (cat.status === 'published') {
+        setStandings(await fetchStandings(categoryId).catch(() => null));
       } else {
         setStandings(null);
       }
     } catch (e) {
-      setError(e instanceof AwardsError && e.code === 'not_found'
-        ? 'This category is not available.'
-        : e instanceof Error ? e.message : 'Could not load this category.');
+      setError(e instanceof AwardsError && e.code === 'not_found' ? 'This award is not available.' : e instanceof Error ? e.message : 'Could not load this award.');
     } finally {
       setLoading(false);
     }
-  }, [categoryId]);
+  }, [categoryId, signedIn]);
 
-  useEffect(() => { void load(); }, [load]);
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
 
-  const phase: Phase = category ? categoryPhase(category.status, category.opens_at, category.closes_at) : 'draft';
-  const showStandings = Boolean(standings && standings.length > 0 && category?.votes_visible);
+  const phase = category ? categoryPhase(category.status, category.opens_at, category.closes_at) : 'draft';
+  const open = phase === 'open' || phase === 'closing_soon';
+  const myToday = ballot.today[categoryId] ?? null;
+  const votedEver = (ballot.total[categoryId] ?? 0) > 0;
+  const pctById = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const s of standings ?? []) m[s.nominee_id] = Number(s.pct);
+    return m;
+  }, [standings]);
+  const leaderId = standings && standings[0] && standings[0].votes > 0 ? standings[0].nominee_id : leader?.nominee_id ?? null;
+  const leaderNominee = nominees.find((n) => n.id === leaderId) ?? null;
+  const worlds = useMemo(() => new Set(nominees.map((n) => n.world).filter(Boolean)), [nominees]);
+  const showFilter = worlds.has('K') && worlds.has('C');
+  const visible = nominees.filter((n) => world === 'all' || n.world === world);
+  const pickedNominee = nominees.find((n) => n.id === picked) ?? null;
+  const nextId = (() => {
+    const i = order.indexOf(categoryId);
+    if (i < 0) return null;
+    for (let k = 1; k < order.length; k++) {
+      const cand = order[(i + k) % order.length];
+      if (!ballot.today[cand]) return cand;
+    }
+    return null;
+  })();
+  const tierTitle = AWARD_TIERS.find((t) => t.key === category?.tier)?.title ?? 'Hallyu Awards 2026';
+  const heroImg = awardImageUrl(leaderNominee ?? nominees[0] ?? null);
+  const col = Math.floor((Math.min(width, 720) - space.x4 * 2 - space.x3) / 2);
 
-  const onVote = async (nominee: AwardNominee) => {
-    if (!category || busy) return;
+  const onVote = async () => {
+    if (!category || !pickedNominee || busy) return;
     setBusy(true);
     setFlash(null);
     try {
       const res = await castVote({
-        categoryId: category.id,
-        nomineeId: nominee.id,
-        returnTo: `/awards/category/${category.id}`,
-        nomineeName: nominee.display_name,
-        isAuthenticated,
+        categoryId: category.id, nomineeId: pickedNominee.id, returnTo: awardsPaths.category(category.id),
+        nomineeName: pickedNominee.display_name, isAuthenticated: signedIn,
       });
-      if (!res.ok && res.needsAuth) {
-        router.push('/(auth)/sign-in');
-        return;
-      }
-      setMyVote(nominee.id);
-      setFlash(res.ok && res.changed
-        ? `Vote recorded for ${nominee.display_name}.`
-        : `You already voted for ${nominee.display_name}.`);
-      if (category.votes_visible) {
-        try { setStandings(await fetchStandings(category.id)); } catch { /* keep prior */ }
-      }
+      if (!res.ok) { router.push('/(auth)/sign-in'); return; }
+      haptic.success();
+      setFlash({ tone: 'ok', text: `Your vote for ${pickedNominee.display_name} is in.` });
+      setPicked(null);
+      await load();
     } catch (e) {
-      const code = e instanceof AwardsError ? e.code : 'vote_failed';
-      const msg =
-        code === 'vote_already_cast' ? 'You already voted in this category — editing is off for this ballot.'
-        : code === 'voting_closed' ? 'Voting has closed for this category.'
-        : code === 'voting_not_open' ? 'Voting is not open for this category yet.'
-        : code === 'authentication_required' ? 'Sign in to cast your vote.'
-        : e instanceof Error ? e.message : 'The vote could not be recorded.';
-      setFlash(`⚠ ${msg}`);
+      haptic.error();
+      const code = e instanceof AwardsError ? e.code : '';
+      setFlash({
+        tone: 'warn',
+        text: code === 'already_today' ? 'You already voted in this award today. Come back tomorrow.'
+          : code === 'voting_closed' || /voting_closed/.test(String((e as Error)?.message)) ? 'Voting has closed for this award.'
+          : /voting_not_open/.test(String((e as Error)?.message)) ? 'Voting is not open for this award.'
+          : 'Your vote could not be recorded. Please try again.',
+      });
     } finally {
       setBusy(false);
     }
@@ -120,137 +143,209 @@ export default function CategoryScreen() {
 
   const onShare = async () => {
     if (!category) return;
-    await shareAwardsUrl(
-      awardsShareUrl(`/awards/category/${category.id}`),
-      `Vote in “${category.title}” — Hallyu Awards`
-    );
-    await recordShare('category', category.id);
+    const msg = myToday
+      ? `I voted for ${nominees.find((n) => n.id === myToday)?.display_name ?? 'my favorite'} for ${category.title} at the Hallyu Awards 2026. Who gets your vote?`
+      : `Who deserves ${category.title}? Vote at the Hallyu Awards 2026:`;
+    await shareAwardsUrl(awardsShareUrl(awardsPaths.category(category.id)), msg);
+    void recordShare('category', category.id);
   };
+
+  if (loading && !category) {
+    return (
+      <View style={styles.root}>
+        <TopBar mode="stack" title="" />
+        <View style={{ padding: space.x4, gap: space.x3 }}>
+          <Skeleton height={160} radius={radius.xl} />
+          <View style={{ flexDirection: 'row', gap: space.x3 }}>
+            <Skeleton width={col} height={Math.round(col * 1.42)} radius={radius.lg} />
+            <Skeleton width={col} height={Math.round(col * 1.42)} radius={radius.lg} />
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  if (!category) {
+    return (
+      <View style={styles.root}>
+        <TopBar mode="stack" title="Hallyu Awards" />
+        <View style={{ padding: space.x4 }}>
+          <AwardsEmpty title="Award unavailable" body={error ?? 'It may have been retired from this season.'} actionLabel="Back to the awards" onAction={() => router.replace(awardsPaths.home())} />
+        </View>
+      </View>
+    );
+  }
+
+  const bottomPad = insets.bottom + 110;
 
   return (
     <View style={styles.root}>
-      <TopBar mode="stack" title={category?.title ?? 'Category'} subtitle={program?.title} />
-      <ScrollView contentContainerStyle={styles.content}>
-        {error ? <Notice tone="warn">{error}</Notice> : null}
-        {!loading && !category && !error ? (
-          <AwardsEmpty title="Category unavailable" body="It may not be published yet. Check back when the campaign opens." />
-        ) : null}
+      <ScrollView contentContainerStyle={{ paddingBottom: bottomPad }} showsVerticalScrollIndicator={false}>
+        <View style={[styles.hero, { paddingTop: insets.top + 64 }]}>
+          {heroImg ? <Image source={{ uri: heroImg }} contentFit="cover" blurRadius={18} style={[StyleSheet.absoluteFill, { opacity: 0.55 }]} /> : null}
+          <LinearGradient colors={['rgba(0,0,0,0.4)', 'rgba(0,0,0,0.75)', '#000']} style={StyleSheet.absoluteFill} />
+          <Eyebrow>{tierTitle}</Eyebrow>
+          <Serif size={34} style={{ marginTop: 6 }}>{category.title}</Serif>
+          {category.description ? <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.75)', marginTop: 6 }}>{category.description}</Text> : null}
 
-        {category ? (
-          <View style={styles.header}>
-            <View style={styles.headRow}>
-              <StatusPill phase={phase} />
-              <Text variant="caption" tone="secondary">{category.scope ?? program?.title}</Text>
+          {winner?.nominee ? (
+            <View style={styles.leaderRow}>
+              <Ionicons name="trophy" size={16} color={GOLD} />
+              <Text variant="label" style={{ color: GOLD_SOFT }}>Winner · {winner.nominee.display_name}</Text>
             </View>
-            {category.description ? <Text variant="body" tone="secondary">{category.description}</Text> : null}
-            {phase === 'open' || phase === 'closing_soon' || phase === 'scheduled' ? (
-              <View style={{ marginTop: space.x2 }}>
-                <Countdown iso={phase === 'scheduled' ? category.opens_at : category.closes_at}
-                  prefix={phase === 'scheduled' ? 'Voting opens' : 'Voting closes'} />
-              </View>
-            ) : null}
-            <GoldRule style={{ marginTop: space.x3 }} />
+          ) : leaderNominee ? (
+            <View style={styles.leaderRow}>
+              <View style={styles.leaderDot} />
+              <Text variant="label" style={{ color: palette.white }}>
+                <Text variant="label" style={{ color: palette.gray500 }}>Leading now · </Text>{leaderNominee.display_name}
+              </Text>
+            </View>
+          ) : open ? (
+            <View style={styles.leaderRow}>
+              <Ionicons name="flash-outline" size={14} color={GOLD} />
+              <Text variant="label" style={{ color: palette.white }}>No votes yet — cast the first one</Text>
+            </View>
+          ) : null}
+
+          <Text variant="caption" style={{ color: 'rgba(255,255,255,0.55)', marginTop: 6 }}>
+            {open ? `${nominees.length} nominees · Voting closes ${formatWAT(category.closes_at)}`
+              : phase === 'published' ? 'Results announced'
+              : phase === 'scheduled' ? `Voting opens ${formatWAT(category.opens_at)}`
+              : 'Voting closed · Winner revealed at the ceremony'}
+          </Text>
+        </View>
+
+        {flash ? (
+          <View style={[styles.flash, flash.tone === 'warn' && { borderColor: 'rgba(232,163,61,0.5)' }]}>
+            <Ionicons name={flash.tone === 'ok' ? 'checkmark-circle' : 'alert-circle-outline'} size={16} color={flash.tone === 'ok' ? GOLD : palette.amber500} />
+            <Text variant="caption" style={{ color: palette.white, flex: 1 }}>{flash.text}</Text>
           </View>
         ) : null}
 
-        {phase === 'scheduled' ? (
-          <Notice>Mark your calendar — voting opens {formatWAT(category?.opens_at)} (WAT).</Notice>
+        {showFilter ? (
+          <View style={styles.filter}>
+            {(['all', 'K', 'C'] as World[]).map((w) => (
+              <Pressable key={w} onPress={() => { haptic.select(); setWorld(w); }} style={[styles.chip, world === w && styles.chipOn]} accessibilityRole="button" accessibilityState={{ selected: world === w }}>
+                <Text variant="label" style={{ color: world === w ? '#1A1205' : palette.white }}>{w === 'all' ? 'All nominees' : w === 'K' ? 'K-Drama' : 'C-Drama'}</Text>
+              </Pressable>
+            ))}
+          </View>
         ) : null}
-        {phase === 'closed' || phase === 'verifying' ? (
-          <Notice tone="warn">Voting has closed. Official totals are verified by an administrator before publication.</Notice>
-        ) : null}
-        {phase === 'published' && winnerName ? (
-          <View style={styles.winnerCard}>
-            <Ionicons name="trophy" size={22} color={palette.amber500} />
+
+        <View style={styles.grid}>
+          {visible.map((n) => (
+            <NomineeTile
+              key={n.id}
+              width={col}
+              nominee={n}
+              selected={picked === n.id}
+              myPickToday={myToday === n.id}
+              leading={n.id === leaderId}
+              pct={standings ? pctById[n.id] ?? 0 : null}
+              onPress={open && !myToday ? () => { haptic.select(); setPicked((p) => (p === n.id ? null : n.id)); } : () => router.push(awardsPaths.nominee(n.id))}
+              onLongPress={() => router.push(awardsPaths.nominee(n.id))}
+            />
+          ))}
+        </View>
+
+        {!standings && open ? (
+          <View style={styles.locked}>
+            <Ionicons name="lock-closed" size={16} color={GOLD} />
             <View style={{ flex: 1 }}>
-              <Text variant="caption" style={{ color: palette.amber500, fontWeight: '700' }}>OFFICIAL WINNER</Text>
-              <Text variant="headline">{winnerName}</Text>
-              <Text variant="caption" tone="secondary">Published by an administrator after verification</Text>
+              <Text variant="label" style={{ color: palette.white }}>Vote to unlock the live percentages</Text>
+              <Text variant="caption" tone="secondary">Everyone can see who is leading. The full race opens up once your vote is in.</Text>
             </View>
           </View>
         ) : null}
 
-        {flash ? <Notice tone={flash.startsWith('⚠') ? 'warn' : 'info'}>{flash}</Notice> : null}
-
-        {phase === 'draft' || phase === 'archived' ? (
-          <AwardsEmpty title="Not part of the live ballot" body="This category is not currently accepting votes." />
-        ) : (
-          <>
-            <AwardsHeading
-              title="Nominees"
-              subtitle={phase === 'open'
-                ? `One vote per member · ${category?.allow_vote_edit ? 'you may change your vote while open' : 'your choice is final for this ballot'}`
-                : 'Editorial summaries are provided for context.'}
-            />
-            {nominees.map((n, i) => (
-              <NomineeCard
-                key={n.id}
-                index={i}
-                name={n.display_name}
-                subtitle={n.subtitle}
-                editorial={n.editorial}
-                image={awardImageUrl(n)}
-                selected={myVote === n.id}
-                voteCount={showStandings ? (standings!.find((s) => s.nominee_id === n.id)?.votes ?? 0) : null}
-                pct={showStandings ? (standings!.find((s) => s.nominee_id === n.id)?.pct ?? null) : null}
-                disabled={phase !== 'open' || busy}
-                onPress={() => { void onVote(n); }}
-                accessibilityHint={phase === 'open'
-                  ? (isAuthenticated ? 'Casts your vote for this nominee' : 'Asks you to sign in, then returns you to this ballot')
-                  : 'Voting is not open'}
-              />
+        {standings && standings.length > 0 ? (
+          <View style={styles.race}>
+            <Eyebrow>{phase === 'published' ? 'Final results' : 'The live race'}</Eyebrow>
+            {standings.map((s, i) => (
+              <View key={s.nominee_id} style={styles.raceRow}>
+                <Text numeric style={[styles.raceRank, i === 0 && s.votes > 0 && { color: GOLD }]}>{String(i + 1).padStart(2, '0')}</Text>
+                <View style={{ flex: 1 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                    <Text variant="label" numberOfLines={1} style={{ color: palette.white, flex: 1 }}>{s.display_name}</Text>
+                    <Text numeric style={{ fontFamily: fonts.bold, fontSize: 13, color: i === 0 && s.votes > 0 ? GOLD_SOFT : palette.white }}>{Number(s.pct)}%</Text>
+                  </View>
+                  <View style={styles.raceTrack}><View style={[styles.raceFill, { width: `${Math.max(1, Number(s.pct))}%`, backgroundColor: i === 0 && s.votes > 0 ? GOLD : 'rgba(255,255,255,0.55)' }]} /></View>
+                </View>
+              </View>
             ))}
-            {phase === 'open' && !isAuthenticated ? (
-              <Button label="Sign in to vote" onPress={() => router.push('/(auth)/sign-in')} block />
-            ) : null}
-          </>
-        )}
-
-        {showStandings ? (
-          <View style={{ marginTop: space.x4 }}>
-            <AwardsHeading
-              title="Standings"
-              subtitle="Live totals from trusted backend vote rows — configured for this category."
-            />
-            {standings!.map((s, i) => (
-              <NomineeCard
-                key={s.nominee_id}
-                index={i}
-                name={s.display_name}
-                voteCount={s.votes}
-                pct={s.pct}
-                disabled
-                selected={myVote === s.nominee_id}
-              />
-            ))}
+            <Text variant="caption" tone="secondary" style={{ marginTop: space.x2 }}>Updated live from verified votes. Final counts lock when voting closes.</Text>
           </View>
         ) : null}
 
-        {category && category.status !== 'draft' ? (
-          <View style={{ marginTop: space.x4, gap: space.x2 }}>
-            <Button label="Share this ballot" onPress={() => { void onShare(); }} block />
-            <Text variant="caption" tone="secondary" align="center">
-              Links open this exact category page on every platform.
-            </Text>
-          </View>
+        {votedEver ? (
+          <Text variant="caption" tone="secondary" align="center" style={{ marginTop: space.x4 }}>
+            You've voted {ballot.total[categoryId]} time{ballot.total[categoryId] === 1 ? '' : 's'} in this award.
+          </Text>
         ) : null}
       </ScrollView>
+
+      <View style={[styles.topBar, { paddingTop: insets.top }]} pointerEvents="box-none">
+        <TopBar mode="stack" transparent safeTop={false} title=""
+          right={<Pressable onPress={onShare} hitSlop={10} accessibilityLabel="Share this award" style={styles.roundBtn}><Ionicons name="share-outline" size={18} color={palette.white} /></Pressable>} />
+      </View>
+
+      {open ? (
+        <View style={[styles.dock, { paddingBottom: insets.bottom + space.x3 }]}>
+          <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.92)', '#000']} style={StyleSheet.absoluteFill} pointerEvents="none" />
+          {myToday ? (
+            <View style={{ gap: space.x2 }}>
+              <Text variant="caption" align="center" style={{ color: 'rgba(255,255,255,0.75)' }}>
+                You voted for <Text variant="caption" style={{ color: GOLD_SOFT, fontFamily: fonts.bold }}>{nominees.find((n) => n.id === myToday)?.display_name}</Text> today · vote again tomorrow
+              </Text>
+              <View style={{ flexDirection: 'row', gap: space.x2 }}>
+                <Pressable onPress={onShare} style={[styles.dockBtn, styles.dockGhost]}><Ionicons name="share-social-outline" size={16} color={palette.white} /><Text variant="button" style={{ color: palette.white }}>Share</Text></Pressable>
+                {nextId ? (
+                  <Pressable onPress={() => router.replace(awardsPaths.category(nextId))} style={[styles.dockBtn, { flex: 1.6 }]}>
+                    <LinearGradient colors={[GOLD_SOFT, GOLD]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+                    <Text variant="button" style={{ color: '#1A1205' }}>Next award</Text><Ionicons name="arrow-forward" size={16} color="#1A1205" />
+                  </Pressable>
+                ) : (
+                  <Pressable onPress={() => router.replace(awardsPaths.home())} style={[styles.dockBtn, { flex: 1.6 }]}>
+                    <LinearGradient colors={[GOLD_SOFT, GOLD]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+                    <Text variant="button" style={{ color: '#1A1205' }}>Ballot complete</Text><Ionicons name="checkmark" size={16} color="#1A1205" />
+                  </Pressable>
+                )}
+              </View>
+            </View>
+          ) : (
+            <Pressable onPress={pickedNominee ? onVote : undefined} disabled={!pickedNominee || busy} accessibilityRole="button"
+              style={[styles.dockBtn, !pickedNominee && { opacity: 0.55 }]}>
+              {pickedNominee ? <LinearGradient colors={[GOLD_SOFT, GOLD, '#B88A3A']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} /> : <View style={[StyleSheet.absoluteFill, { backgroundColor: palette.ink800 }]} />}
+              <Text variant="button" numberOfLines={1} style={{ color: pickedNominee ? '#1A1205' : palette.gray500 }}>
+                {busy ? 'Casting your vote…' : !signedIn && pickedNominee ? `Sign in to vote for ${pickedNominee.display_name}` : pickedNominee ? `Vote for ${pickedNominee.display_name}` : 'Tap a nominee to pick your winner'}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#050505' },
-  content: { padding: space.x4, paddingBottom: space.x8 },
-  header: {
-    backgroundColor: palette.ink900, borderRadius: 14, padding: space.x4,
-    borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(214,178,94,0.3)', gap: space.x2,
-    marginBottom: space.x3,
-  },
-  headRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.x2 },
-  winnerCard: {
-    flexDirection: 'row', gap: space.x3, alignItems: 'center', padding: space.x4,
-    borderRadius: 14, backgroundColor: palette.ink850,
-    borderWidth: 1, borderColor: 'rgba(214,178,94,0.55)', marginBottom: space.x3,
-  },
+  root: { flex: 1, backgroundColor: palette.ink1000 },
+  hero: { paddingHorizontal: space.x4, paddingBottom: space.x5, overflow: 'hidden' },
+  leaderRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: space.x3, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.full, backgroundColor: 'rgba(0,0,0,0.5)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(217,178,95,0.4)' },
+  leaderDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: GOLD },
+  flash: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: space.x4, marginBottom: space.x3, padding: space.x3, borderRadius: radius.md, backgroundColor: palette.ink900, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(217,178,95,0.45)' },
+  filter: { flexDirection: 'row', gap: space.x2, paddingHorizontal: space.x4, marginBottom: space.x3 },
+  chip: { paddingHorizontal: 14, height: 34, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.22)' },
+  chipOn: { backgroundColor: GOLD, borderColor: GOLD },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x3, paddingHorizontal: space.x4, maxWidth: 720, alignSelf: 'center', width: '100%' },
+  locked: { flexDirection: 'row', gap: space.x3, alignItems: 'flex-start', margin: space.x4, padding: space.x4, borderRadius: radius.lg, backgroundColor: palette.ink900, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(217,178,95,0.3)' },
+  race: { margin: space.x4, padding: space.x4, borderRadius: radius.xl, backgroundColor: palette.ink900, gap: space.x3 },
+  raceRow: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
+  raceRank: { width: 24, fontFamily: fonts.display, fontSize: 16, color: palette.gray500 },
+  raceTrack: { height: 4, borderRadius: 2, backgroundColor: palette.ink700, marginTop: 6, overflow: 'hidden' },
+  raceFill: { height: 4, borderRadius: 2 },
+  topBar: { position: 'absolute', top: 0, left: 0, right: 0 },
+  roundBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.45)' },
+  dock: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: space.x4, paddingTop: space.x6 },
+  dockBtn: { flex: 1, flexDirection: 'row', gap: 8, height: 54, borderRadius: radius.full, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.x4 },
+  dockGhost: { flex: 1, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.3)', backgroundColor: 'rgba(255,255,255,0.06)' },
 });

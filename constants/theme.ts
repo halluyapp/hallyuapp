@@ -101,6 +101,9 @@ export const fonts = {
   semibold: 'Pretendard-SemiBold',
   bold: 'Pretendard-Bold',
   extrabold: 'Pretendard-ExtraBold',
+  /** Ceremonial display serif — awards and event surfaces only. */
+  displayMedium: 'PlayfairDisplay-Medium',
+  display: 'PlayfairDisplay-Bold',
 } as const;
 
 const t = (fontSize: number, lineHeight: number, family: string, extra?: TextStyle): TextStyle => ({

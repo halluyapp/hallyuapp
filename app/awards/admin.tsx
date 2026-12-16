@@ -14,21 +14,21 @@ import { AWARDS_DEFAULT_CLOSE_ISO, formatWAT } from '../../constants/awards';
 import { palette, radius, space } from '../../constants/theme';
 import {
   AwardsError, adminAuditLog, adminCreate, adminExtendDeadline, adminListCategories,
-  adminListEditions, adminOverview, adminPublishResult, adminSetStatus,
+  adminListEditions, adminOverview, adminPublishResult, adminSetStatus, adminCloseVoting, adminReveal, adminSetCeremonyLive,
   type AwardsAdminOverview, type AwardCategory, type AwardEdition, type AwardProgram,
 } from '../../lib/api/awards';
 import { supabase } from '../../lib/api/client';
 import { useApp } from '../../lib/hooks';
 import { hasAdminAccess } from '../../lib/roles';
 
-type Section = 'overview' | 'categories' | 'create' | 'announcements' | 'audit';
+type Section = 'ceremony' | 'overview' | 'categories' | 'create' | 'announcements' | 'audit';
 
 export default function AwardsAdmin() {
   const router = useRouter();
   const { me } = useApp();
   const isAdmin = hasAdminAccess(me.role);
 
-  const [section, setSection] = useState<Section>('overview');
+  const [section, setSection] = useState<Section>('ceremony');
   const [flash, setFlash] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [overview, setOverview] = useState<AwardsAdminOverview | null>(null);
@@ -37,6 +37,7 @@ export default function AwardsAdmin() {
   const [categories, setCategories] = useState<(AwardCategory & { program: AwardProgram })[]>([]);
   const [audit, setAudit] = useState<Awaited<ReturnType<typeof adminAuditLog>>>([]);
   const [busy, setBusy] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
 
   // create forms
@@ -115,7 +116,14 @@ export default function AwardsAdmin() {
       await adminPublishResult({ categoryId: c.id, winner, ru1: ru1 || null, ru2: ru2 || null });
     }, `Result published for “${c.title}”.`);
 
+  const liveEdition = editions.find((e) => e.status !== 'draft' && e.status !== 'archived') ?? editions[0] ?? null;
+  const showOrder = categories
+    .filter((c) => c.status !== 'archived' && c.status !== 'draft' && (!liveEdition || c.program?.edition_id === liveEdition.id))
+    .sort((a, b) => (a.reveal_order ?? 99) - (b.reveal_order ?? 99));
+  const nextReveal = showOrder.find((c) => c.status !== 'published') ?? null;
+
   const NAV: { id: Section; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+    { id: 'ceremony', label: 'Ceremony', icon: 'mic-outline' },
     { id: 'overview', label: 'Overview', icon: 'grid-outline' },
     { id: 'categories', label: 'Categories', icon: 'list-outline' },
     { id: 'create', label: 'Create', icon: 'add-circle-outline' },
@@ -135,6 +143,57 @@ export default function AwardsAdmin() {
 
         {flash ? <Notice>{flash}</Notice> : null}
         {error ? <Notice tone="warn">{error}</Notice> : null}
+
+        {section === 'ceremony' ? (
+          <>
+            <AwardsHeading title="Ceremony control room" subtitle={liveEdition ? `${liveEdition.title} · voting closes ${formatWAT(liveEdition.closes_at)} · show ${formatWAT(liveEdition.ceremony_at)}` : 'No edition yet'} />
+            {liveEdition ? (
+              <View style={{ gap: space.x2 }}>
+                <Text variant="caption" tone="secondary">
+                  Run of show: 1) close voting (or let it close on its own at the deadline) · 2) go live · 3) reveal each award in order — the winner is
+                  computed from the votes, published and pushed to everyone watching the ceremony screen · 4) end the show.
+                </Text>
+                <View style={{ flexDirection: 'row', gap: space.x2, flexWrap: 'wrap' }}>
+                  <Button
+                    label={confirmClose ? 'Tap again to close all voting' : 'Close voting now'}
+                    variant="secondary"
+                    disabled={busy}
+                    onPress={() => {
+                      if (!confirmClose) { setConfirmClose(true); return; }
+                      setConfirmClose(false);
+                      void run(async () => { const n = await adminCloseVoting(liveEdition.id, 'ceremony control room'); setFlash(`Voting closed in ${n} awards.`); }, 'Voting closed.');
+                    }}
+                  />
+                  <Button
+                    label={liveEdition.ceremony_live ? 'End the live show' : 'Go live'}
+                    disabled={busy}
+                    onPress={() => void run(() => adminSetCeremonyLive(liveEdition.id, !liveEdition.ceremony_live), liveEdition.ceremony_live ? 'The show has ended.' : 'You are live. The ceremony screen now shows reveals in real time.')}
+                  />
+                  <Button label="Open ceremony screen" variant="ghost" onPress={() => router.push('/awards/ceremony')} />
+                </View>
+                {nextReveal ? (
+                  <View style={styles.nextCard}>
+                    <Text variant="caption" style={{ color: palette.amber500, fontWeight: '700' }}>NEXT ENVELOPE</Text>
+                    <Text variant="title">{nextReveal.title}</Text>
+                    <Text variant="caption" tone="secondary">{nextReveal.status === 'open' ? 'Still open — revealing closes voting for this award first.' : `Status: ${nextReveal.status}`}</Text>
+                    <Button label={`Reveal winner · ${nextReveal.title}`} disabled={busy} onPress={() => void run(async () => { await adminReveal(nextReveal.id); }, `Winner revealed for “${nextReveal.title}”.`)} />
+                  </View>
+                ) : (
+                  <Notice tone="gold">Every envelope is open. End the live show when you're ready — the ceremony page becomes the results page.</Notice>
+                )}
+                {showOrder.map((c, i) => (
+                  <View key={c.id} style={styles.orderRow}>
+                    <Text variant="caption" numeric style={{ width: 22, color: palette.gray500 }}>{String(i + 1).padStart(2, '0')}</Text>
+                    <Text variant="label" style={{ flex: 1 }} numberOfLines={1}>{c.title}</Text>
+                    <StatusPill phase={(c.status === 'published' ? 'published' : c.status === 'open' ? 'open' : 'closed') as Phase} />
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <EmptyState icon="trophy-outline" title="No edition" body="Create an edition first." />
+            )}
+          </>
+        ) : null}
 
         {section === 'overview' ? (
           <>
@@ -433,6 +492,8 @@ function PublishControl({ busy, onPublish, categoryId }: {
 }
 
 const styles = StyleSheet.create({
+  nextCard: { gap: 6, padding: space.x3, borderRadius: radius.lg, backgroundColor: palette.ink900, borderWidth: 1, borderColor: 'rgba(232,163,61,0.5)', marginVertical: space.x2 },
+  orderRow: { flexDirection: 'row', alignItems: 'center', gap: space.x2, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.06)' },
   root: { flex: 1, backgroundColor: '#050505' },
   content: { padding: space.x4, paddingBottom: space.x8, gap: space.x3 },
   nav: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2 },

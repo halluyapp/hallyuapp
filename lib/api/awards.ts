@@ -3,8 +3,9 @@
  *
  * Rules enforced here and in Postgres (award_* RPCs), never on client counters:
  *  - account required to vote; pending ballot context survives the auth flow (spec §9.1)
- *  - one vote per member per category; edits follow category config (spec §9.2)
- *  - standings come from trusted vote rows via award_category_standings (spec §9.4)
+ *  - one vote per member, per category, per day (Lagos calendar day) — award_cast_vote
+ *  - everyone sees who is leading (award_leaders); percentages unlock only after the member has
+ *    voted in that category (award_category_standings raises vote_to_see_results otherwise)
  *  - admin actions run through audited RPCs (spec §7/§13.5/§13.6)
  */
 import { supabase } from './client';
@@ -20,6 +21,7 @@ export interface AwardEdition {
   id: string; slug: string; title: string; year: number;
   status: AwardEditionStatus; opens_at: string | null; closes_at: string | null;
   timezone: string; created_at: string;
+  ceremony_at?: string | null; tagline?: string | null; ceremony_live?: boolean;
 }
 export interface AwardProgram {
   id: string; edition_id: string; family: 'monthly' | 'annual' | 'fans_choice';
@@ -33,12 +35,21 @@ export interface AwardCategory {
   tie_rule: 'shared' | 'jury' | 'random';
   status: 'draft' | 'scheduled' | 'open' | 'closed' | 'verifying' | 'published' | 'archived';
   opens_at: string | null; closes_at: string | null; share_cards: string[];
+  tier?: AwardTier; sort?: number; reveal_order?: number | null; revealed_at?: string | null;
 }
+export type AwardTier = 'main' | 'performance' | 'craft' | 'fan';
+export const AWARD_TIERS: { key: AwardTier; title: string; blurb: string }[] = [
+  { key: 'main', title: 'The Grand Honors', blurb: 'The biggest awards of the night' },
+  { key: 'performance', title: 'Performance', blurb: 'The faces that moved us' },
+  { key: 'craft', title: 'Craft & Sound', blurb: 'The artists behind the screen' },
+  { key: 'fan', title: 'Fan Favorites', blurb: 'Pure fandom energy' },
+];
 export interface AwardNominee {
   id: string; category_id: string; kind: AwardCategory['nominee_kind'];
   display_name: string; subtitle: string | null; editorial: string | null;
   tmdb_id: number | null; tmdb_media_type: 'tv' | 'movie' | 'person' | null;
   image_path: string | null; sort: number; external_ref: string | null; archived: boolean;
+  world?: 'K' | 'C' | 'Global' | null;
 }
 export interface AwardStanding {
   nominee_id: string; display_name: string; votes: number; pct: number;
@@ -115,8 +126,8 @@ export async function fetchAwardsHome(): Promise<{
     programs = (progs ?? []) as unknown as AwardProgram[];
     for (const p of (progs ?? []) as unknown as (AwardProgram & { categories: AwardCategory[] })[]) {
       categoriesByProgram[p.id] = (p.categories ?? [])
-        .filter((c) => c.status !== 'draft')
-        .sort((a, b) => a.title.localeCompare(b.title));
+        .filter((c) => c.status !== 'draft' && c.status !== 'archived')
+        .sort(byEventOrder);
     }
   }
 
@@ -148,7 +159,7 @@ export async function fetchAwardProgram(slug: string): Promise<{
   return {
     program: row,
     edition: row.edition,
-    categories: row.categories.filter((c) => c.status !== 'draft').sort((a, b) => a.title.localeCompare(b.title)),
+    categories: row.categories.filter((c) => c.status !== 'draft' && c.status !== 'archived').sort(byEventOrder),
   };
 }
 
@@ -194,10 +205,116 @@ export async function fetchAwardNominee(id: string): Promise<{
   return { nominee: row, category: row.category, program: row.category.program, edition: row.category.program.edition };
 }
 
-export async function fetchStandings(categoryId: string): Promise<AwardStanding[]> {
+function byEventOrder(a: AwardCategory, b: AwardCategory): number {
+  return (a.sort ?? 0) - (b.sort ?? 0) || a.title.localeCompare(b.title);
+}
+
+/** Full standings with percentages. Returns null when the member has not voted here yet. */
+export async function fetchStandings(categoryId: string): Promise<AwardStanding[] | null> {
   const { data, error } = await supabase!.rpc('award_category_standings', { p_category: categoryId });
-  if (error) throw new AwardsError(error.code ?? 'standings_failed', error.message);
+  if (error) {
+    if (/vote_to_see_results|results_not_visible|authentication/i.test(error.message ?? '') || error.code === '42501') {
+      return null;
+    }
+    throw new AwardsError(error.code ?? 'standings_failed', error.message);
+  }
   return (data ?? []) as unknown as AwardStanding[];
+}
+
+// ── The event (home, ballot, ceremony) ─────────────────────────────────────────────────────
+export type EventStage = 'voting' | 'closing' | 'countdown' | 'live' | 'results';
+export interface AwardLeader { category_id: string; nominee_id: string; display_name: string }
+export interface AwardsEvent {
+  edition: AwardEdition | null;
+  categories: (AwardCategory & { nominees: AwardNominee[] })[];
+  leaders: Record<string, AwardLeader>;
+  turnout: { votes: number; voters: number };
+  winners: Record<string, AwardRecognition>;
+}
+
+export function eventStage(edition: AwardEdition | null, now = Date.now()): EventStage {
+  if (!edition) return 'voting';
+  if (edition.ceremony_live) return 'live';
+  if (edition.status === 'published' || edition.status === 'archived') return 'results';
+  const close = edition.closes_at ? new Date(edition.closes_at).getTime() : null;
+  const ceremony = edition.ceremony_at ? new Date(edition.ceremony_at).getTime() : null;
+  if (edition.status === 'closed' || edition.status === 'verifying' || (close && now >= close)) {
+    if (ceremony && now >= ceremony + 4 * 3600 * 1000) return 'results';
+    return 'countdown';
+  }
+  if (close && close - now < 48 * 3600 * 1000) return 'closing';
+  return 'voting';
+}
+
+export async function fetchAwardsEvent(): Promise<AwardsEvent> {
+  const { data: editions, error } = await supabase!
+    .from('award_editions')
+    .select('*')
+    .neq('status', 'draft')
+    .order('year', { ascending: false })
+    .order('created_at', { ascending: true })
+    .limit(1);
+  if (error) throw new AwardsError(error.code ?? 'event_failed', error.message);
+  const edition = (editions?.[0] as AwardEdition | undefined) ?? null;
+  if (!edition) return { edition: null, categories: [], leaders: {}, turnout: { votes: 0, voters: 0 }, winners: {} };
+
+  const [cats, leaders, turnout, recs] = await Promise.all([
+    supabase!
+      .from('award_categories')
+      .select('*, program:award_programs!inner(edition_id, enabled), nominees:award_nominees(*)')
+      .eq('program.edition_id', edition.id)
+      .eq('program.enabled', true)
+      .neq('status', 'archived')
+      .neq('status', 'draft'),
+    supabase!.rpc('award_leaders', { p_edition: edition.id }),
+    supabase!.rpc('award_turnout', { p_edition: edition.id }),
+    supabase!
+      .from('award_recognitions')
+      .select('*, nominee:award_nominees(display_name,subtitle,image_path,tmdb_id,tmdb_media_type)')
+      .eq('edition_id', edition.id)
+      .eq('kind', 'winner'),
+  ]);
+  if (cats.error) throw new AwardsError(cats.error.code ?? 'event_categories', cats.error.message);
+  const categories = ((cats.data ?? []) as unknown as (AwardCategory & { nominees: AwardNominee[] })[])
+    .map((c) => ({ ...c, nominees: (c.nominees ?? []).filter((n) => !n.archived).sort((a, b) => a.sort - b.sort) }))
+    .sort(byEventOrder);
+  const leaderMap: Record<string, AwardLeader> = {};
+  for (const l of (leaders.data ?? []) as AwardLeader[]) leaderMap[l.category_id] = l;
+  const winners: Record<string, AwardRecognition> = {};
+  for (const r of (recs.data ?? []) as unknown as AwardRecognition[]) winners[r.category_id] = r;
+  track('awards.visit', { edition: edition.slug });
+  return {
+    edition,
+    categories,
+    leaders: leaderMap,
+    turnout: (turnout.data as { votes: number; voters: number } | null) ?? { votes: 0, voters: 0 },
+    winners,
+  };
+}
+
+/** The signed-in member's votes: today's pick per category + lifetime vote count per category. */
+export interface MyBallot { today: Record<string, string>; total: Record<string, number> }
+export function lagosDay(d = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  } catch {
+    return new Date(d.getTime() + 3600 * 1000).toISOString().slice(0, 10);
+  }
+}
+export async function fetchMyBallot(signedIn: boolean): Promise<MyBallot> {
+  const empty: MyBallot = { today: {}, total: {} };
+  if (!signedIn || !supabase) return empty;
+  // RLS (award_votes_own_read) returns only the caller's own rows.
+  const { data, error } = await supabase
+    .from('award_votes')
+    .select('category_id, nominee_id, vote_day');
+  if (error) return empty;
+  const day = lagosDay();
+  for (const v of (data ?? []) as { category_id: string; nominee_id: string; vote_day: string }[]) {
+    empty.total[v.category_id] = (empty.total[v.category_id] ?? 0) + 1;
+    if (v.vote_day === day) empty.today[v.category_id] = v.nominee_id;
+  }
+  return empty;
 }
 
 export async function fetchHallOfFame(): Promise<{
@@ -241,6 +358,9 @@ export async function castVote(params: {
     p_category: params.categoryId,
     p_nominee: params.nomineeId,
   });
+  if (error && /vote_already_cast_today/.test(error.message ?? '')) {
+    throw new AwardsError('already_today', 'You already voted in this category today. Come back tomorrow.');
+  }
   if (error) throw new AwardsError(error.code ?? 'vote_failed', error.message);
   const changed = Boolean((data as { changed?: boolean } | null)?.changed);
   track('awards.vote_success', { category: params.categoryId, nominee: params.nomineeId, changed });
@@ -263,6 +383,7 @@ export const awardsPaths = {
   category: (id: string) => `/awards/category/${id}`,
   nominee: (id: string) => `/awards/nominee/${id}`,
   hallOfFame: () => '/awards/hall-of-fame',
+  ceremony: () => '/awards/ceremony',
   admin: () => '/awards/admin',
 };
 export function awardsShareUrl(path: string): string {
@@ -374,4 +495,23 @@ export async function adminAuditLog(limit = 30): Promise<
     .limit(limit);
   if (error) throw new AwardsError(error.code ?? 'audit_failed', error.message);
   return data ?? [];
+}
+
+// ── Ceremony controls (admin) ───────────────────────────────────────────────────────────────
+export async function adminCloseVoting(editionId: string, reason?: string): Promise<number> {
+  const { data, error } = await supabase!.rpc('award_admin_close_voting', { p_edition: editionId, p_reason: reason ?? null });
+  if (error) throw new AwardsError(error.code ?? 'close_failed', error.message);
+  track('awards.admin_action', { action: 'close_voting' });
+  return (data as { closed?: number } | null)?.closed ?? 0;
+}
+export async function adminSetCeremonyLive(editionId: string, live: boolean): Promise<void> {
+  const { error } = await supabase!.rpc('award_admin_set_ceremony_live', { p_edition: editionId, p_live: live });
+  if (error) throw new AwardsError(error.code ?? 'live_failed', error.message);
+  track('awards.admin_action', { action: live ? 'ceremony_live' : 'ceremony_off' });
+}
+export async function adminReveal(categoryId: string): Promise<{ winner: string; total_votes: number }> {
+  const { data, error } = await supabase!.rpc('award_admin_reveal', { p_category: categoryId });
+  if (error) throw new AwardsError(error.code ?? 'reveal_failed', error.message);
+  track('awards.admin_action', { action: 'reveal', category: categoryId });
+  return data as { winner: string; total_votes: number };
 }
