@@ -225,6 +225,11 @@ export default function EventsScreen() {
                 />
               ) : null}
               <IconButton
+                icon="trophy-outline"
+                label="Hallyu Awards 2026"
+                onPress={() => router.push('/awards')}
+              />
+              <IconButton
                 icon="share-social-outline"
                 label="Share Live Events"
                 onPress={() => void handleShareHub()}
@@ -256,6 +261,30 @@ export default function EventsScreen() {
             jump straight into synchronized Episode Watch Rooms.
           </Text>
         </LinearGradient>
+
+        {/* Hallyu Awards 2026 Spotlight */}
+        <Pressable
+          onPress={() => router.push('/awards')}
+          style={({ pressed }) => [styles.awardsCard, pressed && { opacity: 0.88 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Open Hallyu Awards 2026"
+        >
+          <View style={styles.awardsBadge}>
+            <Ionicons name="trophy" size={18} color="#D9B25F" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text variant="overline" style={{ color: '#D9B25F' }}>
+              HALLYU AWARDS 2026
+            </Text>
+            <Text variant="titleSmall" style={{ marginTop: 1 }}>
+              Official Fan Voting & Ceremony
+            </Text>
+            <Text variant="caption" tone="secondary">
+              Cast daily votes across categories and follow the ceremony countdown
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color="#D9B25F" />
+        </Pressable>
 
         {/* World Filter Pills */}
         <View style={styles.filterRow}>
@@ -648,5 +677,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: space.x2,
     marginTop: 2,
+  },
+  awardsCard: {
+    marginTop: space.x3,
+    padding: space.x4,
+    borderRadius: radius.xl,
+    backgroundColor: '#120C0E',
+    borderWidth: 1,
+    borderColor: 'rgba(217,178,95,0.42)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
+  },
+  awardsBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(217,178,95,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

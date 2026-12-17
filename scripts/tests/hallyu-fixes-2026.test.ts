@@ -9,11 +9,15 @@ import {
   AWARDS_PROGRAMS,
   categoryPhase,
   countdownParts,
+  dedupeAwardNominees,
+  filterCategoriesByWorld,
   formatAwardSubtitle,
+  formatLiveVotePct,
   formatWAT,
   inferCategoryWorld,
   isPendingEligibility,
   needsCreditConfirmation,
+  nextUnvotedCategoryInWorld,
   nomineeCrestLabel,
   normalizeRomanizedName,
 } from '../../lib/awardsLogic';
@@ -180,6 +184,60 @@ test('Awards world inference, Romanization cleanup, subtitle formatting, and eli
   assert.equal(nomineeCrestLabel('K'), 'K-DRAMA');
   assert.equal(nomineeCrestLabel('C', 1), 'C-DRAMA · #1');
   assert.equal(nomineeCrestLabel('Global'), 'GLOBAL');
+
+  // K-Movie & C-Movie inference
+  assert.equal(inferCategoryWorld({ slug: 'k-movie-awards', title: 'Best K-Movie' }), 'K');
+  assert.equal(inferCategoryWorld({ slug: 'c-best-film', title: 'Best Film (China)', scope: 'C-Movie' }), 'C');
+  assert.equal(inferCategoryWorld({ slug: 'c-best-actor-movie', title: 'Best Actor (C-Movie)' }), 'C');
+
+  // Live percentage formatting to 0.001% precision
+  assert.equal(formatLiveVotePct(42), '42.000%');
+  assert.equal(formatLiveVotePct(33.3334), '33.333%');
+  assert.equal(formatLiveVotePct(0.001), '0.001%');
+  assert.equal(formatLiveVotePct(-5), '0.000%');
+  assert.equal(formatLiveVotePct(120), '100.000%');
+  assert.equal(formatLiveVotePct(null), '0.000%');
+});
+
+test('Awards world scoping filters categories, advances within world, and keeps dual-work actors', () => {
+  const cats = [
+    { id: 'k1', slug: 'k-daesang', title: 'Grand Prize (Daesang)', status: 'open' },
+    { id: 'k2', slug: 'k-best-drama', title: 'Best K-Drama', status: 'open' },
+    { id: 'c1', slug: 'c-grand-prix', title: 'Grand Prix (China)', status: 'open' },
+    { id: 'c2', slug: 'c-best-film', title: 'Best C-Movie', status: 'open' },
+    { id: 'k3', slug: 'k-movie-awards', title: 'Best K-Movie', status: 'closed' },
+  ];
+
+  assert.deepEqual(filterCategoriesByWorld(cats, 'K').map((c) => c.id), ['k1', 'k2', 'k3']);
+  assert.deepEqual(filterCategoriesByWorld(cats, 'C').map((c) => c.id), ['c1', 'c2']);
+  assert.equal(filterCategoriesByWorld(cats, 'all').length, 5);
+
+  // Scoped "Next award" stays strictly in K when active world is K
+  assert.equal(nextUnvotedCategoryInWorld(cats, 'k1', { k1: 'n1' }, 'K'), 'k2');
+  assert.equal(nextUnvotedCategoryInWorld(cats, 'k2', { k1: 'n1', k2: 'n2' }, 'K'), null);
+  // Scoped "Next award" stays strictly in C when active world is C
+  assert.equal(nextUnvotedCategoryInWorld(cats, 'c1', { c1: 'n3' }, 'C'), 'c2');
+  // Unscoped advances across K -> C
+  assert.equal(nextUnvotedCategoryInWorld(cats, 'k2', { k1: 'n1', k2: 'n2' }, 'all'), 'c1');
+
+  // Same actor appearing in two distinct works stays in slate; exact work duplicate collapses
+  const deduped = dedupeAwardNominees([
+    { display_name: 'Tian Xiwei', subtitle: 'Pursuit of Jade', sort: 1, archived: false },
+    { display_name: 'Tian Xiwei', subtitle: 'Where the Mask Ends', sort: 2, archived: false },
+    { display_name: 'Tian Xiwei (C)', subtitle: 'Pursuit of Jade', sort: 3, archived: false },
+    { display_name: 'Sun Qian', subtitle: 'The Early Spring', sort: 4, archived: false },
+    { display_name: 'Sun Qian', subtitle: 'Love Story in the 1970s', sort: 5, archived: false },
+  ]);
+  assert.equal(deduped.length, 4);
+  assert.deepEqual(
+    deduped.map((d) => `${d.display_name} (${d.subtitle})`),
+    [
+      'Tian Xiwei (Pursuit of Jade)',
+      'Tian Xiwei (Where the Mask Ends)',
+      'Sun Qian (The Early Spring)',
+      'Sun Qian (Love Story in the 1970s)',
+    ],
+  );
 });
 
 test('Nari Cut validator & applier mutate clips safely and reject invalid ops', () => {

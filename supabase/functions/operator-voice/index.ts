@@ -176,7 +176,6 @@ async function loadRoutingBundle(): Promise<RoutingBundle> {
 }
 
 const BLOCKED_LEGACY_MODELS = new Set([
-  'gemini-3.1-pro-preview',
   'gemini-4-neon',
   'gemini-4-carbon',
   'gemini-4-argon',
@@ -668,7 +667,7 @@ async function handleStreamingChat(
   const mode = typeof body.mode === 'string' ? body.mode.trim() : undefined;
   const wantStream = body.stream !== false;
   const temperature = typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? body.temperature : undefined;
-  const maxTokens = typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens) ? Math.min(Math.max(body.maxTokens, 64), 4096) : 1800;
+  const maxTokens = typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens) ? Math.min(Math.max(body.maxTokens, 64), 8192) : 1800;
 
   if (mode === 'studio_cut') {
     const customSystem = typeof body.system === 'string' && body.system.trim()

@@ -1070,8 +1070,9 @@ test('Universal Android Compatibility & Independent Verified Web Deployment: all
     const buildGradle = readFileSync(join(tmpRepo, 'android/app/build.gradle'), 'utf8');
     const mainApp = readFileSync(join(tmpRepo, 'android/app/src/main/java/com/hallyu/app/MainApplication.kt'), 'utf8');
     assert.match(gradleProps, /expo\.useLegacyPackaging=true/);
+    assert.match(gradleProps, /reactNativeArchitectures=armeabi-v7a,arm64-v8a/);
     assert.match(buildGradle, /useLegacyPackaging true/);
-    assert.match(buildGradle, /include "arm64-v8a", "armeabi-v7a", "x86_64", "x86"/);
+    assert.match(buildGradle, /include "arm64-v8a", "armeabi-v7a"/);
     assert.match(buildGradle, /universalApk true/);
     assert.match(buildGradle, /versionName "1\.0\.999"/);
     assert.equal(existsSync(join(tmpRepo, 'android/app/src/main/java/com/hallyu/app/HallyuApkInstallerModule.kt')), true);

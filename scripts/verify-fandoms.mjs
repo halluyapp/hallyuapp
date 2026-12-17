@@ -43,7 +43,7 @@ try {
   ok('French series → European', inferFormat({ media: 'tv', language: 'fr' }) === 'european-series');
   ok('an unknown origin lands in Global, never dropped', inferFormat({ media: 'tv', language: 'xx' }) === 'intl-series');
   ok('a film with no origin lands in Global film', inferFormat({ media: 'movie' }) === 'intl-movie');
-  ok('isValidWorldDrama accepts every real record (open catalog)', isValidWorldDrama({ mediaType: 'tv', format: 'anime', originalLanguage: 'ja', region: 'JP', genres: ['Comedy', 'Romance'] }) === true);
+  ok('isValidWorldDrama accepts every real record (open catalog)', isValidWorldDrama({ mediaType: 'tv', format: 'japanese-drama', originalLanguage: 'ja', region: 'JP', genres: ['Comedy', 'Romance'] }) === true);
   ok('English film → Hollywood film', inferFormat({ media: 'movie', language: 'en' }) === 'hollywood-movie');
   ok('English series → Hollywood series', inferFormat({ media: 'tv', language: 'en' }) === 'hollywood-series');
   ok('no language: film keeps its film shape in Global', inferFormat({ media: 'movie' }) === 'intl-movie');

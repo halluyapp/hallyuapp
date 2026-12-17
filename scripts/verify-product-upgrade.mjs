@@ -213,7 +213,10 @@ assert(homeSrc.includes('WebAppInstallBanner'), 'Home feed must surface WebAppIn
 
 const welcomeSrc = read('app/(auth)/welcome.tsx');
 assert(welcomeSrc.includes('INSIDE HALLYU · APP SCREENSHOTS PREVIEW'), 'Web Landing page must render interactive App Screenshots Showcase');
-assert(welcomeSrc.includes('Install on iPhone / iPad'), 'Web Landing page must offer 2-tap iPhone Home-Screen installer');
+assert(
+  welcomeSrc.includes('Install on iPhone') && welcomeSrc.includes('Install Hallyu on iPhone / iPad'),
+  'Web Landing page must offer 2-tap iPhone Home-Screen installer',
+);
 
 assert(read('app/events.tsx').includes('toggleEventRsvp'), 'Live Events Hub must wire toggleEventRsvp');
 assert(read('app/settings/bug-report.tsx').includes('submitSupportTicket'), 'Bug Report screen must wire submitSupportTicket');

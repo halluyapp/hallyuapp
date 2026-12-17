@@ -17,7 +17,7 @@
       "backgroundColor": "#000000"
     },
     "assetBundlePatterns": [
-      "**/*"
+      "assets/**"
     ],
     "plugins": [
       "expo-router",

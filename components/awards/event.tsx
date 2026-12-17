@@ -4,12 +4,15 @@
  * of settings. Ceremonial type uses Playfair Display; everything else stays on Pretendard.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Pressable, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native';
+import { Animated, Easing, Pressable, StyleSheet, View, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '../ui';
-import { awards, countdownParts, formatWAT, type CountdownParts } from '../../constants/awards';
+import {
+  awards, countdownParts, formatAwardSubtitle, formatLiveVotePct, formatWAT, inferCategoryWorld,
+  type CountdownParts,
+} from '../../constants/awards';
 import { fonts, palette, radius, space } from '../../constants/theme';
 import {
   awardImageUrl, type AwardCategory, type AwardEdition, type AwardLeader, type AwardNominee,
@@ -100,6 +103,106 @@ export function BigCountdown({ iso, label }: { iso: string | null | undefined; l
   );
 }
 
+export function AnimatedPctNumber({
+  value,
+  style,
+}: {
+  value: number;
+  style?: TextStyle | TextStyle[];
+}) {
+  const target = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+  const [display, setDisplay] = useState(target);
+  const currentRef = useRef(0);
+
+  useEffect(() => {
+    const startVal = currentRef.current;
+    if (typeof requestAnimationFrame === 'undefined' || Math.abs(target - startVal) < 0.0005) {
+      currentRef.current = target;
+      setDisplay(target);
+      return;
+    }
+    let raf = 0;
+    const duration = 520;
+    const startedAt = Date.now();
+    const tick = () => {
+      const elapsed = Date.now() - startedAt;
+      const t = Math.min(1, elapsed / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const next = startVal + (target - startVal) * eased;
+      currentRef.current = next;
+      setDisplay(next);
+      if (t < 1) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        currentRef.current = target;
+        setDisplay(target);
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target]);
+
+  return (
+    <Text numeric style={[{ fontVariant: ['tabular-nums'] }, style]}>
+      {formatLiveVotePct(display)}
+    </Text>
+  );
+}
+
+export function AnimatedPctBar({
+  pct,
+  leading,
+  height = 4,
+}: {
+  pct: number;
+  leading?: boolean;
+  height?: number;
+}) {
+  const clamped = Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+  const visualFrac = clamped > 0 ? Math.max(0.02, clamped / 100) : 0;
+  const [trackW, setTrackW] = useState(0);
+  const anim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.timing(anim, {
+      toValue: visualFrac,
+      duration: 540,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [anim, visualFrac]);
+
+  const tx = trackW > 0
+    ? anim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [-trackW, 0],
+      })
+    : -1000;
+
+  return (
+    <View
+      onLayout={(e) => {
+        const nextW = e.nativeEvent.layout.width;
+        if (nextW > 0 && Math.abs(nextW - trackW) > 0.5) setTrackW(nextW);
+      }}
+      style={[styles.pctTrack, { height }]}
+    >
+      <Animated.View
+        style={[
+          styles.pctFill,
+          {
+            height,
+            width: '100%',
+            backgroundColor: leading ? GOLD : 'rgba(255,255,255,0.72)',
+            opacity: visualFrac > 0 ? 1 : 0,
+            transform: [{ translateX: tx }],
+          },
+        ]}
+      />
+    </View>
+  );
+}
+
 export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, onSecondary, secondaryLabel, topInset = 0 }: {
   edition: AwardEdition | null; stage: EventStage; turnout: { votes: number; voters: number };
   onPrimary: () => void; primaryLabel: string; onSecondary?: () => void; secondaryLabel?: string; topInset?: number;
@@ -116,6 +219,13 @@ export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, on
   const targetLabel = stage === 'countdown' ? 'Ceremony begins in' : 'Voting closes in';
   return (
     <View style={[styles.hero, { paddingTop: heroPaddingTop }]}>
+      <LinearGradient
+        colors={['rgba(138, 17, 41, 0.24)', 'rgba(0,0,0,0)']}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 0.65 }}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
       {/* Official poster: logo + trophy on top, its own printed title faded out below the trophy. */}
       <View style={styles.heroImgWrap}>
         <View style={isWide ? { width: '100%', maxWidth: 520 } : { width: '100%' }}>
@@ -128,9 +238,9 @@ export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, on
           {stage === 'voting' || stage === 'live' ? <Pulse color={s.color} size={6} /> : <Ionicons name="sparkles" size={11} color={s.color} />}
           <Text variant="label" style={{ color: palette.white, letterSpacing: 0.4 }}>{s.label}</Text>
         </View>
-        <Serif size={40} style={{ textAlign: 'center', marginTop: space.x3 }}>{edition?.title ?? 'Hallyu Awards 2026'}</Serif>
+        <Serif size={isWide ? 48 : 40} style={{ textAlign: 'center', marginTop: space.x3 }}>{edition?.title ?? 'Hallyu Awards 2026'}</Serif>
         <Text variant="bodySmall" style={{ color: GOLD_SOFT, textAlign: 'center', letterSpacing: 1.6, marginTop: 6 }}>
-          {(edition?.tagline ?? 'The Global Drama Honors · Voted by fans').toUpperCase()}
+          {(edition?.tagline ?? 'The Official 2026 Honors · K-Drama, C-Drama & Film').toUpperCase()}
         </Text>
         <View style={styles.heroRule} />
         {target ? <BigCountdown iso={target} label={targetLabel} /> : null}
@@ -141,12 +251,15 @@ export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, on
           </Text>
         ) : stage === 'voting' || stage === 'closing' ? (
           <Text variant="caption" style={{ color: 'rgba(255,255,255,0.75)', textAlign: 'center', marginTop: space.x3 }}>
-            The first votes are coming in. Yours could set the pace.
+            33 awards across K-Drama, C-Drama &amp; Film. Cast your ballot now.
           </Text>
         ) : null}
-        <Pressable onPress={onPrimary} accessibilityRole="button" style={({ pressed }) => [styles.goldCta, pressed && { opacity: 0.88, transform: [{ scale: 0.99 }] }]}>
-          <LinearGradient colors={[GOLD_SOFT, GOLD, '#B88A3A']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
-          <Text variant="button" style={{ color: '#1A1205', letterSpacing: 0.3 }}>{primaryLabel}</Text>
+        <Pressable onPress={onPrimary} accessibilityRole="button" style={({ pressed }) => [styles.goldCta, pressed && { opacity: 0.9, transform: [{ scale: 0.985 }] }]}>
+          <LinearGradient colors={['#FBE3A4', GOLD_SOFT, GOLD, '#B5842E']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+          <View style={styles.goldCtaInner}>
+            <Ionicons name="trophy" size={16} color="#1A1205" />
+            <Text variant="button" style={{ color: '#1A1205', letterSpacing: 0.3 }}>{primaryLabel}</Text>
+          </View>
         </Pressable>
         {onSecondary && secondaryLabel ? (
           <Pressable onPress={onSecondary} accessibilityRole="button" style={styles.ghostCta}>
@@ -195,41 +308,85 @@ export function StageTimeline({ edition, stage }: { edition: AwardEdition | null
   );
 }
 
-export function BallotProgress({ voted, total, signedIn, onPress }: { voted: number; total: number; signedIn: boolean; onPress?: () => void }) {
-  const pct = total > 0 ? voted / total : 0;
+export function BallotProgress({
+  voted,
+  total,
+  signedIn,
+  worldLabel,
+  onSwitchWorld,
+  onPress,
+}: {
+  voted: number;
+  total: number;
+  signedIn: boolean;
+  worldLabel?: string | null;
+  onSwitchWorld?: () => void;
+  onPress?: () => void;
+}) {
+  const pct = total > 0 ? Math.min(1, voted / total) : 0;
   const done = total > 0 && voted >= total;
   return (
-    <Pressable onPress={onPress} disabled={!onPress} accessibilityRole="button" style={styles.ballot}>
+    <View style={styles.ballot}>
       <View style={{ flex: 1 }}>
-        <Eyebrow>{signedIn ? 'Your ballot today' : 'Your ballot'}</Eyebrow>
-        <Text variant="title" style={{ marginTop: 4 }}>
-          {!signedIn ? 'Sign in to vote' : done ? 'Ballot complete for today' : `${voted} of ${total} categories voted`}
-        </Text>
-        <Text variant="caption" tone="secondary" style={{ marginTop: 2 }}>
-          {!signedIn ? 'Every fan gets one vote per category, every day until 25 Dec.'
-            : done ? 'Come back tomorrow — your votes refresh at midnight WAT.'
-            : 'One vote per category, every day. Votes refresh at midnight WAT.'}
-        </Text>
-        <View style={styles.progressTrack}>
-          <LinearGradient colors={[GOLD_SOFT, GOLD]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.progressFill, { width: `${Math.max(signedIn ? 3 : 0, pct * 100)}%` }]} />
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.x2 }}>
+          <Eyebrow>{signedIn ? 'Your ballot today' : 'Your ballot'}</Eyebrow>
+          {onSwitchWorld ? (
+            <Pressable
+              onPress={onSwitchWorld}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Choose voting world"
+              style={{ minHeight: 32, justifyContent: 'center', paddingHorizontal: 4 }}
+            >
+              <Text variant="caption" style={{ color: GOLD_SOFT, fontFamily: fonts.semibold }}>
+                {worldLabel ? `${worldLabel} · Change` : 'Choose world'}
+              </Text>
+            </Pressable>
+          ) : worldLabel ? (
+            <Text variant="caption" style={{ color: GOLD_SOFT }}>{worldLabel}</Text>
+          ) : null}
         </View>
+        <Pressable
+          onPress={onPress}
+          disabled={!onPress}
+          accessibilityRole={onPress ? 'button' : undefined}
+          style={{ marginTop: 4 }}
+        >
+          <Text variant="title">
+            {!signedIn ? 'Sign in to vote' : done ? 'Ballot complete for today' : `${voted} of ${total} categories voted`}
+          </Text>
+          <Text variant="caption" tone="secondary" style={{ marginTop: 2 }}>
+            {!signedIn ? 'Every fan gets one vote per category, every day until 25 Dec.'
+              : done ? 'Come back tomorrow — your votes refresh at midnight WAT.'
+              : 'One vote per category, every day. Votes refresh at midnight WAT.'}
+          </Text>
+          <View style={styles.progressTrack}>
+            <LinearGradient colors={[GOLD_SOFT, GOLD]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.progressFill, { width: `${Math.max(signedIn ? 3 : 0, pct * 100)}%` }]} />
+          </View>
+        </Pressable>
       </View>
-      <View style={styles.ballotRing}>
+      <Pressable
+        onPress={onPress}
+        disabled={!onPress}
+        accessibilityRole={onPress ? 'button' : undefined}
+        accessibilityLabel="Open next category on ballot"
+        style={styles.ballotRing}
+      >
         <Text numeric style={{ fontFamily: fonts.display, fontSize: 22, color: done ? GOLD : palette.white }}>{signedIn ? voted : '—'}</Text>
         <Text variant="caption" style={{ fontSize: 10, color: palette.gray500 }}>of {total}</Text>
-      </View>
-    </Pressable>
+      </Pressable>
+    </View>
   );
 }
 
 export function WorldBadge({ world, style }: { world?: string | null; style?: ViewStyle }) {
   if (!world) return null;
-  const label = world === 'K' ? 'K-DRAMA' : world === 'C' ? 'C-DRAMA' : 'GLOBAL';
+  const label = world === 'K' ? 'K-WORLD' : world === 'C' ? 'C-WORLD' : 'GLOBAL';
   const color = world === 'K' ? '#7CC4FF' : world === 'C' ? '#FF8A8A' : GOLD_SOFT;
   return (
-    <View style={[styles.world, { borderColor: `${color}66` }, style]}>
-      <Text style={{ fontFamily: fonts.bold, fontSize: 9, letterSpacing: 1, color }}>{label}</Text>
-    </View>
+    <Text style={[{ fontFamily: fonts.bold, fontSize: 9.5, letterSpacing: 1.2, color, textShadowColor: 'rgba(0,0,0,0.85)', textShadowRadius: 4 }, style]}>
+      {label}
+    </Text>
   );
 }
 
@@ -246,6 +403,8 @@ export function CategoryPosterCard({ category, leader, votedToday, winner, onPre
   winner?: AwardRecognition | null; onPress: () => void; width?: number;
 }) {
   const imgs = category.nominees.map((n) => awardImageUrl(n)).filter(Boolean).slice(0, 3) as string[];
+  const w = inferCategoryWorld(category);
+  const worldScopeText = category.scope?.trim() || (w === 'K' ? 'K-World' : w === 'C' ? 'C-World' : 'Global');
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${category.title}, ${category.nominees.length} nominees${leader ? `, ${leader.display_name} leading` : ''}`}
       style={({ pressed }) => [styles.catCard, { width }, pressed && { opacity: 0.9, transform: [{ scale: 0.985 }] }]}>
@@ -253,11 +412,14 @@ export function CategoryPosterCard({ category, leader, votedToday, winner, onPre
         {imgs.length === 0 ? <Initial name={category.title} style={{ flex: 1 }} /> : imgs.map((u, i) => (
           <Image key={u + i} source={{ uri: u }} contentFit="cover" transition={200} style={{ flex: 1, height: '100%', marginLeft: i ? 2 : 0 }} />
         ))}
-        <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.88)']} style={StyleSheet.absoluteFill} />
+        <LinearGradient colors={['rgba(0,0,0,0.18)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.92)']} locations={[0, 0.35, 1]} style={StyleSheet.absoluteFill} />
         {votedToday ? (
           <View style={styles.votedBadge}><Ionicons name="checkmark" size={11} color="#1A1205" /><Text style={styles.votedText}>VOTED TODAY</Text></View>
         ) : null}
         <View style={styles.catTitleWrap}>
+          <Text variant="caption" style={{ color: GOLD_SOFT, fontSize: 10.5, letterSpacing: 1.1, marginBottom: 2 }}>
+            {worldScopeText.toUpperCase()} · {category.nominees.length} NOMINEES
+          </Text>
           <Serif size={20} numberOfLines={2}>{category.title}</Serif>
         </View>
       </View>
@@ -275,7 +437,7 @@ export function CategoryPosterCard({ category, leader, votedToday, winner, onPre
             </Text>
           </>
         ) : (
-          <Text variant="caption" tone="secondary" numberOfLines={1} style={{ flex: 1 }}>{category.nominees.length} nominees · be the first to vote</Text>
+          <Text variant="caption" tone="secondary" numberOfLines={1} style={{ flex: 1 }}>Tap to cast your ballot</Text>
         )}
       </View>
     </Pressable>
@@ -288,33 +450,47 @@ export function NomineeTile({ nominee, selected, myPickToday, leading, pct, disa
 }) {
   const img = awardImageUrl(nominee);
   const h = Math.round(width * 1.42);
+  const scaleAnim = useRef(new Animated.Value(selected ? 1.02 : 1)).current;
+  const cleanSub = formatAwardSubtitle(nominee.subtitle);
+
+  useEffect(() => {
+    Animated.spring(scaleAnim, {
+      toValue: selected ? 1.018 : 1,
+      friction: 7,
+      tension: 140,
+      useNativeDriver: true,
+    }).start();
+  }, [scaleAnim, selected]);
+
   return (
-    <Pressable onPress={onPress} onLongPress={onLongPress} disabled={disabled || !onPress} accessibilityRole="button"
-      accessibilityState={{ selected: Boolean(selected) }}
-      accessibilityLabel={`${nominee.display_name}${nominee.subtitle ? `, ${nominee.subtitle}` : ''}${leading ? ', currently leading' : ''}${typeof pct === 'number' ? `, ${pct} percent` : ''}`}
-      style={({ pressed }) => [styles.tile, { width, height: h }, selected && styles.tileSelected, myPickToday && styles.tileMine, pressed && { transform: [{ scale: 0.98 }] }]}>
-      {img ? <Image source={{ uri: img }} contentFit="cover" transition={250} style={StyleSheet.absoluteFill} /> : <Initial name={nominee.display_name} style={StyleSheet.absoluteFill} />}
-      <LinearGradient colors={['rgba(0,0,0,0.35)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.6)', 'rgba(0,0,0,0.95)']} locations={[0, 0.25, 0.6, 1]} style={StyleSheet.absoluteFill} />
-      <View style={styles.tileTop}>
-        <WorldBadge world={nominee.world} />
-        {leading ? <View style={styles.crown}><Ionicons name="trending-up" size={11} color="#1A1205" /><Text style={styles.crownText}>LEADING</Text></View> : null}
-      </View>
-      {selected || myPickToday ? (
-        <View style={[styles.check, myPickToday && { backgroundColor: GOLD }]}>
-          <Ionicons name="checkmark" size={16} color={myPickToday ? '#1A1205' : palette.white} />
+    <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
+      <Pressable onPress={onPress} onLongPress={onLongPress} disabled={disabled || !onPress} accessibilityRole="button"
+        accessibilityState={{ selected: Boolean(selected) }}
+        accessibilityLabel={`${nominee.display_name}${cleanSub ? `, ${cleanSub}` : ''}${leading ? ', currently leading' : ''}${typeof pct === 'number' ? `, ${formatLiveVotePct(pct)}` : ''}`}
+        style={({ pressed }) => [styles.tile, { width, height: h }, selected && styles.tileSelected, myPickToday && styles.tileMine, pressed && { transform: [{ scale: 0.98 }] }]}>
+        {img ? <Image source={{ uri: img }} contentFit="cover" transition={250} style={StyleSheet.absoluteFill} /> : <Initial name={nominee.display_name} style={StyleSheet.absoluteFill} />}
+        <LinearGradient colors={['rgba(0,0,0,0.42)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.62)', 'rgba(0,0,0,0.96)']} locations={[0, 0.25, 0.58, 1]} style={StyleSheet.absoluteFill} />
+        <View style={styles.tileTop}>
+          <WorldBadge world={nominee.world} />
+          {leading ? <View style={styles.crown}><Ionicons name="trending-up" size={11} color="#1A1205" /><Text style={styles.crownText}>LEADING</Text></View> : null}
         </View>
-      ) : null}
-      <View style={styles.tileBody}>
-        <Text variant="titleSmall" numberOfLines={2} style={{ color: palette.white }}>{nominee.display_name}</Text>
-        {nominee.subtitle ? <Text variant="caption" numberOfLines={1} style={{ color: 'rgba(255,255,255,0.7)', fontSize: 11.5 }}>{nominee.subtitle}</Text> : null}
-        {typeof pct === 'number' ? (
-          <View style={{ marginTop: 6 }}>
-            <View style={styles.pctTrack}><View style={[styles.pctFill, { width: `${Math.max(2, Math.min(100, pct))}%`, backgroundColor: leading ? GOLD : 'rgba(255,255,255,0.75)' }]} /></View>
-            <Text numeric style={{ fontFamily: fonts.bold, fontSize: 12, color: leading ? GOLD_SOFT : palette.white, marginTop: 3 }}>{pct}%</Text>
+        {selected || myPickToday ? (
+          <View style={[styles.check, myPickToday && { backgroundColor: GOLD }, selected && !myPickToday && { backgroundColor: 'rgba(217,178,95,0.92)', borderColor: '#FFF5D6' }]}>
+            <Ionicons name="checkmark" size={16} color="#1A1205" />
           </View>
         ) : null}
-      </View>
-    </Pressable>
+        <View style={styles.tileBody}>
+          <Text variant="titleSmall" numberOfLines={2} style={{ color: palette.white }}>{nominee.display_name}</Text>
+          {cleanSub ? <Text variant="caption" numberOfLines={1} style={{ color: 'rgba(255,255,255,0.72)', fontSize: 11.5 }}>{cleanSub}</Text> : null}
+          {typeof pct === 'number' ? (
+            <View style={{ marginTop: 6 }}>
+              <AnimatedPctBar pct={pct} leading={Boolean(leading)} height={3} />
+              <AnimatedPctNumber value={pct} style={{ fontFamily: fonts.bold, fontSize: 12, color: leading ? GOLD_SOFT : palette.white, marginTop: 3 }} />
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+    </Animated.View>
   );
 }
 
@@ -343,7 +519,8 @@ const styles = StyleSheet.create({
   cdFig: { fontFamily: fonts.display, fontSize: 36, lineHeight: 42, color: palette.white, fontVariant: ['tabular-nums'] },
   cdUnit: { fontFamily: fonts.semibold, fontSize: 10, letterSpacing: 1.4, color: 'rgba(255,255,255,0.55)', textTransform: 'uppercase' },
   cdColon: { fontFamily: fonts.display, fontSize: 28, lineHeight: 40, color: 'rgba(217,178,95,0.6)', marginHorizontal: 2 },
-  goldCta: { marginTop: space.x5, height: 54, alignSelf: 'stretch', borderRadius: radius.full, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
+  goldCta: { marginTop: space.x5, height: 56, alignSelf: 'stretch', borderRadius: radius.full, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,242,204,0.55)', shadowColor: GOLD, shadowOpacity: 0.3, shadowRadius: 14, shadowOffset: { width: 0, height: 4 } },
+  goldCtaInner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   ghostCta: { marginTop: space.x2, height: 46, alignSelf: 'stretch', borderRadius: radius.full, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.28)', backgroundColor: 'rgba(255,255,255,0.04)' },
   timeline: { flexDirection: 'row', paddingHorizontal: space.x2, paddingVertical: space.x4 },
   tStep: { flex: 1, alignItems: 'center' },
@@ -356,20 +533,20 @@ const styles = StyleSheet.create({
   ballotRing: { width: 64, height: 64, borderRadius: 32, borderWidth: 1.5, borderColor: 'rgba(217,178,95,0.6)', alignItems: 'center', justifyContent: 'center' },
   world: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, borderWidth: StyleSheet.hairlineWidth, backgroundColor: 'rgba(0,0,0,0.55)' },
   catCard: { borderRadius: radius.xl, overflow: 'hidden', backgroundColor: palette.ink900, borderWidth: StyleSheet.hairlineWidth, borderColor: awards.line },
-  collage: { height: 168, flexDirection: 'row', backgroundColor: palette.ink850 },
+  collage: { height: 176, flexDirection: 'row', backgroundColor: palette.ink850 },
   catTitleWrap: { position: 'absolute', left: space.x3, right: space.x3, bottom: space.x3 },
   catFoot: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: space.x3, paddingVertical: space.x3 },
   votedBadge: { position: 'absolute', top: 10, left: 10, flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: GOLD, paddingHorizontal: 7, paddingVertical: 3, borderRadius: radius.full },
   votedText: { fontFamily: fonts.bold, fontSize: 9, letterSpacing: 0.8, color: '#1A1205' },
-  tile: { borderRadius: radius.lg, overflow: 'hidden', backgroundColor: palette.ink850, borderWidth: 1.5, borderColor: 'transparent' },
-  tileSelected: { borderColor: palette.white },
-  tileMine: { borderColor: GOLD },
+  tile: { borderRadius: radius.lg, overflow: 'hidden', backgroundColor: palette.ink850, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.08)' },
+  tileSelected: { borderColor: GOLD_SOFT, borderWidth: 2, shadowColor: GOLD, shadowOpacity: 0.35, shadowRadius: 12, shadowOffset: { width: 0, height: 4 } },
+  tileMine: { borderColor: GOLD, borderWidth: 2 },
   tileTop: { position: 'absolute', top: 8, left: 8, right: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   crown: { flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: GOLD, paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.full },
   crownText: { fontFamily: fonts.bold, fontSize: 9, letterSpacing: 0.6, color: '#1A1205' },
   check: { position: 'absolute', top: '38%', alignSelf: 'center', width: 34, height: 34, borderRadius: 17, backgroundColor: 'rgba(255,255,255,0.22)', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.6)' },
   tileBody: { position: 'absolute', left: 10, right: 10, bottom: 10 },
-  pctTrack: { height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.18)', overflow: 'hidden' },
-  pctFill: { height: 3, borderRadius: 2 },
+  pctTrack: { height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.18)', overflow: 'hidden', width: '100%' },
+  pctFill: { borderRadius: 2 },
   sectionHead: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: space.x4, marginTop: space.x6, marginBottom: space.x3 },
 });

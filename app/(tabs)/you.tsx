@@ -22,7 +22,21 @@ export default function You() {
 
   if (auth.status !== 'signedIn') {
     return (
-      <Screen header={<TopBar mode="root" title="You" large right={<IconButton icon="settings-outline" label="Settings" onPress={() => router.push('/settings')} />} />}>
+      <Screen
+        header={
+          <TopBar
+            mode="root"
+            title="You"
+            large
+            right={
+              <>
+                <IconButton icon="trophy-outline" label="Hallyu Awards 2026" onPress={() => router.push('/awards')} />
+                <IconButton icon="settings-outline" label="Settings" onPress={() => router.push('/settings')} />
+              </>
+            }
+          />
+        }
+      >
         <View style={styles.guest}>
           <View style={styles.mark}>
             <Ionicons name="person-outline" size={28} color={colors.textPrimary} />
@@ -36,6 +50,13 @@ export default function You() {
           <View style={{ gap: space.x2, marginTop: space.x6, width: '100%' }}>
             <Button label="Create account" size="lg" block onPress={() => router.push('/(auth)/sign-up')} />
             <Button label="Sign in" variant="secondary" size="lg" block onPress={() => router.push('/(auth)/sign-in')} />
+            <Button
+              label="Explore Hallyu Awards 2026"
+              variant="ghost"
+              size="md"
+              icon="trophy-outline"
+              onPress={() => router.push('/awards')}
+            />
           </View>
           <Text variant="caption" tone="tertiary" align="center" style={{ marginTop: space.x4 }}>
             Guest mode keeps working. Nothing you browse is lost when you join.
@@ -59,6 +80,7 @@ export default function You() {
                   <Text variant="label">{drafts}</Text>
                 </Pressable>
               ) : null}
+              <IconButton icon="trophy-outline" label="Hallyu Awards 2026" onPress={() => router.push('/awards')} />
               <IconButton icon="film-outline" label="Hallyu TV" onPress={() => router.push('/watch')} />
               {/* One way in to every personal shelf. Library joins diary, watchlist, book shelf,
                   saved posts, collections and drafts, so the header stays short on phones. */}

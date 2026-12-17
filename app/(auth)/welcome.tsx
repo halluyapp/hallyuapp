@@ -312,16 +312,28 @@ export default function Welcome() {
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               {!heroNarrow ? (
-                <Button
-                  label="Watch Parties"
-                  variant="ghost"
-                  size="sm"
-                  icon="flame-outline"
-                  onPress={() => {
-                    auth.continueAsGuest();
-                    router.push('/events');
-                  }}
-                />
+                <>
+                  <Button
+                    label="Awards 2026"
+                    variant="ghost"
+                    size="sm"
+                    icon="trophy-outline"
+                    onPress={() => {
+                      auth.continueAsGuest();
+                      router.push('/awards');
+                    }}
+                  />
+                  <Button
+                    label="Watch Parties"
+                    variant="ghost"
+                    size="sm"
+                    icon="flame-outline"
+                    onPress={() => {
+                      auth.continueAsGuest();
+                      router.push('/events');
+                    }}
+                  />
+                </>
               ) : null}
               <Button
                 label="Sign in"
@@ -390,6 +402,19 @@ export default function Welcome() {
               <Pressable onPress={() => router.push('/tour')} hitSlop={8} accessibilityRole="link" style={styles.webLink}>
                 <Ionicons name="play-circle-outline" size={18} color={colors.textPrimary} />
                 <Text variant="label">Take the tour</Text>
+              </Pressable>
+              <View style={styles.webLinkDivider} />
+              <Pressable
+                onPress={() => {
+                  auth.continueAsGuest();
+                  router.push('/awards');
+                }}
+                hitSlop={8}
+                accessibilityRole="link"
+                style={styles.webLink}
+              >
+                <Ionicons name="trophy-outline" size={18} color="#D9B25F" />
+                <Text variant="label" style={{ color: '#D9B25F' }}>Awards 2026</Text>
               </Pressable>
               <View style={styles.webLinkDivider} />
               <Pressable
@@ -906,9 +931,9 @@ const styles = StyleSheet.create({
     marginTop: space.x6,
   },
   webCtaStack: { flexDirection: 'column', alignSelf: 'center', maxWidth: 420, width: '100%' },
-  webLinkRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.x4, marginTop: space.x5 },
-  webLink: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },
-  webLinkDivider: { width: 1, height: 16, backgroundColor: 'rgba(255,255,255,0.18)' },
+  webLinkRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', columnGap: space.x3, rowGap: space.x1, marginTop: space.x5, paddingHorizontal: space.x2 },
+  webLink: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36 },
+  webLinkDivider: { width: 1, height: 14, backgroundColor: 'rgba(255,255,255,0.18)' },
   webAuthInline: {
     flexDirection: 'row',
     flexWrap: 'wrap',

@@ -565,14 +565,31 @@ function Home() {
           center={<Wordmark />}
           right={
             <>
-              <IconButton icon="search-outline" label="Search" onPress={() => router.push('/search')} />
-              <IconButton icon="flame-outline" label={t('home.liveEvents')} onPress={() => router.push('/events')} />
+              <IconButton
+                icon="search-outline"
+                label="Search"
+                onPress={() => router.push('/search')}
+                style={wc === 'compact' ? styles.compactBarBtn : undefined}
+              />
+              <IconButton
+                icon="trophy-outline"
+                label="Hallyu Awards 2026"
+                onPress={() => router.push('/awards')}
+                style={wc === 'compact' ? styles.compactBarBtn : undefined}
+              />
+              <IconButton
+                icon="flame-outline"
+                label={t('home.liveEvents')}
+                onPress={() => router.push('/events')}
+                style={wc === 'compact' ? styles.compactBarBtn : undefined}
+              />
               {!guest ? (
                 <View style={{ position: 'relative' }}>
                   <IconButton
                     icon="chatbubble-ellipses-outline"
                     label="Direct messages"
                     onPress={() => router.push('/messages')}
+                    style={wc === 'compact' ? styles.compactBarBtn : undefined}
                   />
                   {unreadDmCount > 0 ? (
                     <View
@@ -603,6 +620,7 @@ function Home() {
                   icon="person-circle-outline"
                   label="Sign in"
                   onPress={() => router.push('/(auth)/welcome')}
+                  style={wc === 'compact' ? styles.compactBarBtn : undefined}
                 />
               ) : null}
             </>
@@ -709,7 +727,14 @@ function Home() {
               <Text variant="caption" tone="tertiary">
                 You’re caught up on the social timeline.
               </Text>
-              <View style={{ flexDirection: 'row', gap: space.x2 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: space.x2 }}>
+                <Button
+                  label="Awards 2026"
+                  variant="secondary"
+                  size="sm"
+                  icon="trophy-outline"
+                  onPress={() => router.push('/awards')}
+                />
                 <Button
                   label="Live Watch Parties"
                   variant="secondary"
@@ -1158,6 +1183,9 @@ const styles = StyleSheet.create({
     paddingVertical: space.x8,
   },
   pillHost: { position: 'absolute', top: 108, left: 0, right: 0, alignItems: 'center' },
+  compactBarBtn: {
+    width: 38,
+  },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',

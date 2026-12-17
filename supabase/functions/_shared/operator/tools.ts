@@ -1228,6 +1228,7 @@ const handlers: Record<string, Handler> = {
       data: {
         url: page.url,
         title: page.title,
+        og_image: page.ogImage ?? null,
         content: page.wrappedContent,
         injection_flagged: page.injectionFlagged,
         retrieved_at: page.retrievedAt,

@@ -1902,6 +1902,25 @@ Execute immediately using tools and report only verified tool outputs.`;
 function stripHtml(raw) {
   return raw.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
+function extractMetaImage(rawHtml, baseUrl) {
+  const patterns = [
+    /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
+    /<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image(?::src)?["']/i
+  ];
+  for (const re of patterns) {
+    const match = re.exec(rawHtml);
+    const candidate = match?.[1]?.trim();
+    if (!candidate) continue;
+    try {
+      const resolved = new URL(candidate, baseUrl).toString();
+      if (isSafeResearchUrl(resolved).ok) return resolved;
+    } catch {
+    }
+  }
+  return null;
+}
 async function fetchAndExtractPage(rawUrl) {
   const safe = isSafeResearchUrl(rawUrl);
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
@@ -1912,6 +1931,7 @@ async function fetchAndExtractPage(rawUrl) {
       title: "",
       excerpt: "",
       wrappedContent: "",
+      ogImage: null,
       injectionFlagged: false,
       retrievedAt: nowIso,
       error: `Blocked unsafe URL: ${safe.reason}`
@@ -1939,6 +1959,7 @@ async function fetchAndExtractPage(rawUrl) {
           title: "",
           excerpt: "",
           wrappedContent: "",
+          ogImage: null,
           injectionFlagged: false,
           retrievedAt: nowIso,
           error: `Blocked redirect target (${redirSafe.reason})`
@@ -1952,6 +1973,7 @@ async function fetchAndExtractPage(rawUrl) {
         title: "",
         excerpt: "",
         wrappedContent: "",
+        ogImage: null,
         injectionFlagged: false,
         retrievedAt: nowIso,
         error: `HTTP ${res.status}`
@@ -1960,6 +1982,7 @@ async function fetchAndExtractPage(rawUrl) {
     const raw = (await res.text()).slice(0, 12e4);
     const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(raw);
     const title = stripHtml(titleMatch?.[1] ?? safe.url.hostname).slice(0, 180);
+    const ogImage = extractMetaImage(raw, safe.url.toString());
     const excerpt = stripHtml(raw).slice(0, 3500);
     const injection = detectPromptInjection(excerpt);
     const wrappedContent = wrapUntrustedContent(safe.url.hostname, excerpt, 3500);
@@ -1969,6 +1992,7 @@ async function fetchAndExtractPage(rawUrl) {
       title,
       excerpt,
       wrappedContent,
+      ogImage,
       injectionFlagged: injection.flagged,
       retrievedAt: nowIso
     };
@@ -1979,6 +2003,7 @@ async function fetchAndExtractPage(rawUrl) {
       title: "",
       excerpt: "",
       wrappedContent: "",
+      ogImage: null,
       injectionFlagged: false,
       retrievedAt: nowIso,
       error: err.message.slice(0, 200)
@@ -2117,7 +2142,52 @@ async function fetchEntertainmentImages(opts) {
             attribution: "TMDB"
           });
         }
+        if (typeof row.profile_path === "string" && row.profile_path) {
+          out.push({
+            title: `${title} (portrait)`,
+            url: `https://image.tmdb.org/t/p/w780${row.profile_path}`,
+            mime_type: "image/jpeg",
+            source: "tmdb_profile",
+            attribution: "TMDB"
+          });
+        }
         if (out.length >= limit) break;
+      }
+      return out.slice(0, limit);
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const wikipediaPageImagesSearch = async () => {
+    const q = worldSuffix && !query.toLowerCase().includes(worldSuffix) ? `${query} ${worldSuffix}` : query;
+    const url = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=6&prop=pageimages&piprop=original|thumbnail&pithumbsize=1000&format=json&origin=*`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1e4);
+    try {
+      const res = await fetch(url, {
+        headers: { "User-Agent": "HallyuOperator/3.0 (media-research; contact: staff@hallyu.app)" },
+        signal: controller.signal
+      });
+      if (!res.ok) return [];
+      const payload = await res.json();
+      const out = [];
+      for (const page of Object.values(payload.query?.pages ?? {})) {
+        const candidate = page.thumbnail?.source || page.original?.source;
+        if (!candidate || /\.(svg|pdf|tiff?)(?:$|\?)/i.test(candidate)) continue;
+        if (!isSafeResearchUrl(candidate).ok) continue;
+        const w = page.thumbnail?.width ?? page.original?.width ?? null;
+        if (typeof w === "number" && w < 280) continue;
+        out.push({
+          title: String(page.title ?? query),
+          url: candidate,
+          width: w,
+          height: page.thumbnail?.height ?? page.original?.height ?? null,
+          mime_type: /\.png(?:$|\?)/i.test(candidate) ? "image/png" : /\.webp(?:$|\?)/i.test(candidate) ? "image/webp" : "image/jpeg",
+          source: "wikipedia_pageimage",
+          attribution: "Wikipedia"
+        });
       }
       return out.slice(0, limit);
     } catch {
@@ -2162,10 +2232,14 @@ async function fetchEntertainmentImages(opts) {
       clearTimeout(timer);
     }
   };
-  const [tmdbItems, wikiItems] = await Promise.all([tmdbSearch(), wikimediaSearch()]);
+  const [tmdbItems, wikiPageItems, commonsItems] = await Promise.all([
+    tmdbSearch(),
+    wikipediaPageImagesSearch(),
+    wikimediaSearch()
+  ]);
   const seen = /* @__PURE__ */ new Set();
   const combined = [];
-  for (const item of [...tmdbItems, ...wikiItems]) {
+  for (const item of [...tmdbItems, ...wikiPageItems, ...commonsItems]) {
     const u = String(item.url ?? "");
     if (!u || seen.has(u)) continue;
     seen.add(u);
@@ -3226,6 +3300,7 @@ var handlers = {
       data: {
         url: page.url,
         title: page.title,
+        og_image: page.ogImage ?? null,
         content: page.wrappedContent,
         injection_flagged: page.injectionFlagged,
         retrieved_at: page.retrievedAt

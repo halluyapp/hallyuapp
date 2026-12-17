@@ -79,7 +79,7 @@ export default function CeremonyScreen() {
           <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.75)', textAlign: 'center', marginTop: 6 }}>
             {stage === 'live' ? 'Winners are being revealed right now. Stay on this screen — each envelope opens live.'
               : stage === 'results' ? 'Every envelope is open. These are your Hallyu Awards 2026 winners.'
-              : `${running.length || 27} envelopes. One night. Every winner chosen by fans.`}
+              : `${running.length || 33} envelopes. One night. Every winner chosen by fans.`}
           </Text>
           {stage === 'voting' || stage === 'closing' || stage === 'countdown' ? (
             <View style={{ marginTop: space.x5 }}>
@@ -157,12 +157,12 @@ const styles = StyleSheet.create({
   hero: { paddingHorizontal: space.x5, paddingBottom: space.x5, overflow: 'hidden', backgroundColor: '#000' },
   heroImg: { position: 'absolute', top: 0, left: 0, right: 0, width: '100%' },
   cta: { marginTop: space.x5, height: 52, borderRadius: radius.full, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
-  latest: { marginHorizontal: space.x4, marginTop: space.x4, height: 420, borderRadius: radius.xl, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(217,178,95,0.6)', backgroundColor: palette.ink900 },
+  latest: { marginHorizontal: space.x4, marginTop: space.x4, height: 420, maxWidth: 960, width: '100%', alignSelf: 'center', borderRadius: radius.xl, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(217,178,95,0.6)', backgroundColor: palette.ink900 },
   latestBody: { position: 'absolute', left: space.x4, right: space.x4, bottom: space.x4 },
   justPill: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', backgroundColor: GOLD, paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.full },
   justText: { fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1, color: '#1A1205' },
   shareBtn: { flexDirection: 'row', gap: 6, alignItems: 'center', alignSelf: 'flex-start', marginTop: space.x3, paddingHorizontal: 14, height: 38, borderRadius: radius.full, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.35)' },
-  list: { margin: space.x4, gap: space.x2 },
+  list: { margin: space.x4, gap: space.x2, maxWidth: 960, width: '100%', alignSelf: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.x3, padding: space.x3, borderRadius: radius.lg, backgroundColor: palette.ink900, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.06)' },
   rowOpen: { borderColor: 'rgba(217,178,95,0.45)' },
   num: { width: 26, fontFamily: fonts.display, fontSize: 17, color: palette.gray500 },

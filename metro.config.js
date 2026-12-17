@@ -29,6 +29,15 @@ config.resolver = {
     rootDirPattern('dist-pages'),
     rootDirPattern('dist-root'),
   ],
+  resolveRequest: (context, moduleName, platform) => {
+    if (moduleName === '@expo/vector-icons') {
+      return {
+        filePath: path.resolve(__dirname, 'lib/vector-icons.ts'),
+        type: 'sourceFile',
+      };
+    }
+    return context.resolveRequest(context, moduleName, platform);
+  },
 };
 
 module.exports = config;

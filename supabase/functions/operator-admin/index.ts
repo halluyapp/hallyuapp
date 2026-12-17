@@ -7,6 +7,7 @@ import { adminClient } from '../_shared/supabase.ts';
 import { corsHeaders, jsonResponse, errorResponse } from '../_shared/cors.ts';
 import {
   isSafeProviderBaseUrl,
+  isSafeResearchUrl,
   isValidProviderId,
   redactSecrets,
   validateCampaignWindows,
@@ -473,6 +474,69 @@ Deno.serve(async (request: Request) => {
         });
         if (created.error) return errorResponse(created.error.message, 500);
         const postId = String((created.data as Record<string, unknown>)?.post_id ?? '');
+
+        const mediaRefs = asArray<Record<string, unknown>>(draft.media_refs).slice(0, 4);
+        const attachedMedia: Array<unknown> = [];
+        if (postId && mediaRefs.length > 0 && SUPABASE_URL && SERVICE_ROLE_KEY) {
+          let position = 0;
+          const staffAuthorId = String(draft.author_id ?? 'a1111111-1111-4111-8111-111111111111');
+          for (const ref of mediaRefs) {
+            if (position >= 4) break;
+            const existingPath = typeof ref.storage_path === 'string' ? ref.storage_path.trim() : '';
+            const rawUrl = typeof ref.url === 'string' ? ref.url.trim() : '';
+            try {
+              let storagePath = existingPath.startsWith(`u/${staffAuthorId}/`) ? existingPath : '';
+              if (!storagePath && rawUrl) {
+                const safe = isSafeResearchUrl(rawUrl);
+                if (!safe.ok) continue;
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 15_000);
+                let imgBytes: Uint8Array | null = null;
+                let mimeType = 'image/jpeg';
+                try {
+                  const res = await fetch(safe.url.toString(), {
+                    headers: { 'User-Agent': 'HallyuOperator/3.0 (media-upload; contact: staff@hallyu.app)', Accept: 'image/*' },
+                    signal: ctrl.signal,
+                  });
+                  if (res.ok) {
+                    const hdr = (res.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+                    if (/^image\/(jpeg|jpg|png|webp|gif)$/.test(hdr)) mimeType = hdr;
+                    const buf = new Uint8Array(await res.arrayBuffer());
+                    if (buf.byteLength > 0 && buf.byteLength <= 8 * 1024 * 1024) imgBytes = buf;
+                  }
+                } finally {
+                  clearTimeout(timer);
+                }
+                if (!imgBytes) continue;
+                const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : mimeType === 'image/gif' ? 'gif' : 'jpg';
+                storagePath = `u/${staffAuthorId}/nari_${crypto.randomUUID()}.${ext}`;
+                const upRes = await fetch(`${SUPABASE_URL.replace(/\/+$/, '')}/storage/v1/object/media/${storagePath}`, {
+                  method: 'PUT',
+                  headers: {
+                    apikey: SERVICE_ROLE_KEY,
+                    Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
+                    'Content-Type': mimeType,
+                    'x-upsert': 'false',
+                  },
+                  body: imgBytes,
+                });
+                if (!upRes.ok) continue;
+              }
+              if (storagePath) {
+                const attached = await admin.rpc('operator_attach_post_media', {
+                  p_post_id: postId,
+                  p_storage_path: storagePath,
+                  p_kind: 'image',
+                  p_position: position++,
+                });
+                if (!attached.error && attached.data) attachedMedia.push(attached.data);
+              }
+            } catch {
+              // Keep post published even if one image fails
+            }
+          }
+        }
+
         await restPatch('operator_post_draft', `id=eq.${id}`, {
           status: 'published',
           published_post_id: postId || null,
@@ -480,7 +544,7 @@ Deno.serve(async (request: Request) => {
           reviewed_at: new Date().toISOString(),
           published_at: new Date().toISOString(),
         });
-        return jsonResponse({ ok: true, post_id: postId });
+        return jsonResponse({ ok: true, post_id: postId, media: attachedMedia });
       }
 
       case 'content_draft_delete': {

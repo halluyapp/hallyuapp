@@ -164,38 +164,34 @@ export async function fetchAwardProgram(slug: string): Promise<{
 }
 
 import {
+  dedupeAwardNominees,
+  filterCategoriesByWorld,
   formatAwardSubtitle,
+  formatLiveVotePct,
   inferCategoryWorld,
   isPendingEligibility,
   needsCreditConfirmation,
+  nextUnvotedCategoryInWorld,
   nomineeCrestLabel,
   normalizeRomanizedName,
+  type AwardsWorldFilter,
 } from '../../constants/awards';
 
 export {
+  filterCategoriesByWorld,
   formatAwardSubtitle,
+  formatLiveVotePct,
   inferCategoryWorld,
   isPendingEligibility,
   needsCreditConfirmation,
+  nextUnvotedCategoryInWorld,
   nomineeCrestLabel,
   normalizeRomanizedName,
+  type AwardsWorldFilter,
 };
 
 function sanitizeNominees(raw: AwardNominee[]): AwardNominee[] {
-  const seen = new Set<string>();
-  const out: AwardNominee[] = [];
-  const sorted = [...raw].filter((n) => !n.archived).sort((a, b) => a.sort - b.sort);
-  for (const n of sorted) {
-    const cleanName = normalizeRomanizedName(n.display_name);
-    const dedupeKey = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (dedupeKey && seen.has(dedupeKey)) continue;
-    if (dedupeKey) seen.add(dedupeKey);
-    out.push({
-      ...n,
-      display_name: cleanName || n.display_name,
-    });
-  }
-  return out;
+  return dedupeAwardNominees(raw);
 }
 
 export async function fetchAwardCategory(id: string): Promise<{
@@ -420,7 +416,8 @@ export function resumePendingVoteAfterAuth(router: { push: (p: string) => void; 
 export const awardsPaths = {
   home: () => '/awards',
   program: (slug: string) => `/awards/program/${slug}`,
-  category: (id: string) => `/awards/category/${id}`,
+  category: (id: string, world?: AwardsWorldFilter | null) =>
+    world && world !== 'all' ? `/awards/category/${id}?world=${encodeURIComponent(world)}` : `/awards/category/${id}`,
   nominee: (id: string) => `/awards/nominee/${id}`,
   hallOfFame: () => '/awards/hall-of-fame',
   ceremony: () => '/awards/ceremony',

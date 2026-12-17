@@ -4633,6 +4633,9 @@ export type Database = {
           status: Database['public']['Enums']['award_edition_status'];
           opens_at: string | null;
           closes_at: string | null;
+          ceremony_at: string | null;
+          tagline: string | null;
+          ceremony_live: boolean;
           timezone: string;
           created_by: string | null;
           created_at: string;
@@ -4646,6 +4649,9 @@ export type Database = {
           status?: Database['public']['Enums']['award_edition_status'];
           opens_at?: string | null;
           closes_at?: string | null;
+          ceremony_at?: string | null;
+          tagline?: string | null;
+          ceremony_live?: boolean;
           timezone?: string;
           created_by?: string | null;
           created_at?: string;
@@ -4659,6 +4665,9 @@ export type Database = {
           status?: Database['public']['Enums']['award_edition_status'];
           opens_at?: string | null;
           closes_at?: string | null;
+          ceremony_at?: string | null;
+          tagline?: string | null;
+          ceremony_live?: boolean;
           timezone?: string;
           created_by?: string | null;
           created_at?: string;
@@ -4716,6 +4725,10 @@ export type Database = {
           title: string;
           description: string | null;
           scope: string | null;
+          tier: string;
+          sort: number;
+          reveal_order: number | null;
+          revealed_at: string | null;
           nominee_kind: Database['public']['Enums']['award_nominee_kind'];
           nominee_limit: number;
           votes_visible: boolean;
@@ -4735,6 +4748,10 @@ export type Database = {
           title: string;
           description?: string | null;
           scope?: string | null;
+          tier?: string;
+          sort?: number;
+          reveal_order?: number | null;
+          revealed_at?: string | null;
           nominee_kind?: Database['public']['Enums']['award_nominee_kind'];
           nominee_limit?: number;
           votes_visible?: boolean;
@@ -4754,6 +4771,10 @@ export type Database = {
           title?: string;
           description?: string | null;
           scope?: string | null;
+          tier?: string;
+          sort?: number;
+          reveal_order?: number | null;
+          revealed_at?: string | null;
           nominee_kind?: Database['public']['Enums']['award_nominee_kind'];
           nominee_limit?: number;
           votes_visible?: boolean;
@@ -4781,6 +4802,8 @@ export type Database = {
           image_path: string | null;
           sort: number;
           external_ref: string | null;
+          world: string | null;
+          source_nominee_id: string | null;
           archived: boolean;
           created_at: string;
           updated_at: string;
@@ -4797,6 +4820,8 @@ export type Database = {
           image_path?: string | null;
           sort?: number;
           external_ref?: string | null;
+          world?: string | null;
+          source_nominee_id?: string | null;
           archived?: boolean;
           created_at?: string;
           updated_at?: string;
@@ -4813,6 +4838,8 @@ export type Database = {
           image_path?: string | null;
           sort?: number;
           external_ref?: string | null;
+          world?: string | null;
+          source_nominee_id?: string | null;
           archived?: boolean;
           created_at?: string;
           updated_at?: string;
@@ -4825,6 +4852,7 @@ export type Database = {
           category_id: string;
           nominee_id: string;
           voter_id: string;
+          vote_day: string;
           created_at: string;
           updated_at: string;
         };
@@ -4833,6 +4861,7 @@ export type Database = {
           category_id: string;
           nominee_id: string;
           voter_id: string;
+          vote_day?: string;
           created_at?: string;
           updated_at?: string;
         };
@@ -4841,6 +4870,7 @@ export type Database = {
           category_id?: string;
           nominee_id?: string;
           voter_id?: string;
+          vote_day?: string;
           created_at?: string;
           updated_at?: string;
         };

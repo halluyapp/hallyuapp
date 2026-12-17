@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, FlatList, Linking, Pressable, StyleSheet, View } from 'react-native';
@@ -308,9 +309,10 @@ export default function Explore() {
           <View style={{ paddingHorizontal: space.margin }}>
             <SearchField asButton placeholder="Films, series, anime, actors, people…" onPressButton={() => router.push('/search')} />
           </View>
-          <FlatList<{ key: string; label: string; icon: 'options-outline' | 'sparkles-outline' | 'people-circle-outline'; onPress: () => void }>
+          <FlatList<{ key: string; label: string; icon: 'trophy-outline' | 'options-outline' | 'sparkles-outline' | 'people-circle-outline'; onPress: () => void }>
             horizontal
             data={[
+              { key: 'awards', label: 'Awards 2026', icon: 'trophy-outline', onPress: () => router.push('/awards') },
               { key: 'filter', label: 'Filter Catalog', icon: 'options-outline', onPress: () => router.push('/search') },
               { key: 'surprise', label: spinningPick ? 'Picking…' : 'Surprise Me Tonight', icon: 'sparkles-outline', onPress: () => void surpriseTonight() },
               { key: 'communities', label: 'Communities', icon: 'people-circle-outline', onPress: () => router.push('/communities') },
@@ -318,7 +320,14 @@ export default function Explore() {
             keyExtractor={(x) => x.key}
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x3, gap: space.x2 }}
-            renderItem={({ item }) => <Chip label={item.label} icon={item.icon} tone={item.key === 'surprise' ? 'accent' : 'default'} onPress={item.onPress} />}
+            renderItem={({ item }) => (
+              <Chip
+                label={item.label}
+                icon={item.icon}
+                tone={item.key === 'awards' ? 'warm' : item.key === 'surprise' ? 'accent' : 'default'}
+                onPress={item.onPress}
+              />
+            )}
           />
           <FlatList
             horizontal
@@ -357,6 +366,43 @@ export default function Explore() {
             />
           ) : null}
         </View>
+
+        <Tap
+          onPress={() => {
+            haptic.select();
+            router.push('/awards');
+          }}
+          style={styles.awardsBanner}
+          accessibilityRole="button"
+          accessibilityLabel="Open Hallyu Awards 2026"
+        >
+          <LinearGradient
+            colors={['#250912', '#10080C', '#070709']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={styles.awardsIconWrap}>
+            <Ionicons name="trophy" size={20} color="#D9B25F" />
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text variant="overline" style={{ color: '#D9B25F' }}>
+              HALLYU AWARDS · 2026 EDITION
+            </Text>
+            <Text variant="titleSmall" style={{ color: colors.textPrimary }}>
+              Vote in this year’s official fan awards
+            </Text>
+            <Text variant="caption" tone="secondary" numberOfLines={1}>
+              K-Drama, C-Drama & Fans’ Choice ballots open now
+            </Text>
+          </View>
+          <View style={styles.awardsCtaPill}>
+            <Text variant="caption" style={{ color: '#1A1205', fontWeight: '700' }}>
+              Vote
+            </Text>
+            <Ionicons name="chevron-forward" size={14} color="#1A1205" />
+          </View>
+        </Tap>
 
         <View style={styles.section}>
           <SectionHeader
@@ -942,5 +988,36 @@ const styles = StyleSheet.create({
     width: 34,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  awardsBanner: {
+    marginHorizontal: space.margin,
+    marginBottom: space.x6,
+    padding: space.x4,
+    borderRadius: radius.lg,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(217,178,95,0.42)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
+  },
+  awardsIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(217,178,95,0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(217,178,95,0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  awardsCtaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 12,
+    height: 30,
+    borderRadius: radius.full,
+    backgroundColor: '#D9B25F',
   },
 });

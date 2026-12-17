@@ -184,6 +184,7 @@ export default function RootLayout() {
                 <Stack.Screen name="communities" />
                 <Stack.Screen name="community/[id]" />
                 <Stack.Screen name="events" />
+                <Stack.Screen name="awards" />
                 <Stack.Screen name="watch-party/[eventId]" />
                 <Stack.Screen name="notifications" />
                 <Stack.Screen name="diary" />

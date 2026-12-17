@@ -53,6 +53,7 @@ function loadFeaturesModule({
   const errorsMod = loadErrorsModule();
   return compileTs('lib/api/features.ts', {
     '../roles': { hasModeratorAccess: (r) => r === 'admin' || r === 'moderator' || r === 'ceo' },
+    '../fandoms': { formatFandomOf: (d) => d?.format ?? 'kdrama' },
     '../realtimeTeardown': { closeChannelsForTopic: () => {} },
     './client': {
       supabase,

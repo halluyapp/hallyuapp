@@ -100,10 +100,20 @@ export function inferCategoryWorld(
   if (slug.startsWith('fans-choice') || slug.includes('fans-choice') || title.includes("fans' choice")) {
     return 'Global';
   }
-  if (slug.startsWith('k-') || slug.startsWith('korean-') || /\bk-drama\b|\bkorean\b/.test(scope) || /\bk-drama\b|\bkorean\b/.test(title)) {
+  if (
+    slug.startsWith('k-') ||
+    slug.startsWith('korean-') ||
+    /\bk-drama\b|\bk-movie\b|\bkorean\b/i.test(scope) ||
+    /\bk-drama\b|\bk-movie\b|\bkorean\b/i.test(title)
+  ) {
     return 'K';
   }
-  if (slug.startsWith('c-') || slug.startsWith('chinese-') || /\bc-drama\b|\bchinese\b/.test(scope) || /\bc-drama\b|\bchinese\b/.test(title)) {
+  if (
+    slug.startsWith('c-') ||
+    slug.startsWith('chinese-') ||
+    /\bc-drama\b|\bc-movie\b|\bchinese\b|\(china\)|\bchina\b/i.test(scope) ||
+    /\bc-drama\b|\bc-movie\b|\bchinese\b|\(china\)|\bchina\b/i.test(title)
+  ) {
     return 'C';
   }
 
@@ -116,6 +126,51 @@ export function inferCategoryWorld(
     return Array.from(worlds)[0] ?? 'Global';
   }
   return 'Global';
+}
+
+export function formatLiveVotePct(pct: number | null | undefined): string {
+  const safe = typeof pct === 'number' && Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+  return `${safe.toFixed(3)}%`;
+}
+
+export function filterCategoriesByWorld<
+  T extends {
+    slug?: string | null;
+    title?: string | null;
+    scope?: string | null;
+    nominees?: Array<{ world?: string | null }> | null;
+  },
+>(categories: T[], world: AwardsWorldFilter): T[] {
+  if (world === 'all') return categories;
+  return categories.filter((c) => inferCategoryWorld(c) === world);
+}
+
+export function nextUnvotedCategoryInWorld<
+  T extends {
+    id: string;
+    status?: string | null;
+    slug?: string | null;
+    title?: string | null;
+    scope?: string | null;
+    nominees?: Array<{ world?: string | null }> | null;
+  },
+>(
+  categories: T[],
+  currentId: string,
+  votedToday: Record<string, string>,
+  world: AwardsWorldFilter,
+): string | null {
+  const scoped = filterCategoriesByWorld(categories, world).filter((c) => !c.status || c.status === 'open');
+  if (scoped.length === 0) return null;
+  const idx = scoped.findIndex((c) => c.id === currentId);
+  const start = idx >= 0 ? idx : -1;
+  for (let offset = 1; offset <= scoped.length; offset++) {
+    const candidate = scoped[(start + offset) % scoped.length];
+    if (candidate && candidate.id !== currentId && !votedToday[candidate.id]) {
+      return candidate.id;
+    }
+  }
+  return null;
 }
 
 export function isPendingEligibility(name: string | null | undefined, subtitle: string | null | undefined): boolean {
@@ -134,7 +189,7 @@ export function needsCreditConfirmation(subtitle: string | null | undefined): bo
 
 export function formatAwardSubtitle(subtitle: string | null | undefined): string | null {
   if (!subtitle) return null;
-  let clean = subtitle
+  const clean = subtitle
     .replace(/\s*\[[^\]]*(?:confirm credit|pending|slot|verified|tba)[^\]]*\]/gi, '')
     .replace(/\s*\([^)]*(?:slot|only|pending|confirm credit|tba)[^)]*\)/gi, '')
     .replace(/;\s*[^;]*(?:pending|slot|verified|framing|partially|confirm credit)[^;]*/gi, '')
@@ -144,6 +199,27 @@ export function formatAwardSubtitle(subtitle: string | null | undefined): string
     .replace(/^[·,\-–—\s]+|[·,\-–—\s]+$/g, '')
     .trim();
   return clean.length > 0 ? clean : null;
+}
+
+export function dedupeAwardNominees<
+  T extends { display_name: string; subtitle?: string | null; sort?: number; archived?: boolean },
+>(raw: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  const sorted = [...raw].filter((n) => !n.archived).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
+  for (const n of sorted) {
+    const cleanName = normalizeRomanizedName(n.display_name);
+    const normName = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normSub = (formatAwardSubtitle(n.subtitle) ?? n.subtitle ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const dedupeKey = normName ? `${normName}::${normSub}` : '';
+    if (dedupeKey && seen.has(dedupeKey)) continue;
+    if (dedupeKey) seen.add(dedupeKey);
+    out.push({
+      ...n,
+      display_name: cleanName || n.display_name,
+    });
+  }
+  return out;
 }
 
 export function nomineeCrestLabel(world?: string | null, rank?: number | null): string {

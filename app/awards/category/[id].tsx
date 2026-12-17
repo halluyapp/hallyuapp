@@ -1,7 +1,7 @@
 /**
- * Award category — the ballot. Portrait nominee grid with K/C filter, pick → confirm in a sticky
- * gold bar, one vote per category per day (server-enforced). Everyone sees who is leading; the
- * percentages unlock only after the member has voted in this category.
+ * Award category — the ballot. Responsive portrait nominee grid with world scope preservation,
+ * pick → lock-in gold CTA bar, one vote per category per day (server-enforced), and animated
+ * 0.001%-precision live vote race unlocked after voting.
  */
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
@@ -12,8 +12,12 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Skeleton, Text, TopBar } from '../../../components/ui';
 import { AwardsEmpty, shareAwardsUrl } from '../../../components/awards/kit';
-import { Eyebrow, GOLD, GOLD_SOFT, NomineeTile, Serif } from '../../../components/awards/event';
-import { categoryPhase, formatWAT } from '../../../constants/awards';
+import {
+  AnimatedPctBar, AnimatedPctNumber, Eyebrow, GOLD, GOLD_SOFT, NomineeTile, Serif,
+} from '../../../components/awards/event';
+import {
+  categoryPhase, formatWAT, nextUnvotedCategoryInWorld, type AwardsWorldFilter,
+} from '../../../constants/awards';
 import { fonts, palette, radius, space } from '../../../constants/theme';
 import {
   AWARD_TIERS, AwardsError, awardImageUrl, awardsPaths, awardsShareUrl, castVote, fetchAwardCategory, fetchAwardsEvent,
@@ -26,8 +30,9 @@ import { haptic } from '../../../lib/hooks';
 type World = 'all' | 'K' | 'C';
 
 export default function CategoryScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, world: worldParam } = useLocalSearchParams<{ id: string; world?: string }>();
   const categoryId = String(id ?? '');
+  const activeScope: AwardsWorldFilter = worldParam === 'K' ? 'K' : worldParam === 'C' ? 'C' : 'all';
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -38,7 +43,7 @@ export default function CategoryScreen() {
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<AwardCategory | null>(null);
   const [nominees, setNominees] = useState<AwardNominee[]>([]);
-  const [order, setOrder] = useState<string[]>([]);
+  const [allCategories, setAllCategories] = useState<(AwardCategory & { nominees: AwardNominee[] })[]>([]);
   const [leader, setLeader] = useState<AwardLeader | null>(null);
   const [winner, setWinner] = useState<AwardRecognition | null>(null);
   const [ballot, setBallot] = useState<MyBallot>({ today: {}, total: {} });
@@ -55,10 +60,12 @@ export default function CategoryScreen() {
       const [ev, b] = await Promise.all([fetchAwardsEvent().catch(() => null), fetchMyBallot(signedIn)]);
       let cat: AwardCategory | null = null;
       let noms: AwardNominee[] = [];
+      if (ev?.categories) {
+        setAllCategories(ev.categories);
+      }
       const inEvent = ev?.categories.find((c) => c.id === categoryId);
       if (inEvent) {
         cat = inEvent; noms = inEvent.nominees;
-        setOrder(ev!.categories.map((c) => c.id));
         setLeader(ev!.leaders[categoryId] ?? null);
         setWinner(ev!.winners[categoryId] ?? null);
       } else {
@@ -99,18 +106,24 @@ export default function CategoryScreen() {
   const showFilter = worlds.has('K') && worlds.has('C');
   const visible = nominees.filter((n) => world === 'all' || n.world === world);
   const pickedNominee = nominees.find((n) => n.id === picked) ?? null;
-  const nextId = (() => {
-    const i = order.indexOf(categoryId);
-    if (i < 0) return null;
-    for (let k = 1; k < order.length; k++) {
-      const cand = order[(i + k) % order.length];
-      if (!ballot.today[cand]) return cand;
-    }
-    return null;
-  })();
+
+  const nextId = useMemo(
+    () => nextUnvotedCategoryInWorld(allCategories, categoryId, ballot.today, activeScope),
+    [allCategories, categoryId, ballot.today, activeScope],
+  );
+  const otherWorld: 'K' | 'C' | null = activeScope === 'K' ? 'C' : activeScope === 'C' ? 'K' : null;
+  const otherWorldNextId = useMemo(
+    () => (otherWorld ? nextUnvotedCategoryInWorld(allCategories, categoryId, ballot.today, otherWorld) : null),
+    [allCategories, categoryId, ballot.today, otherWorld],
+  );
+
   const tierTitle = AWARD_TIERS.find((t) => t.key === category?.tier)?.title ?? 'Hallyu Awards 2026';
+  const scopeTag = activeScope === 'K' ? 'K-World Ballot' : activeScope === 'C' ? 'C-World Ballot' : null;
   const heroImg = awardImageUrl(leaderNominee ?? nominees[0] ?? null);
-  const col = Math.floor((Math.min(width, 720) - space.x4 * 2 - space.x3) / 2);
+
+  const maxGridW = Math.min(width, 1120);
+  const cols = width >= 960 ? 4 : width >= 640 ? 3 : 2;
+  const col = Math.floor((maxGridW - space.x4 * 2 - space.x3 * (cols - 1)) / cols);
 
   const onVote = async () => {
     if (!category || !pickedNominee || busy) return;
@@ -118,8 +131,11 @@ export default function CategoryScreen() {
     setFlash(null);
     try {
       const res = await castVote({
-        categoryId: category.id, nomineeId: pickedNominee.id, returnTo: awardsPaths.category(category.id),
-        nomineeName: pickedNominee.display_name, isAuthenticated: signedIn,
+        categoryId: category.id,
+        nomineeId: pickedNominee.id,
+        returnTo: awardsPaths.category(category.id, activeScope),
+        nomineeName: pickedNominee.display_name,
+        isAuthenticated: signedIn,
       });
       if (!res.ok) { router.push('/(auth)/sign-in'); return; }
       haptic.success();
@@ -154,7 +170,7 @@ export default function CategoryScreen() {
     return (
       <View style={styles.root}>
         <TopBar mode="stack" title="" />
-        <View style={{ padding: space.x4, gap: space.x3 }}>
+        <View style={[styles.contentWrap, { padding: space.x4, gap: space.x3 }]}>
           <Skeleton height={160} radius={radius.xl} />
           <View style={{ flexDirection: 'row', gap: space.x3 }}>
             <Skeleton width={col} height={Math.round(col * 1.42)} radius={radius.lg} />
@@ -169,119 +185,131 @@ export default function CategoryScreen() {
     return (
       <View style={styles.root}>
         <TopBar mode="stack" title="Hallyu Awards" />
-        <View style={{ padding: space.x4 }}>
+        <View style={[styles.contentWrap, { padding: space.x4 }]}>
           <AwardsEmpty title="Award unavailable" body={error ?? 'It may have been retired from this season.'} actionLabel="Back to the awards" onAction={() => router.replace(awardsPaths.home())} />
         </View>
       </View>
     );
   }
 
-  const bottomPad = insets.bottom + 110;
+  const bottomPad = insets.bottom + 116;
 
   return (
     <View style={styles.root}>
       <ScrollView contentContainerStyle={{ paddingBottom: bottomPad }} showsVerticalScrollIndicator={false}>
         <View style={[styles.hero, { paddingTop: insets.top + 64 }]}>
           {heroImg ? <Image source={{ uri: heroImg }} contentFit="cover" blurRadius={18} style={[StyleSheet.absoluteFill, { opacity: 0.55 }]} /> : null}
-          <LinearGradient colors={['rgba(0,0,0,0.4)', 'rgba(0,0,0,0.75)', '#000']} style={StyleSheet.absoluteFill} />
-          <Eyebrow>{tierTitle}</Eyebrow>
-          <Serif size={34} style={{ marginTop: 6 }}>{category.title}</Serif>
-          {category.description ? <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.75)', marginTop: 6 }}>{category.description}</Text> : null}
+          <LinearGradient colors={['rgba(138,17,41,0.28)', 'rgba(0,0,0,0.68)', '#000']} locations={[0, 0.45, 1]} style={StyleSheet.absoluteFill} />
+          <View style={styles.heroInner}>
+            <Eyebrow>{scopeTag ? `${tierTitle} · ${scopeTag}` : tierTitle}</Eyebrow>
+            <Serif size={width >= 720 ? 40 : 34} style={{ marginTop: 6 }}>{category.title}</Serif>
+            {category.description ? <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.75)', marginTop: 6 }}>{category.description}</Text> : null}
 
-          {winner?.nominee ? (
-            <View style={styles.leaderRow}>
-              <Ionicons name="trophy" size={16} color={GOLD} />
-              <Text variant="label" style={{ color: GOLD_SOFT }}>Winner · {winner.nominee.display_name}</Text>
-            </View>
-          ) : leaderNominee ? (
-            <View style={styles.leaderRow}>
-              <View style={styles.leaderDot} />
-              <Text variant="label" style={{ color: palette.white }}>
-                <Text variant="label" style={{ color: palette.gray500 }}>Leading now · </Text>{leaderNominee.display_name}
-              </Text>
-            </View>
-          ) : open ? (
-            <View style={styles.leaderRow}>
-              <Ionicons name="flash-outline" size={14} color={GOLD} />
-              <Text variant="label" style={{ color: palette.white }}>No votes yet — cast the first one</Text>
+            {winner?.nominee ? (
+              <View style={styles.leaderRow}>
+                <Ionicons name="trophy" size={16} color={GOLD} />
+                <Text variant="label" style={{ color: GOLD_SOFT }}>Winner · {winner.nominee.display_name}</Text>
+              </View>
+            ) : leaderNominee ? (
+              <View style={styles.leaderRow}>
+                <View style={styles.leaderDot} />
+                <Text variant="label" style={{ color: palette.white }}>
+                  <Text variant="label" style={{ color: palette.gray500 }}>Leading now · </Text>{leaderNominee.display_name}
+                </Text>
+              </View>
+            ) : open ? (
+              <View style={styles.leaderRow}>
+                <Ionicons name="flash-outline" size={14} color={GOLD} />
+                <Text variant="label" style={{ color: palette.white }}>No votes yet — cast the first one</Text>
+              </View>
+            ) : null}
+
+            <Text variant="caption" style={{ color: 'rgba(255,255,255,0.55)', marginTop: 6 }}>
+              {open ? `${nominees.length} nominees · Voting closes ${formatWAT(category.closes_at)}`
+                : phase === 'published' ? 'Results announced'
+                : phase === 'scheduled' ? `Voting opens ${formatWAT(category.opens_at)}`
+                : 'Voting closed · Winner revealed at the ceremony'}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.contentWrap}>
+          {flash ? (
+            <View style={[styles.flash, flash.tone === 'warn' && { borderColor: 'rgba(232,163,61,0.5)' }]}>
+              <Ionicons name={flash.tone === 'ok' ? 'checkmark-circle' : 'alert-circle-outline'} size={16} color={flash.tone === 'ok' ? GOLD : palette.amber500} />
+              <Text variant="caption" style={{ color: palette.white, flex: 1 }}>{flash.text}</Text>
             </View>
           ) : null}
 
-          <Text variant="caption" style={{ color: 'rgba(255,255,255,0.55)', marginTop: 6 }}>
-            {open ? `${nominees.length} nominees · Voting closes ${formatWAT(category.closes_at)}`
-              : phase === 'published' ? 'Results announced'
-              : phase === 'scheduled' ? `Voting opens ${formatWAT(category.opens_at)}`
-              : 'Voting closed · Winner revealed at the ceremony'}
-          </Text>
-        </View>
-
-        {flash ? (
-          <View style={[styles.flash, flash.tone === 'warn' && { borderColor: 'rgba(232,163,61,0.5)' }]}>
-            <Ionicons name={flash.tone === 'ok' ? 'checkmark-circle' : 'alert-circle-outline'} size={16} color={flash.tone === 'ok' ? GOLD : palette.amber500} />
-            <Text variant="caption" style={{ color: palette.white, flex: 1 }}>{flash.text}</Text>
-          </View>
-        ) : null}
-
-        {showFilter ? (
-          <View style={styles.filter}>
-            {(['all', 'K', 'C'] as World[]).map((w) => (
-              <Pressable key={w} onPress={() => { haptic.select(); setWorld(w); }} style={[styles.chip, world === w && styles.chipOn]} accessibilityRole="button" accessibilityState={{ selected: world === w }}>
-                <Text variant="label" style={{ color: world === w ? '#1A1205' : palette.white }}>{w === 'all' ? 'All nominees' : w === 'K' ? 'K-Drama' : 'C-Drama'}</Text>
-              </Pressable>
-            ))}
-          </View>
-        ) : null}
-
-        <View style={styles.grid}>
-          {visible.map((n) => (
-            <NomineeTile
-              key={n.id}
-              width={col}
-              nominee={n}
-              selected={picked === n.id}
-              myPickToday={myToday === n.id}
-              leading={n.id === leaderId}
-              pct={standings ? pctById[n.id] ?? 0 : null}
-              onPress={open && !myToday ? () => { haptic.select(); setPicked((p) => (p === n.id ? null : n.id)); } : () => router.push(awardsPaths.nominee(n.id))}
-              onLongPress={() => router.push(awardsPaths.nominee(n.id))}
-            />
-          ))}
-        </View>
-
-        {!standings && open ? (
-          <View style={styles.locked}>
-            <Ionicons name="lock-closed" size={16} color={GOLD} />
-            <View style={{ flex: 1 }}>
-              <Text variant="label" style={{ color: palette.white }}>Vote to unlock the live percentages</Text>
-              <Text variant="caption" tone="secondary">Everyone can see who is leading. The full race opens up once your vote is in.</Text>
+          {showFilter ? (
+            <View style={styles.filter}>
+              {(['all', 'K', 'C'] as World[]).map((w) => (
+                <Pressable key={w} onPress={() => { haptic.select(); setWorld(w); }} style={[styles.chip, world === w && styles.chipOn]} accessibilityRole="button" accessibilityState={{ selected: world === w }}>
+                  <Text variant="label" style={{ color: world === w ? '#1A1205' : palette.white }}>{w === 'all' ? 'All nominees' : w === 'K' ? 'K-Drama' : 'C-Drama'}</Text>
+                </Pressable>
+              ))}
             </View>
-          </View>
-        ) : null}
+          ) : null}
 
-        {standings && standings.length > 0 ? (
-          <View style={styles.race}>
-            <Eyebrow>{phase === 'published' ? 'Final results' : 'The live race'}</Eyebrow>
-            {standings.map((s, i) => (
-              <View key={s.nominee_id} style={styles.raceRow}>
-                <Text numeric style={[styles.raceRank, i === 0 && s.votes > 0 && { color: GOLD }]}>{String(i + 1).padStart(2, '0')}</Text>
-                <View style={{ flex: 1 }}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
-                    <Text variant="label" numberOfLines={1} style={{ color: palette.white, flex: 1 }}>{s.display_name}</Text>
-                    <Text numeric style={{ fontFamily: fonts.bold, fontSize: 13, color: i === 0 && s.votes > 0 ? GOLD_SOFT : palette.white }}>{Number(s.pct)}%</Text>
-                  </View>
-                  <View style={styles.raceTrack}><View style={[styles.raceFill, { width: `${Math.max(1, Number(s.pct))}%`, backgroundColor: i === 0 && s.votes > 0 ? GOLD : 'rgba(255,255,255,0.55)' }]} /></View>
-                </View>
-              </View>
+          <View style={styles.grid}>
+            {visible.map((n) => (
+              <NomineeTile
+                key={n.id}
+                width={col}
+                nominee={n}
+                selected={picked === n.id}
+                myPickToday={myToday === n.id}
+                leading={n.id === leaderId}
+                pct={standings ? pctById[n.id] ?? 0 : null}
+                onPress={open && !myToday ? () => { haptic.select(); setPicked((p) => (p === n.id ? null : n.id)); } : () => router.push(awardsPaths.nominee(n.id))}
+                onLongPress={() => router.push(awardsPaths.nominee(n.id))}
+              />
             ))}
-            <Text variant="caption" tone="secondary" style={{ marginTop: space.x2 }}>Updated live from verified votes. Final counts lock when voting closes.</Text>
           </View>
-        ) : null}
 
-        {votedEver ? (
-          <Text variant="caption" tone="secondary" align="center" style={{ marginTop: space.x4 }}>
-            You've voted {ballot.total[categoryId]} time{ballot.total[categoryId] === 1 ? '' : 's'} in this award.
-          </Text>
-        ) : null}
+          {!standings && open ? (
+            <View style={styles.locked}>
+              <Ionicons name="lock-closed" size={16} color={GOLD} />
+              <View style={{ flex: 1 }}>
+                <Text variant="label" style={{ color: palette.white }}>Vote to unlock the live percentages</Text>
+                <Text variant="caption" tone="secondary">Everyone can see who is leading. The full race opens up once your vote is in.</Text>
+              </View>
+            </View>
+          ) : null}
+
+          {standings && standings.length > 0 ? (
+            <View style={styles.race}>
+              <Eyebrow>{phase === 'published' ? 'Final results' : 'The live race'}</Eyebrow>
+              {standings.map((s, i) => {
+                const leading = i === 0 && s.votes > 0;
+                return (
+                  <View key={s.nominee_id} style={styles.raceRow}>
+                    <Text numeric style={[styles.raceRank, leading && { color: GOLD }]}>{String(i + 1).padStart(2, '0')}</Text>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                        <Text variant="label" numberOfLines={1} style={{ color: palette.white, flex: 1 }}>{s.display_name}</Text>
+                        <AnimatedPctNumber
+                          value={Number(s.pct)}
+                          style={{ fontFamily: fonts.bold, fontSize: 13, color: leading ? GOLD_SOFT : palette.white }}
+                        />
+                      </View>
+                      <View style={{ marginTop: 6 }}>
+                        <AnimatedPctBar pct={Number(s.pct)} leading={leading} height={5} />
+                      </View>
+                    </View>
+                  </View>
+                );
+              })}
+              <Text variant="caption" tone="secondary" style={{ marginTop: space.x2 }}>Updated live from verified votes. Final counts lock when voting closes.</Text>
+            </View>
+          ) : null}
+
+          {votedEver ? (
+            <Text variant="caption" tone="secondary" align="center" style={{ marginTop: space.x4 }}>
+              You&apos;ve voted {ballot.total[categoryId]} time{ballot.total[categoryId] === 1 ? '' : 's'} in this award.
+            </Text>
+          ) : null}
+        </View>
       </ScrollView>
 
       <View style={[styles.topBar, { paddingTop: insets.top }]} pointerEvents="box-none">
@@ -292,35 +320,76 @@ export default function CategoryScreen() {
       {open ? (
         <View style={[styles.dock, { paddingBottom: insets.bottom + space.x3 }]}>
           <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.92)', '#000']} style={StyleSheet.absoluteFill} pointerEvents="none" />
-          {myToday ? (
-            <View style={{ gap: space.x2 }}>
-              <Text variant="caption" align="center" style={{ color: 'rgba(255,255,255,0.75)' }}>
-                You voted for <Text variant="caption" style={{ color: GOLD_SOFT, fontFamily: fonts.bold }}>{nominees.find((n) => n.id === myToday)?.display_name}</Text> today · vote again tomorrow
-              </Text>
-              <View style={{ flexDirection: 'row', gap: space.x2 }}>
-                <Pressable onPress={onShare} style={[styles.dockBtn, styles.dockGhost]}><Ionicons name="share-social-outline" size={16} color={palette.white} /><Text variant="button" style={{ color: palette.white }}>Share</Text></Pressable>
-                {nextId ? (
-                  <Pressable onPress={() => router.replace(awardsPaths.category(nextId))} style={[styles.dockBtn, { flex: 1.6 }]}>
-                    <LinearGradient colors={[GOLD_SOFT, GOLD]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
-                    <Text variant="button" style={{ color: '#1A1205' }}>Next award</Text><Ionicons name="arrow-forward" size={16} color="#1A1205" />
+          <View style={styles.dockInner}>
+            {myToday ? (
+              <View style={{ gap: space.x2 }}>
+                <Text variant="caption" align="center" style={{ color: 'rgba(255,255,255,0.75)' }}>
+                  You voted for <Text variant="caption" style={{ color: GOLD_SOFT, fontFamily: fonts.bold }}>{nominees.find((n) => n.id === myToday)?.display_name}</Text> today · vote again tomorrow
+                </Text>
+                <View style={{ flexDirection: 'row', gap: space.x2 }}>
+                  <Pressable onPress={onShare} style={[styles.dockBtn, styles.dockGhost]}>
+                    <Ionicons name="share-social-outline" size={16} color={palette.white} />
+                    <Text variant="button" style={{ color: palette.white }}>Share</Text>
                   </Pressable>
-                ) : (
-                  <Pressable onPress={() => router.replace(awardsPaths.home())} style={[styles.dockBtn, { flex: 1.6 }]}>
-                    <LinearGradient colors={[GOLD_SOFT, GOLD]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
-                    <Text variant="button" style={{ color: '#1A1205' }}>Ballot complete</Text><Ionicons name="checkmark" size={16} color="#1A1205" />
-                  </Pressable>
-                )}
+                  {nextId ? (
+                    <Pressable onPress={() => router.replace(awardsPaths.category(nextId, activeScope))} style={[styles.dockBtn, styles.dockBtnActive, { flex: 1.6 }]}>
+                      <LinearGradient colors={['#FBE3A4', GOLD_SOFT, GOLD, '#B5842E']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+                      <Text variant="button" style={{ color: '#1A1205' }}>Next award</Text>
+                      <Ionicons name="arrow-forward" size={16} color="#1A1205" />
+                    </Pressable>
+                  ) : otherWorld && otherWorldNextId ? (
+                    <>
+                      <Pressable onPress={() => router.replace(awardsPaths.home())} style={[styles.dockBtn, styles.dockGhost]}>
+                        <Text variant="button" numberOfLines={1} style={{ color: palette.white }}>Awards</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => router.replace(awardsPaths.category(otherWorldNextId, otherWorld))}
+                        style={[styles.dockBtn, styles.dockBtnActive, { flex: 1.4 }]}
+                      >
+                        <LinearGradient colors={['#FBE3A4', GOLD_SOFT, GOLD, '#B5842E']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+                        <Text variant="button" numberOfLines={1} style={{ color: '#1A1205' }}>
+                          {otherWorld === 'C' ? 'Vote C-World' : 'Vote K-World'}
+                        </Text>
+                        <Ionicons name="arrow-forward" size={16} color="#1A1205" />
+                      </Pressable>
+                    </>
+                  ) : (
+                    <Pressable onPress={() => router.replace(awardsPaths.home())} style={[styles.dockBtn, styles.dockBtnActive, { flex: 1.6 }]}>
+                      <LinearGradient colors={['#FBE3A4', GOLD_SOFT, GOLD, '#B5842E']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+                      <Text variant="button" style={{ color: '#1A1205' }}>Ballot complete</Text>
+                      <Ionicons name="checkmark" size={16} color="#1A1205" />
+                    </Pressable>
+                  )}
+                </View>
               </View>
-            </View>
-          ) : (
-            <Pressable onPress={pickedNominee ? onVote : undefined} disabled={!pickedNominee || busy} accessibilityRole="button"
-              style={[styles.dockBtn, !pickedNominee && { opacity: 0.55 }]}>
-              {pickedNominee ? <LinearGradient colors={[GOLD_SOFT, GOLD, '#B88A3A']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} /> : <View style={[StyleSheet.absoluteFill, { backgroundColor: palette.ink800 }]} />}
-              <Text variant="button" numberOfLines={1} style={{ color: pickedNominee ? '#1A1205' : palette.gray500 }}>
-                {busy ? 'Casting your vote…' : !signedIn && pickedNominee ? `Sign in to vote for ${pickedNominee.display_name}` : pickedNominee ? `Vote for ${pickedNominee.display_name}` : 'Tap a nominee to pick your winner'}
-              </Text>
-            </Pressable>
-          )}
+            ) : (
+              <Pressable
+                onPress={pickedNominee ? onVote : undefined}
+                disabled={!pickedNominee || busy}
+                accessibilityRole="button"
+                style={({ pressed }) => [
+                  styles.dockBtn,
+                  pickedNominee ? styles.dockBtnActive : { opacity: 0.6 },
+                  pressed && pickedNominee && { opacity: 0.9, transform: [{ scale: 0.985 }] },
+                ]}
+              >
+                {pickedNominee ? (
+                  <LinearGradient colors={['#FBE3A4', GOLD_SOFT, GOLD, '#B5842E']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+                ) : (
+                  <View style={[StyleSheet.absoluteFill, { backgroundColor: palette.ink800 }]} />
+                )}
+                {pickedNominee ? (
+                  <Ionicons name="checkmark-circle" size={17} color="#1A1205" />
+                ) : null}
+                <Text variant="button" numberOfLines={1} style={{ color: pickedNominee ? '#1A1205' : palette.gray500, letterSpacing: 0.25 }}>
+                  {busy ? 'Casting your vote…'
+                    : !signedIn && pickedNominee ? `Sign in to vote · ${pickedNominee.display_name}`
+                    : pickedNominee ? `Lock In Vote · ${pickedNominee.display_name}`
+                    : 'Tap a nominee above to pick your winner'}
+                </Text>
+              </Pressable>
+            )}
+          </View>
         </View>
       ) : null}
     </View>
@@ -330,22 +399,24 @@ export default function CategoryScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: palette.ink1000 },
   hero: { paddingHorizontal: space.x4, paddingBottom: space.x5, overflow: 'hidden' },
+  heroInner: { width: '100%', maxWidth: 1120, alignSelf: 'center' },
+  contentWrap: { width: '100%', maxWidth: 1120, alignSelf: 'center' },
   leaderRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: space.x3, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.full, backgroundColor: 'rgba(0,0,0,0.5)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(217,178,95,0.4)' },
   leaderDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: GOLD },
   flash: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: space.x4, marginBottom: space.x3, padding: space.x3, borderRadius: radius.md, backgroundColor: palette.ink900, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(217,178,95,0.45)' },
   filter: { flexDirection: 'row', gap: space.x2, paddingHorizontal: space.x4, marginBottom: space.x3 },
-  chip: { paddingHorizontal: 14, height: 34, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.22)' },
+  chip: { paddingHorizontal: 16, minHeight: 44, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.22)' },
   chipOn: { backgroundColor: GOLD, borderColor: GOLD },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x3, paddingHorizontal: space.x4, maxWidth: 720, alignSelf: 'center', width: '100%' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x3, paddingHorizontal: space.x4, width: '100%' },
   locked: { flexDirection: 'row', gap: space.x3, alignItems: 'flex-start', margin: space.x4, padding: space.x4, borderRadius: radius.lg, backgroundColor: palette.ink900, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(217,178,95,0.3)' },
-  race: { margin: space.x4, padding: space.x4, borderRadius: radius.xl, backgroundColor: palette.ink900, gap: space.x3 },
+  race: { margin: space.x4, padding: space.x4, borderRadius: radius.xl, backgroundColor: palette.ink900, gap: space.x3, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(217,178,95,0.25)' },
   raceRow: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
   raceRank: { width: 24, fontFamily: fonts.display, fontSize: 16, color: palette.gray500 },
-  raceTrack: { height: 4, borderRadius: 2, backgroundColor: palette.ink700, marginTop: 6, overflow: 'hidden' },
-  raceFill: { height: 4, borderRadius: 2 },
   topBar: { position: 'absolute', top: 0, left: 0, right: 0 },
-  roundBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.45)' },
-  dock: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: space.x4, paddingTop: space.x6 },
-  dockBtn: { flex: 1, flexDirection: 'row', gap: 8, height: 54, borderRadius: radius.full, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.x4 },
+  roundBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.45)' },
+  dock: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: space.x4, paddingTop: space.x4 },
+  dockInner: { width: '100%', maxWidth: 680, alignSelf: 'center' },
+  dockBtn: { flex: 1, flexDirection: 'row', gap: 8, height: 58, borderRadius: radius.full, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.x4 },
+  dockBtnActive: { borderWidth: 1, borderColor: 'rgba(255,245,214,0.65)', shadowColor: GOLD, shadowOpacity: 0.35, shadowRadius: 16, shadowOffset: { width: 0, height: 6 } },
   dockGhost: { flex: 1, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.3)', backgroundColor: 'rgba(255,255,255,0.06)' },
 });
