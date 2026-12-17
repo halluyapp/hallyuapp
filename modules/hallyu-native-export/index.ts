@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 
 export interface NativeExportClipSpec {
   id: string;
@@ -91,10 +92,8 @@ export function getNativeExportModule(): NativeModuleBridge | null {
   if (Platform.OS === 'web') return null;
   if (cachedMod !== undefined) return cachedMod;
   try {
-    // Late-bound require so Expo Go / Web never fail when the custom dev client binary isn't linked yet
-    const req = eval('require') as (id: string) => { requireOptionalNativeModule?: <T>(name: string) => T | null };
-    const core = req('expo-modules-core');
-    const mod = core?.requireOptionalNativeModule?.<NativeModuleBridge>('HallyuNativeExport') ?? null;
+    // Returns null (never throws) in Expo Go or on a binary without the module linked.
+    const mod = requireOptionalNativeModule<NativeModuleBridge>('HallyuNativeExport');
     cachedMod = mod && typeof mod.exportProject === 'function' ? mod : null;
   } catch {
     cachedMod = null;

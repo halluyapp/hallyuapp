@@ -10,6 +10,7 @@
  */
 
 import { Platform } from 'react-native';
+import * as FileSystem from 'expo-file-system';
 import { getNativeExportModule, type NativeExportJobSpec } from '../../../modules/hallyu-native-export';
 import { effectiveGrade } from '../catalogs';
 import { AUDIO_BITRATE_BPS, BITRATE_BPS, buildTimeline, canvasSize, estimateExportBytes, type StudioProject } from '../project';
@@ -30,8 +31,8 @@ let cachedFfmpeg: FFmpegModule | null | undefined;
 function loadFFmpeg(): FFmpegModule | null {
   if (cachedFfmpeg !== undefined) return cachedFfmpeg;
   try {
-    const req = eval('require') as (id: string) => unknown;
-    cachedFfmpeg = req('react-native-ffmpeg') as FFmpegModule;
+    // FFmpegKit is not bundled; Media3 / AVFoundation handle device export.
+    cachedFfmpeg = null;
   } catch {
     cachedFfmpeg = null;
   }
@@ -175,8 +176,6 @@ export const nativeEngine: ExportEngine = {
     }
     if (opts.signal?.aborted) throw new ExportError('Export cancelled.', 'cancelled');
 
-    const req = eval('require') as (id: string) => typeof import('expo-file-system');
-    const FileSystem = req('expo-file-system');
     const dir = `${FileSystem.cacheDirectory ?? FileSystem.documentDirectory ?? ''}hallyu-cut/`;
     await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => undefined);
     const outPath = stripFileScheme(`${dir}cut-${Date.now()}.mp4`);
