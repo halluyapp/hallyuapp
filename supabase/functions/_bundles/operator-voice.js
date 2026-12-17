@@ -2849,11 +2849,29 @@ var handlers = {
   },
   "comment.reply": async (ctx, input) => {
     const commentId = str(input, "comment_id");
+    const postId = str(input, "post_id");
     const body = stripHashtagSpam(str(input, "body"));
     if (!body) return fail("empty_body", "reply body is empty");
-    const parent = await restSelect("comments", `select=id,post_id,author_id&id=eq.${commentId}&limit=1`);
-    const parentRow = firstRow(parent.data);
-    if (!parentRow) return fail("not_found", "comment not found");
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const parent = commentId && uuidRe.test(commentId) ? await restSelect("comments", `select=id,post_id,author_id&id=eq.${commentId}&limit=1`) : null;
+    const parentRow = parent ? firstRow(parent.data) : null;
+    if (!parentRow) {
+      const targetPost = postId || commentId;
+      if (!targetPost || !uuidRe.test(targetPost)) return fail("not_found", "comment not found; pass post_id to reply on a post");
+      const post = await restSelect("posts", `select=id,author_id,state,deleted_at&id=eq.${targetPost}&limit=1`);
+      const postRow = firstRow(post.data);
+      if (!postRow || postRow.deleted_at || postRow.state && postRow.state !== "active") {
+        return fail("not_found", "neither a comment nor an active post matched");
+      }
+      const topLevel = await restInsert("comments", {
+        post_id: postRow.id,
+        author_id: ctx.staffId,
+        body: body.slice(0, 2e3),
+        reply_to_user_id: postRow.author_id
+      });
+      if (!topLevel.ok) return fail("reply_failed", topLevel.error ?? "reply failed");
+      return { ok: true, data: { comment: firstRow(topLevel.data), verified: true } };
+    }
     const inserted = await restInsert("comments", {
       post_id: parentRow.post_id,
       author_id: ctx.staffId,
