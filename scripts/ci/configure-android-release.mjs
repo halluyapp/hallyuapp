@@ -56,6 +56,14 @@ if (fs.existsSync(gradlePropsPath)) {
   } else {
     props = `${props.trimEnd()}\nreactNativeArchitectures=armeabi-v7a,arm64-v8a\n`;
   }
+  // R8 code + resource shrinking for release (read by the Expo app/build.gradle template).
+  for (const [key, value] of [
+    ['android.enableProguardInReleaseBuilds', 'true'],
+    ['android.enableShrinkResourcesInReleaseBuilds', 'true'],
+  ]) {
+    const re = new RegExp(`^${key.replace(/\./g, '\\.')}=.*$`, 'm');
+    props = re.test(props) ? props.replace(re, `${key}=${value}`) : `${props.trimEnd()}\n${key}=${value}\n`;
+  }
   fs.writeFileSync(gradlePropsPath, props, 'utf8');
 }
 
