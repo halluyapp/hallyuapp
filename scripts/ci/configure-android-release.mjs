@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Configures permanent 4096-bit PKCS12 release signing + ALL 4 ABI splits (`arm64-v8a`,
- * `armeabi-v7a`, `x86_64`, `x86`) + True 4-ABI Universal APK (`universalApk true`), enables
+ * Configures permanent 4096-bit PKCS12 release signing + ARM ABI splits (`arm64-v8a`,
+ * `armeabi-v7a` — every real Android phone; Intel `x86`/`x86_64` are emulator-only and were
+ * dropped to keep the APK under the 49 MiB budget) + ARM Universal APK (`universalApk true`), enables
  * `useLegacyPackaging true` (`android:extractNativeLibs="true"`) for full Android 15/16 16 KB
  * memory-page compatibility and ~50% smaller compressed downloads, stamps explicit `versionName`,
  * and injects `HallyuApkInstallerModule.kt` into `MainApplication.kt`.
@@ -80,7 +81,7 @@ if (!src.includes('hallyuReleaseSigning')) {
         abi {
             enable true
             reset()
-            include "arm64-v8a", "armeabi-v7a", "x86_64", "x86"
+            include "arm64-v8a", "armeabi-v7a"
             universalApk true
         }
     }
@@ -120,5 +121,5 @@ injectNativeApkInstallerModule(path.resolve('android'));
 injectNativeDownloaderModule(path.resolve('android'));
 
 console.log(
-  `Configured permanent PKCS12 v1+v2+v3 signing + useLegacyPackaging=true + HallyuApkInstaller + 4 ABI splits + Universal (${appVersion}, base ${baseVersionCode}).`,
+  `Configured permanent PKCS12 v1+v2+v3 signing + useLegacyPackaging=true + HallyuApkInstaller + ARM ABI splits + Universal (${appVersion}, base ${baseVersionCode}).`,
 );

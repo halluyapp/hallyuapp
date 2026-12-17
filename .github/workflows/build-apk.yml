@@ -1,7 +1,7 @@
 # Universal-only Android release pipeline — ZERO repository secrets.
 #
-# Builds ONE signed APK that installs on EVERY Android device (arm64-v8a, armeabi-v7a,
-# x86_64, x86) and publishes it to the backend's public `app-releases` storage bucket under
+# Builds ONE signed APK that installs on every real Android phone (arm64-v8a, armeabi-v7a;
+# Intel emulator ABIs are not shipped) and publishes it to the backend's public `app-releases` storage bucket under
 # ONE stable object (`hallyu-universal-latest.apk`). A narrowly scoped Edge Function then removes
 # every obsolete APK through the Storage API after verifying the new upload. Non-APK metadata is
 # untouched and a failed cleanup fails the release visibly. Registration uses `publish_app_release`,
