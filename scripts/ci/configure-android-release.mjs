@@ -49,6 +49,13 @@ if (fs.existsSync(gradlePropsPath)) {
   } else {
     props = `${props.trimEnd()}\nexpo.useLegacyPackaging=true\n`;
   }
+  // The universal APK bundles every ABI React Native compiles, regardless of `splits.abi.include`.
+  // Compile ARM only (every real phone); x86/x86_64 are emulator-only and pushed the APK past 49 MiB.
+  if (/^reactNativeArchitectures=/m.test(props)) {
+    props = props.replace(/^reactNativeArchitectures=.*$/m, 'reactNativeArchitectures=armeabi-v7a,arm64-v8a');
+  } else {
+    props = `${props.trimEnd()}\nreactNativeArchitectures=armeabi-v7a,arm64-v8a\n`;
+  }
   fs.writeFileSync(gradlePropsPath, props, 'utf8');
 }
 
