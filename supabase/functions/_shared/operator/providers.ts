@@ -21,7 +21,13 @@ export interface ToolCall {
   id: string;
   type: 'function';
   function: { name: string; arguments: string };
+  /** Gemini 3 thought signature; must be echoed back with the functionCall part on the next turn. */
+  thought_signature?: string;
 }
+
+// Google's documented placeholder for function calls whose real signature is unavailable
+// (e.g. history produced by another provider or restored from storage).
+const GEMINI_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
 
 export interface AttachmentPart {
   mimeType: string;
@@ -278,7 +284,7 @@ function toOpenAiMessages(messages: ChatMessage[]): Array<Record<string, unknown
       content: m.content,
       ...(m.name ? { name: m.name } : {}),
       ...(m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
-      ...(m.tool_calls ? { tool_calls: m.tool_calls } : {}),
+      ...(m.tool_calls ? { tool_calls: m.tool_calls.map(({ thought_signature: _sig, ...tc }) => tc) } : {}),
     };
   });
 }
@@ -377,6 +383,7 @@ async function callGeminiProvider(
             name: tc.function.name,
             args: safeJsonArgs(tc.function.arguments),
           },
+          thoughtSignature: tc.thought_signature || GEMINI_SIGNATURE_PLACEHOLDER,
         });
       }
       if (parts.length > 0) contents.push({ role: 'model', parts });
@@ -510,6 +517,9 @@ async function callGeminiProvider(
             name: fnName,
             arguments: JSON.stringify(fc.args ?? {}),
           },
+          ...(typeof p.thoughtSignature === 'string' && p.thoughtSignature
+            ? { thought_signature: p.thoughtSignature }
+            : {}),
         });
       }
     }

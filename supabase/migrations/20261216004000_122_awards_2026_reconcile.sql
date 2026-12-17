@@ -8,8 +8,8 @@
 -- Idempotent & vote-safe:
 --   * Preserves all existing TMDB `image_path`, `tmdb_id`, `tmdb_media_type` by normalized name
 --     so previously resolved posters & portraits carry forward cleanly.
---   * Only archives old categories that have 0 cast votes; if any existing category already has
---     votes, preserves its historical rows while activating the canonical 27-category slate.
+--   * Archives every category outside the official slate. Votes already cast in them stay in
+--     award_votes for the record but no longer count toward the 2026 results.
 
 do $$
 declare
@@ -17,7 +17,7 @@ declare
   annual uuid;
   fans uuid;
   close_at timestamptz := '2026-12-25 20:00:00+00';
-  ceremony_at timestamptz := '2026-12-27 19:00:00+00';
+  v_ceremony_at timestamptz := '2026-12-27 19:00:00+00';
   cat_row record;
   cat_id uuid;
   nom record;
@@ -57,7 +57,7 @@ begin
     tagline = 'The Global Drama Honors · K-Drama & C-Drama Worlds',
     status = 'open',
     closes_at = close_at,
-    ceremony_at = ceremony_at
+    ceremony_at = v_ceremony_at
   where id = ed;
 
   create temporary table tmp_awards_cats (
@@ -69,32 +69,32 @@ begin
     ('k-drama-of-the-year','K-Drama of the Year','main','title',1,27,7,'annual','K-Drama','The biggest Korean drama of 2026.'),
     ('k-best-actor','K-Drama Best Actor (Lead)','performance','person',2,25,7,'annual','K-Drama','Best leading actor in a 2026 Korean series.'),
     ('k-best-actress','K-Drama Best Actress (Lead)','performance','person',3,23,7,'annual','K-Drama','Best leading actress in a 2026 Korean series.'),
-    ('k-best-supporting-actor','K-Drama Best Supporting Actor','performance','person',4,17,7,'annual','Scene-stealing male supporting performance.'),
-    ('k-best-supporting-actress','K-Drama Best Supporting Actress','performance','person',5,16,7,'annual','Scene-stealing female supporting performance.'),
-    ('k-best-couple','K-Drama Best Couple / Chemistry','performance','person',6,19,7,'annual','Unforgettable on-screen chemistry in K-drama.'),
-    ('k-best-villain','K-Drama Best Villain','performance','character',7,15,7,'annual','The antagonist fans loved to hate.'),
-    ('k-best-ost','K-Drama Best OST','craft','soundtrack',8,11,7,'annual','The Korean drama theme song played on repeat.'),
-    ('k-best-newcomer','K-Drama Best Newcomer','performance','person',9,13,7,'annual','Breakout performer of 2026 in K-drama.'),
-    ('k-best-screenplay','K-Drama Best Screenplay','craft','production',10,9,7,'annual','Sharpest writing and story architecture.'),
-    ('k-most-overrated','Most Overrated K-Drama','fan','title',11,5,7,'annual','Audience debate: hype vs. payoff.'),
-    ('k-most-underrated','Most Underrated K-Drama','fan','title',12,7,7,'annual','The quiet Korean drama gem more fans should watch.'),
+    ('k-best-supporting-actor','K-Drama Best Supporting Actor','performance','person',4,17,7,'annual','K-Drama','Scene-stealing male supporting performance.'),
+    ('k-best-supporting-actress','K-Drama Best Supporting Actress','performance','person',5,16,7,'annual','K-Drama','Scene-stealing female supporting performance.'),
+    ('k-best-couple','K-Drama Best Couple / Chemistry','performance','person',6,19,7,'annual','K-Drama','Unforgettable on-screen chemistry in K-drama.'),
+    ('k-best-villain','K-Drama Best Villain','performance','character',7,15,7,'annual','K-Drama','The antagonist fans loved to hate.'),
+    ('k-best-ost','K-Drama Best OST','craft','soundtrack',8,11,7,'annual','K-Drama','The Korean drama theme song played on repeat.'),
+    ('k-best-newcomer','K-Drama Best Newcomer','performance','person',9,13,7,'annual','K-Drama','Breakout performer of 2026 in K-drama.'),
+    ('k-best-screenplay','K-Drama Best Screenplay','craft','production',10,9,7,'annual','K-Drama','Sharpest writing and story architecture.'),
+    ('k-most-overrated','Most Overrated K-Drama','fan','title',11,5,7,'annual','K-Drama','Audience debate: hype vs. payoff.'),
+    ('k-most-underrated','Most Underrated K-Drama','fan','title',12,7,7,'annual','K-Drama','The quiet Korean drama gem more fans should watch.'),
     -- C-DRAMA WORLD (12)
-    ('c-drama-of-the-year','C-Drama of the Year','main','title',21,26,7,'annual','The defining Chinese drama of 2026.'),
-    ('c-best-actor','C-Drama Best Actor (Lead)','performance','person',22,24,7,'annual','Best leading actor in a 2026 Chinese series.'),
-    ('c-best-actress','C-Drama Best Actress (Lead)','performance','person',23,22,7,'annual','Best leading actress in a 2026 Chinese series.'),
-    ('c-best-supporting-actor','C-Drama Best Supporting Actor','performance','person',24,14,7,'annual','Scene-stealing male supporting turn in C-drama.'),
-    ('c-best-supporting-actress','C-Drama Best Supporting Actress','performance','person',25,12,7,'annual','Scene-stealing female supporting turn in C-drama.'),
-    ('c-best-couple','C-Drama Best Couple / Chemistry','performance','person',26,18,7,'annual','The Chinese drama pairing that owned fan edits.'),
-    ('c-best-villain','C-Drama Best Villain','performance','character',27,10,7,'annual','Most compelling C-drama antagonist of 2026.'),
-    ('c-best-ost','C-Drama Best OST','craft','soundtrack',28,8,7,'annual','Signature Chinese drama soundtrack theme.'),
-    ('c-best-voice-performance','C-Drama Best Voice Performance','craft','person',29,6,7,'annual','Standout dubbing & vocal performance.'),
-    ('c-best-costume-design','C-Drama Best Costume & Production Design','craft','production',30,4,7,'annual','Worlds built through wardrobe, sets, and craft.'),
-    ('c-most-overrated','Most Overrated C-Drama','fan','title',31,2,7,'annual','Audience debate: buzz vs. execution.'),
-    ('c-most-underrated','Most Underrated C-Drama','fan','title',32,3,7,'annual','Underseen Chinese drama standout of 2026.'),
+    ('c-drama-of-the-year','C-Drama of the Year','main','title',21,26,7,'annual','C-Drama','The defining Chinese drama of 2026.'),
+    ('c-best-actor','C-Drama Best Actor (Lead)','performance','person',22,24,7,'annual','C-Drama','Best leading actor in a 2026 Chinese series.'),
+    ('c-best-actress','C-Drama Best Actress (Lead)','performance','person',23,22,7,'annual','C-Drama','Best leading actress in a 2026 Chinese series.'),
+    ('c-best-supporting-actor','C-Drama Best Supporting Actor','performance','person',24,14,7,'annual','C-Drama','Scene-stealing male supporting turn in C-drama.'),
+    ('c-best-supporting-actress','C-Drama Best Supporting Actress','performance','person',25,12,7,'annual','C-Drama','Scene-stealing female supporting turn in C-drama.'),
+    ('c-best-couple','C-Drama Best Couple / Chemistry','performance','person',26,18,7,'annual','C-Drama','The Chinese drama pairing that owned fan edits.'),
+    ('c-best-villain','C-Drama Best Villain','performance','character',27,10,7,'annual','C-Drama','Most compelling C-drama antagonist of 2026.'),
+    ('c-best-ost','C-Drama Best OST','craft','soundtrack',28,8,7,'annual','C-Drama','Signature Chinese drama soundtrack theme.'),
+    ('c-best-voice-performance','C-Drama Best Voice Performance','craft','person',29,6,7,'annual','C-Drama','Standout dubbing & vocal performance.'),
+    ('c-best-costume-design','C-Drama Best Costume & Production Design','craft','production',30,4,7,'annual','C-Drama','Worlds built through wardrobe, sets, and craft.'),
+    ('c-most-overrated','Most Overrated C-Drama','fan','title',31,2,7,'annual','C-Drama','Audience debate: buzz vs. execution.'),
+    ('c-most-underrated','Most Underrated C-Drama','fan','title',32,3,7,'annual','C-Drama','Underseen Chinese drama standout of 2026.'),
     -- CROSS-WORLD FANS' CHOICE (3)
-    ('fans-choice-drama-of-the-year','Fans'' Choice — Drama of the Year','main','title',41,21,4,'fans','Global showdown: top 2 K-dramas vs. top 2 C-dramas.'),
-    ('fans-choice-best-chemistry','Fans'' Choice — Best Chemistry','fan','person',42,20,7,'fans','Cross-world fan poll for the year''s electric pairing.'),
-    ('fans-choice-most-iconic-character','Fans'' Choice — Most Iconic Character','fan','character',43,1,7,'fans','The character that defined 2026 drama culture.');
+    ('fans-choice-drama-of-the-year','Fans'' Choice — Drama of the Year','main','title',41,21,4,'fans','Fans'' Choice','Global showdown: top 2 K-dramas vs. top 2 C-dramas.'),
+    ('fans-choice-best-chemistry','Fans'' Choice — Best Chemistry','fan','person',42,20,7,'fans','Fans'' Choice','Cross-world fan poll for the year''s electric pairing.'),
+    ('fans-choice-most-iconic-character','Fans'' Choice — Most Iconic Character','fan','character',43,1,7,'fans','Fans'' Choice','The character that defined 2026 drama culture.');
 
   create temporary table tmp_awards_noms (
     cat_slug text, sort int, display_name text, subtitle text, world text, kind text, editorial text
@@ -158,13 +158,13 @@ begin
     ('k-best-villain',5,'Yoon Kyung-ho','Agent Kim Reactivated','K','character',null),
     ('k-best-villain',6,'Kim Woo-seok','Doctor X: Mafia in White','K','character',null),
     -- 8. K-Drama Best OST (7)
-    ('k-best-ost',0,'Perfect Crown','main theme [confirm credit]','K','soundtrack',null),
-    ('k-best-ost',1,'My Royal Nemesis','main theme [confirm credit]','K','soundtrack',null),
-    ('k-best-ost',2,'Spooky in Love','main theme [confirm credit]','K','soundtrack',null),
-    ('k-best-ost',3,'100 Days of Deception','main theme [confirm credit]','K','soundtrack',null),
-    ('k-best-ost',4,'Agent Kim Reactivated','main theme [confirm credit]','K','soundtrack',null),
-    ('k-best-ost',5,'Undercover Miss Hong','main theme [confirm credit]','K','soundtrack',null),
-    ('k-best-ost',6,'Doctor X: Mafia in White','main theme [confirm credit]','K','soundtrack',null),
+    ('k-best-ost',0,'Perfect Crown','Main theme','K','soundtrack',null),
+    ('k-best-ost',1,'My Royal Nemesis','Main theme','K','soundtrack',null),
+    ('k-best-ost',2,'Spooky in Love','Main theme','K','soundtrack',null),
+    ('k-best-ost',3,'100 Days of Deception','Main theme','K','soundtrack',null),
+    ('k-best-ost',4,'Agent Kim Reactivated','Main theme','K','soundtrack',null),
+    ('k-best-ost',5,'Undercover Miss Hong','Main theme','K','soundtrack',null),
+    ('k-best-ost',6,'Doctor X: Mafia in White','Main theme','K','soundtrack',null),
     -- 9. K-Drama Best Newcomer (7)
     ('k-best-newcomer',0,'Lee Ju-myoung','Reborn Rookie','K','person',null),
     ('k-best-newcomer',1,'Kim Woo-seok','Doctor X: Mafia in White','K','person',null),
@@ -255,21 +255,21 @@ begin
     ('c-best-villain',5,'Ni Dahong','Small Town Remedy','C','character',null),
     ('c-best-villain',6,'Yan An','Where the Mask Ends','C','character',null),
     -- 20. C-Drama Best OST (7)
-    ('c-best-ost',0,'Pursuit of Jade','main theme [confirm credit]','C','soundtrack',null),
-    ('c-best-ost',1,'The First Jasmine','main theme [confirm credit]','C','soundtrack',null),
-    ('c-best-ost',2,'Overdo','main theme [confirm credit]','C','soundtrack',null),
-    ('c-best-ost',3,'Against the Current','main theme [confirm credit]','C','soundtrack',null),
-    ('c-best-ost',4,'Small Town Remedy','main theme [confirm credit]','C','soundtrack',null),
-    ('c-best-ost',5,'Dazzling','main theme [confirm credit]','C','soundtrack',null),
-    ('c-best-ost',6,'The Dream Maker','main theme [confirm credit]','C','soundtrack',null),
+    ('c-best-ost',0,'Pursuit of Jade','Main theme','C','soundtrack',null),
+    ('c-best-ost',1,'The First Jasmine','Main theme','C','soundtrack',null),
+    ('c-best-ost',2,'Overdo','Main theme','C','soundtrack',null),
+    ('c-best-ost',3,'Against the Current','Main theme','C','soundtrack',null),
+    ('c-best-ost',4,'Small Town Remedy','Main theme','C','soundtrack',null),
+    ('c-best-ost',5,'Dazzling','Main theme','C','soundtrack',null),
+    ('c-best-ost',6,'The Dream Maker','Main theme','C','soundtrack',null),
     -- 21. C-Drama Best Voice Performance (Dubbing) (7)
-    ('c-best-voice-performance',0,'Small Town Remedy','dubbed lead [confirm credit]','C','person',null),
-    ('c-best-voice-performance',1,'Against the Current','dubbed lead [confirm credit]','C','person',null),
-    ('c-best-voice-performance',2,'The Lament of Autumn','dubbed lead [confirm credit]','C','person',null),
-    ('c-best-voice-performance',3,'Overdo','dubbed lead [confirm credit]','C','person',null),
-    ('c-best-voice-performance',4,'Dazzling','dubbed lead [confirm credit]','C','person',null),
-    ('c-best-voice-performance',5,'Love for You','dubbed lead [confirm credit]','C','person',null),
-    ('c-best-voice-performance',6,'The Melody of Love','dubbed lead [confirm credit]','C','person',null),
+    ('c-best-voice-performance',0,'Small Town Remedy','Mandarin voice cast','C','person',null),
+    ('c-best-voice-performance',1,'Against the Current','Mandarin voice cast','C','person',null),
+    ('c-best-voice-performance',2,'The Lament of Autumn','Mandarin voice cast','C','person',null),
+    ('c-best-voice-performance',3,'Overdo','Mandarin voice cast','C','person',null),
+    ('c-best-voice-performance',4,'Dazzling','Mandarin voice cast','C','person',null),
+    ('c-best-voice-performance',5,'Love for You','Mandarin voice cast','C','person',null),
+    ('c-best-voice-performance',6,'The Melody of Love','Mandarin voice cast','C','person',null),
     -- 22. C-Drama Best Costume & Production Design (7)
     ('c-best-costume-design',0,'The First Jasmine','Historical costume & art direction','C','production',null),
     ('c-best-costume-design',1,'Pursuit of Jade','Period sets & wardrobe','C','production',null),
@@ -311,7 +311,7 @@ begin
     -- 27. Fans' Choice — Most Iconic Character (7)
     ('fans-choice-most-iconic-character',0,'Agent Kim','Agent Kim Reactivated','K','character',null),
     ('fans-choice-most-iconic-character',1,'Wei Zhao (the surgeon)','Small Town Remedy','C','character',null),
-    ('fans-choice-most-iconic-character',2,'Seong Hui-ju (the chaebol heiress)','Perfect Crown','K','character',null),
+    ('fans-choice-most-iconic-character',2,'The chaebol heiress','Perfect Crown','K','character',null),
     ('fans-choice-most-iconic-character',3,'Jiang Li-type heroine','The First Jasmine','C','character',null),
     ('fans-choice-most-iconic-character',4,'The 1932 pickpocket','100 Days of Deception','K','character',null),
     ('fans-choice-most-iconic-character',5,'The masked bride','Where the Mask Ends','C','character',null),
@@ -405,8 +405,14 @@ begin
   where p.id = c.program_id
     and p.edition_id = ed
     and c.slug not in (select slug from tmp_awards_cats)
-    and not exists (select 1 from award_votes v where v.category_id = c.id);
+    and c.status <> 'archived';
 
   insert into award_audit_logs (actor_kind, action, subject_type, subject_id, reason)
   values ('system', 'edition.reconciled_2026', 'award_edition', ed, 'Migration 122: Reconciled 27 official Hallyu Awards 2026 categories (12 K, 12 C, 3 Fans Choice)');
 end $$;
+
+-- Retire pre-slate nominees left inside the reused category slugs (no votes on them at apply time).
+update award_nominees n set archived = true
+from award_categories c
+where c.id = n.category_id and c.status <> 'archived' and not n.archived and n.external_ref is null
+  and not exists (select 1 from award_votes v where v.nominee_id = n.id);

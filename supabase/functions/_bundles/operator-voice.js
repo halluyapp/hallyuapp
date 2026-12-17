@@ -1073,6 +1073,7 @@ ${memLines}`);
 }
 
 // supabase/functions/_shared/operator/providers.ts
+var GEMINI_SIGNATURE_PLACEHOLDER = "skip_thought_signature_validator";
 var ProviderError = class extends Error {
   provider;
   status;
@@ -1242,7 +1243,7 @@ function toOpenAiMessages(messages) {
       content: m.content,
       ...m.name ? { name: m.name } : {},
       ...m.tool_call_id ? { tool_call_id: m.tool_call_id } : {},
-      ...m.tool_calls ? { tool_calls: m.tool_calls } : {}
+      ...m.tool_calls ? { tool_calls: m.tool_calls.map(({ thought_signature: _sig, ...tc }) => tc) } : {}
     };
   });
 }
@@ -1255,6 +1256,32 @@ function stripUnsupportedJsonSchemaKeys(schema) {
     out[k] = stripUnsupportedJsonSchemaKeys(v);
   }
   return out;
+}
+function cleanAssistantContent(rawContent, reasoningFallback) {
+  const strip = (value) => value.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<think>[\s\S]*$/gi, "").trim();
+  const primary = typeof rawContent === "string" ? strip(rawContent) : "";
+  if (primary) return primary;
+  const fallback = typeof reasoningFallback === "string" ? strip(reasoningFallback) : "";
+  return fallback;
+}
+function stripMessageAttachmentsForTextFallback(messages) {
+  let strippedAny = false;
+  const mapped = messages.map((m) => {
+    if (m.attachments && m.attachments.length > 0) {
+      strippedAny = true;
+      const baseText = m.content ?? "";
+      const note = `[${m.attachments.length} visual attachment(s) omitted for text failover]`;
+      return {
+        ...m,
+        attachments: void 0,
+        content: baseText ? `${baseText}
+
+${note}` : note
+      };
+    }
+    return m;
+  });
+  return strippedAny ? mapped : messages;
 }
 function safeJsonArgs(raw) {
   if (!raw) return {};
@@ -1297,7 +1324,8 @@ async function callGeminiProvider(runtime, request, apiKey) {
           functionCall: {
             name: tc.function.name,
             args: safeJsonArgs(tc.function.arguments)
-          }
+          },
+          thoughtSignature: tc.thought_signature || GEMINI_SIGNATURE_PLACEHOLDER
         });
       }
       if (parts3.length > 0) contents.push({ role: "model", parts: parts3 });
@@ -1422,7 +1450,8 @@ async function callGeminiProvider(runtime, request, apiKey) {
           function: {
             name: fnName,
             arguments: JSON.stringify(fc.args ?? {})
-          }
+          },
+          ...typeof p.thoughtSignature === "string" && p.thoughtSignature ? { thought_signature: p.thoughtSignature } : {}
         });
       }
     }
@@ -1456,47 +1485,64 @@ async function callProvider(request) {
     throw new ProviderError(runtime.id, `Unsafe provider base URL: ${safeBase.reason}`, 0, "invalid_base_url", false);
   }
   const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 45e3, 5e3), 12e4);
-  const body = {
-    model: request.model,
-    messages: toOpenAiMessages(request.messages),
-    temperature: request.temperature ?? 0.6,
-    max_tokens: request.maxTokens ?? 1600,
-    stream: false
+  const buildBody = (withResponseFormat) => {
+    const payload2 = {
+      model: request.model,
+      messages: toOpenAiMessages(request.messages),
+      temperature: request.temperature ?? 0.6,
+      max_tokens: request.maxTokens ?? 1600,
+      stream: false
+    };
+    if (withResponseFormat && request.responseFormat === "json" && (!request.tools || request.tools.length === 0)) {
+      payload2.response_format = { type: "json_object" };
+    }
+    if (request.tools && request.tools.length > 0) {
+      payload2.tools = request.tools;
+      payload2.tool_choice = "auto";
+    }
+    return payload2;
   };
-  if (request.tools && request.tools.length > 0) {
-    body.tools = request.tools;
-    body.tool_choice = "auto";
+  const executeFetch = async (withResponseFormat) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const started = Date.now();
+    try {
+      const resp = await fetch(`${runtime.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": "HallyuApp/1.0",
+          Authorization: `Bearer ${apiKey}`,
+          "x-application-name": "hallyu-operator",
+          ...runtime.customHeaders
+        },
+        body: JSON.stringify(buildBody(withResponseFormat)),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      return { resp, latencyMs: Date.now() - started };
+    } catch (error) {
+      clearTimeout(timer);
+      const aborted = error instanceof Error && error.name === "AbortError";
+      throw new ProviderError(
+        runtime.id,
+        aborted ? `request timed out after ${timeoutMs}ms` : `network error: ${error.message}`,
+        0,
+        aborted ? "timeout" : "network_error",
+        true
+      );
+    }
+  };
+  const wantJsonMode = request.responseFormat === "json" && (!request.tools || request.tools.length === 0);
+  let { resp: response, latencyMs } = await executeFetch(wantJsonMode);
+  let text = await response.text().catch(() => "");
+  if (!response.ok && response.status === 400 && wantJsonMode) {
+    const retry = await executeFetch(false);
+    response = retry.resp;
+    latencyMs = retry.latencyMs;
+    text = await response.text().catch(() => "");
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const startedAt = Date.now();
-  let response;
-  try {
-    response = await fetch(`${runtime.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-        "x-application-name": "hallyu-operator",
-        ...runtime.customHeaders
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal
-    });
-  } catch (error) {
-    clearTimeout(timer);
-    const aborted = error instanceof Error && error.name === "AbortError";
-    throw new ProviderError(
-      runtime.id,
-      aborted ? `request timed out after ${timeoutMs}ms` : `network error: ${error.message}`,
-      0,
-      aborted ? "timeout" : "network_error",
-      true
-    );
-  }
-  clearTimeout(timer);
-  const latencyMs = Date.now() - startedAt;
-  const text = await response.text().catch(() => "");
   if (!response.ok) {
     const { code, retryable } = classifyStatus(response.status, text);
     throw new ProviderError(
@@ -1523,7 +1569,7 @@ async function callProvider(request) {
   return {
     provider: runtime.id,
     model: String(payload.model ?? request.model),
-    content: typeof message.content === "string" ? message.content : "",
+    content: cleanAssistantContent(message.content, message.reasoning_content),
     toolCalls: rawToolCalls.filter((call) => call && call.type === "function" && call.function?.name),
     usage: { input, output, total: Number(usageRaw.total_tokens ?? input + output) || input + output },
     latencyMs,
@@ -1749,7 +1795,7 @@ async function generateImageWithProvider(params) {
   }
   throw new ProviderError(runtime.id, "Image provider returned neither b64_json nor readable url", 502, "empty_image", true);
 }
-async function callWithRouting(baseRequest, decision, allowFailover, failoverTarget) {
+async function callWithRouting(baseRequest, decision, allowFailover, failoverTargets) {
   try {
     const result = await callProvider({
       ...baseRequest,
@@ -1767,24 +1813,62 @@ async function callWithRouting(baseRequest, decision, allowFailover, failoverTar
       substitutionReason: substituted ? decision.substitutionReason ?? `upstream_model_${result.model}` : null
     };
   } catch (primaryErr) {
-    if (!allowFailover || !failoverTarget || failoverTarget.provider === decision.servedProvider && failoverTarget.model === decision.servedModel) {
+    const rawTargets = Array.isArray(failoverTargets) ? failoverTargets : failoverTargets ? [failoverTargets] : [];
+    const seen = /* @__PURE__ */ new Set([`${decision.servedProvider}:${decision.servedModel}`]);
+    const targets = rawTargets.filter((t) => {
+      const k = `${t.provider}:${t.model}`;
+      if (!t.provider || !t.model || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    if (!allowFailover || targets.length === 0) {
       throw primaryErr;
     }
-    const secondary = await callProvider({
-      ...baseRequest,
-      provider: failoverTarget.provider,
-      model: failoverTarget.model
-    });
     const errCode = primaryErr instanceof ProviderError ? primaryErr.code : "primary_failed";
-    return {
-      result: secondary,
-      requestedProvider: decision.requestedProvider,
-      requestedModel: decision.requestedModel,
-      servedProvider: secondary.provider,
-      servedModel: secondary.model,
-      fallbackUsed: true,
-      substitutionReason: `failover_after_${decision.servedProvider}_${errCode}`
-    };
+    let lastError = primaryErr;
+    for (const target of targets) {
+      try {
+        const secondary = await callProvider({
+          ...baseRequest,
+          provider: target.provider,
+          model: target.model
+        });
+        return {
+          result: secondary,
+          requestedProvider: decision.requestedProvider,
+          requestedModel: decision.requestedModel,
+          servedProvider: secondary.provider,
+          servedModel: secondary.model,
+          fallbackUsed: true,
+          substitutionReason: `failover_after_${decision.servedProvider}_${errCode}`
+        };
+      } catch (err) {
+        lastError = err;
+        const hasAttachments = baseRequest.messages.some((m) => m.attachments && m.attachments.length > 0);
+        if (hasAttachments && err instanceof ProviderError && err.status >= 400 && err.status < 500) {
+          try {
+            const textOnly = await callProvider({
+              ...baseRequest,
+              messages: stripMessageAttachmentsForTextFallback(baseRequest.messages),
+              provider: target.provider,
+              model: target.model
+            });
+            return {
+              result: textOnly,
+              requestedProvider: decision.requestedProvider,
+              requestedModel: decision.requestedModel,
+              servedProvider: textOnly.provider,
+              servedModel: textOnly.model,
+              fallbackUsed: true,
+              substitutionReason: `failover_text_only_after_${decision.servedProvider}_${errCode}`
+            };
+          } catch (textErr) {
+            lastError = textErr;
+          }
+        }
+      }
+    }
+    throw lastError;
   }
 }
 async function probeProvider(provider, model) {
@@ -3865,6 +3949,19 @@ async function loadRoutingBundle() {
   }
   return { catalog, routingConfig, providerMeta };
 }
+var BLOCKED_LEGACY_MODELS = /* @__PURE__ */ new Set([
+  "gemini-3.1-pro-preview",
+  "gemini-4-neon",
+  "gemini-4-carbon",
+  "gemini-4-argon",
+  "gemini-4-hydrogen",
+  "free/deepseek-v4.1-flash-1017",
+  "free/hy4-flash",
+  "free/mimo-v2.6-pro",
+  "free/hy4",
+  "free/kimi-k3",
+  "free/gemini-3.8-flash"
+]);
 async function resolveRouteWithCredentials(bundle, opts) {
   let expProv = opts.explicitProvider;
   let expMod = opts.explicitModel;
@@ -3886,7 +3983,9 @@ async function resolveRouteWithCredentials(bundle, opts) {
     })
   );
   const usableCreds = new Map(credChecks);
-  const credentialedCatalog = bundle.catalog.filter((c) => usableCreds.get(c.provider));
+  const credentialedCatalog = bundle.catalog.filter(
+    (c) => usableCreds.get(c.provider) && !BLOCKED_LEGACY_MODELS.has(c.model)
+  );
   const effectiveCatalog = credentialedCatalog.length > 0 ? credentialedCatalog : bundle.catalog;
   const decision = resolveModelRoute({
     explicitProvider: expProv && isValidProviderId(expProv) && usableCreds.get(expProv) ? expProv : null,
@@ -3899,7 +3998,23 @@ async function resolveRouteWithCredentials(bundle, opts) {
     catalog: effectiveCatalog
   });
   const hasCredential = usableCreds.get(decision.servedProvider) === true;
-  return { decision, hasCredential };
+  const primaryKey = `${decision.servedProvider}:${decision.servedModel}`;
+  const matching = effectiveCatalog.filter(
+    (c) => `${c.provider}:${c.model}` !== primaryKey && c.enabled && !["billing_error", "auth_error", "unavailable", "disabled"].includes(c.health) && (!opts.needsTools || c.supportsTools)
+  );
+  const ordered = [
+    ...matching.filter((c) => !opts.needsVision || c.supportsVision),
+    ...opts.needsVision ? matching.filter((c) => !c.supportsVision) : []
+  ];
+  const seen = /* @__PURE__ */ new Set([primaryKey]);
+  const failoverTargets = [];
+  for (const c of ordered) {
+    const k = `${c.provider}:${c.model}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    failoverTargets.push({ provider: c.provider, model: c.model });
+  }
+  return { decision, hasCredential, failoverTargets };
 }
 function summarizeToolOutcome(tool, ok, data, error) {
   if (!ok) {
@@ -3961,7 +4076,7 @@ async function runUnifiedAgent(params) {
     memories,
     department: isStaff ? department : null
   });
-  const { decision, hasCredential } = await resolveRouteWithCredentials(bundle, {
+  const { decision, hasCredential, failoverTargets } = await resolveRouteWithCredentials(bundle, {
     policyKey: images.length > 0 ? "vision" : "primary_reasoning",
     explicitProvider: params.provider,
     explicitModel: params.model,
@@ -4031,9 +4146,6 @@ async function runUnifiedAgent(params) {
   let servedProvider = decision.servedProvider;
   let servedModel = decision.servedModel;
   for (let round = 0; round < MAX_AGENT_TOOL_ROUNDS; round += 1) {
-    const fallbackSpec = bundle.catalog.find(
-      (c) => (c.provider !== decision.servedProvider || c.model !== decision.servedModel) && c.enabled && !["billing_error", "auth_error", "unavailable"].includes(c.health) && c.supportsTools && (images.length === 0 || c.supportsVision)
-    );
     let routed;
     try {
       routed = await callWithRouting(
@@ -4046,7 +4158,7 @@ async function runUnifiedAgent(params) {
         },
         decision,
         bundle.routingConfig.allowFallback,
-        fallbackSpec ? { provider: fallbackSpec.provider, model: fallbackSpec.model } : null
+        failoverTargets
       );
     } catch (err) {
       return {
@@ -4136,7 +4248,7 @@ async function runUnifiedAgent(params) {
 async function runStudioCutChat(params) {
   const { messages, images = [] } = params;
   const bundle = await loadRoutingBundle();
-  const { decision, hasCredential } = await resolveRouteWithCredentials(bundle, {
+  const { decision, hasCredential, failoverTargets } = await resolveRouteWithCredentials(bundle, {
     policyKey: images.length > 0 ? "vision" : "primary_reasoning",
     explicitProvider: params.provider,
     explicitModel: params.model,
@@ -4180,9 +4292,6 @@ async function runStudioCutChat(params) {
       });
     }
   }
-  const fallbackSpec = bundle.catalog.find(
-    (c) => (c.provider !== decision.servedProvider || c.model !== decision.servedModel) && c.enabled && !["billing_error", "auth_error", "unavailable"].includes(c.health) && (images.length === 0 || c.supportsVision)
-  );
   try {
     const routed = await callWithRouting(
       {
@@ -4194,7 +4303,7 @@ async function runStudioCutChat(params) {
       },
       decision,
       bundle.routingConfig.allowFallback,
-      fallbackSpec ? { provider: fallbackSpec.provider, model: fallbackSpec.model } : null
+      failoverTargets
     );
     return {
       ok: true,
