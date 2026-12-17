@@ -17,12 +17,11 @@ export interface GatewayMessage {
   content: string;
 }
 
-/** Curated modern Google Gemini lineup for Nari & Hallyu Cut Studio. */
+/** Curated free-tier Google Gemini lineup for Nari & Hallyu Cut Studio. */
 export const NARI_MODELS: Array<{ id: string; label: string; blurb: string; vision?: boolean; audio?: boolean }> = [
-  { id: 'gemini:gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro', blurb: 'Google Flagship · multimodal video editing director & vision', vision: true, audio: true },
-  { id: 'gemini:gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', blurb: 'Google Direct · fast & sharp · real-time assistant', vision: true, audio: true },
-  { id: 'gemini:gemini-4-hydrogen', label: 'Gemini 4 Flash', blurb: 'Google Next-Gen · multimodal high speed generation', vision: true, audio: true },
-  { id: 'gemini:gemini-4-carbon', label: 'Gemini 4 Carbon', blurb: 'Google Deep Think · deep creative reasoning & script analysis', vision: true },
+  { id: 'gemini:gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', blurb: 'Google Direct · fast & free · real-time assistant', vision: true, audio: true },
+  { id: 'gemini:gemini-3-flash-preview', label: 'Gemini 3 Flash', blurb: 'Google Direct · deep reasoning & multimodal vision', vision: true, audio: true },
+  { id: 'gemini:gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro', blurb: 'Google Multimodal · video editing director', vision: true, audio: true },
   { id: 'gemini:gemini-3.5-transcribe', label: 'Gemini 3.5 Transcribe', blurb: 'Google Audio · speech-to-text auto-captions', audio: true },
 ];
 

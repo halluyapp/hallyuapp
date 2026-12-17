@@ -8,7 +8,7 @@ import { TopBar, Text, Button } from '../../../components/ui';
 import {
   AwardsEmpty, AwardsHeading, NomineeCard, Notice, StatusPill, shareAwardsUrl, type Phase,
 } from '../../../components/awards/kit';
-import { categoryPhase } from '../../../constants/awards';
+import { categoryPhase, formatAwardSubtitle, isPendingEligibility, needsCreditConfirmation } from '../../../constants/awards';
 import { palette, space } from '../../../constants/theme';
 import {
   AwardsError, awardImageUrl, awardsShareUrl, castVote, fetchAwardNominee, recordShare,
@@ -71,8 +71,8 @@ export default function NomineeScreen() {
       setFlash(`Vote recorded for ${nominee.display_name}.`);
     } catch (e) {
       const code = e instanceof AwardsError ? e.code : 'vote_failed';
-      setFlash(code === 'vote_already_cast'
-        ? '⚠ You already voted in this category — editing is off for this ballot.'
+      setFlash(code === 'already_today' || code === 'vote_already_cast'
+        ? '⚠ You already voted in this category today. Come back tomorrow.'
         : code === 'voting_closed' ? '⚠ Voting has closed for this category.'
         : `⚠ ${e instanceof Error ? e.message : 'The vote could not be recorded.'}`);
     } finally {
@@ -90,6 +90,9 @@ export default function NomineeScreen() {
   };
 
   const image = awardImageUrl(nominee);
+  const cleanSub = formatAwardSubtitle(nominee?.subtitle);
+  const pending = isPendingEligibility(nominee?.display_name, nominee?.subtitle);
+  const confirmCredit = needsCreditConfirmation(nominee?.subtitle);
 
   return (
     <View style={styles.root}>
@@ -105,7 +108,7 @@ export default function NomineeScreen() {
             <View style={styles.card}>
               <NomineeCard
                 name={nominee.display_name}
-                subtitle={nominee.subtitle}
+                subtitle={cleanSub}
                 image={image}
                 disabled
               />
@@ -113,6 +116,12 @@ export default function NomineeScreen() {
                 <StatusPill phase={phase} />
                 <Text variant="caption" tone="secondary">{program?.title} · {edition?.title}</Text>
               </View>
+              {pending ? (
+                <Notice tone="warn">Still airing across the 25 December deadline · final eligibility pending verification.</Notice>
+              ) : null}
+              {confirmCredit ? (
+                <Notice tone="info">Official studio credit (artist / performer) is pending final confirmation.</Notice>
+              ) : null}
               {nominee.editorial ? (
                 <>
                   <AwardsHeading title="Editorial summary" />
@@ -123,7 +132,7 @@ export default function NomineeScreen() {
 
             {flash ? <Notice tone={flash.startsWith('⚠') ? 'warn' : 'info'}>{flash}</Notice> : null}
 
-            {phase === 'open' ? (
+            {(phase === 'open' || phase === 'closing_soon') ? (
               <Button
                 label={isAuthenticated ? `Vote for ${nominee.display_name}` : 'Sign in to vote'}
                 onPress={() => { void onVote(); }}

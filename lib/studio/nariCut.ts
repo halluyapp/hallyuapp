@@ -74,8 +74,49 @@ const SYSTEM = [
   '5) If the user asks for something impossible (e.g., speech-to-text from silent footage or unsupported native 3D), list it honestly in unsupportedOps instead of faking it.',
 ].join(' ');
 
-function extractJson(content: string): unknown {
-  const cleaned = content.replace(/```json/gi, '').replace(/```/g, '').trim();
+export function extractNariJson(content: string): unknown {
+  const withoutThink = content
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '');
+  const cleaned = withoutThink.replace(/```json/gi, '').replace(/```/g, '').trim();
+
+  // Scan for the first valid balanced JSON object in case prose wraps the payload
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let startIdx = -1;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) startIdx = i;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0 && startIdx >= 0) {
+        const candidate = cleaned.slice(startIdx, i + 1);
+        try {
+          return JSON.parse(candidate);
+        } catch {
+          startIdx = -1;
+        }
+      }
+    }
+  }
+
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
   if (start < 0 || end <= start) throw new Error('Nari replied without a structured edit plan.');
@@ -136,21 +177,21 @@ export async function planNariCut({
     system: SYSTEM,
     history: messages,
     images: evidence.frames.length > 0 ? evidence.frames : undefined,
-    temperature: 0.7,
+    temperature: 0.45,
     maxTokens: 2048,
     mode: 'studio_cut',
     signal,
     idempotencyKey: uid('ncut'),
   });
 
-  const raw = extractJson(res.content);
+  const raw = extractNariJson(res.content);
   const proposal = validateNariProposal(raw, project, evidence);
   return { proposal, evidence };
 }
 
 /** Backwards-compatible convenience helper applying all proposed decisions immediately. */
 export async function generateNariCut({ prompt, base, model, signal }: NariCutInput): Promise<StudioProject> {
-  const { proposal } = await planNariCut({ prompt, base, inspectFootage: true, model, signal });
+  const { proposal, evidence } = await planNariCut({ prompt, base, inspectFootage: true, model, signal });
   return applyNariProposal(
     base.clips.length ? base : emptyProject(),
     proposal,
@@ -159,6 +200,8 @@ export async function generateNariCut({ prompt, base, model, signal }: NariCutIn
       timelineEffects: new Set(proposal.timelineEffects.map((_, idx) => idx)),
       overlays: new Set(proposal.overlayDecisions.map((_, idx) => idx)),
       applyRatio: true,
+      applyBeatSync: proposal.audioPlan.syncToBeats,
+      beatMarkersMs: evidence.beatMarkersMs,
     },
     'autopilot',
     prompt,

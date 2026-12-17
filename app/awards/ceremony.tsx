@@ -20,7 +20,11 @@ import { haptic } from '../../lib/hooks';
 export default function CeremonyScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const w = Math.min(useWindowDimensions().width, 720);
+  const { width: winW } = useWindowDimensions();
+  const w = Math.min(winW, 720);
+  const heroPadTop = winW >= 768
+    ? Math.min(340, Math.max(insets.top + 64, Math.round(w * 0.56)))
+    : Math.max(insets.top + 64, Math.round(w * 0.88));
   const [event, setEvent] = useState<AwardsEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seen = useRef<Set<string>>(new Set());
@@ -67,7 +71,7 @@ export default function CeremonyScreen() {
   return (
     <View style={styles.root}>
       <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + space.x8 }} showsVerticalScrollIndicator={false}>
-        <View style={[styles.hero, { paddingTop: Math.max(insets.top + 64, Math.round(w * 0.95)) }]}>
+        <View style={[styles.hero, { paddingTop: heroPadTop }]}>
           <Image source={AWARDS_POSTER} contentFit="cover" contentPosition="top" style={[styles.heroImg, { height: Math.round(w * 1.79) }]} />
           <LinearGradient colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.2)', 'rgba(0,0,0,0.92)', '#000', '#000']} locations={[0, 0.08, 0.3, 0.48, 0.6, 1]} style={[styles.heroImg, { height: Math.round(w * 1.79) }]} />
           <Eyebrow color={s.color} style={{ textAlign: 'center' }}>{s.label}</Eyebrow>
@@ -75,7 +79,7 @@ export default function CeremonyScreen() {
           <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.75)', textAlign: 'center', marginTop: 6 }}>
             {stage === 'live' ? 'Winners are being revealed right now. Stay on this screen — each envelope opens live.'
               : stage === 'results' ? 'Every envelope is open. These are your Hallyu Awards 2026 winners.'
-              : `${running.length || 20} envelopes. One night. Every winner chosen by fans.`}
+              : `${running.length || 27} envelopes. One night. Every winner chosen by fans.`}
           </Text>
           {stage === 'voting' || stage === 'closing' || stage === 'countdown' ? (
             <View style={{ marginTop: space.x5 }}>

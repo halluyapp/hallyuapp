@@ -74,6 +74,7 @@ export interface ApprovalSelection {
   overlays: Set<number>;
   applyRatio?: boolean;
   applyBeatSync?: boolean;
+  beatMarkersMs?: number[];
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -129,26 +130,39 @@ export function validateNariProposal(
     };
 
     if (cp.inMs !== undefined || cp.outMs !== undefined) {
-      const nextIn = cp.inMs !== undefined ? Math.round(Number(cp.inMs)) : target.inMs;
-      const nextOut = cp.outMs !== undefined ? Math.round(Number(cp.outMs)) : target.outMs;
-      if (
-        !Number.isFinite(nextIn) ||
-        !Number.isFinite(nextOut) ||
-        nextIn < 0 ||
-        nextOut > target.sourceDurationMs ||
-        nextOut - nextIn < 250
-      ) {
-        unsupportedOps.push(`Rejected out-of-range trim on clip ${targetIdx + 1} (${nextIn}..${nextOut}ms)`);
+      const rawIn = cp.inMs !== undefined ? Math.round(Number(cp.inMs)) : target.inMs;
+      const rawOut = cp.outMs !== undefined ? Math.round(Number(cp.outMs)) : target.outMs;
+      if (!Number.isFinite(rawIn) || !Number.isFinite(rawOut) || target.sourceDurationMs < 250) {
+        unsupportedOps.push(`Rejected invalid trim on clip ${targetIdx + 1} (${rawIn}..${rawOut}ms)`);
       } else {
-        decision.inMs = nextIn;
-        decision.outMs = nextOut;
+        const clampedIn = Math.max(0, Math.min(target.sourceDurationMs - 250, rawIn));
+        const clampedOut = Math.min(target.sourceDurationMs, Math.max(clampedIn + 250, rawOut));
+        if (clampedIn !== rawIn || clampedOut !== rawOut) {
+          unsupportedOps.push(
+            `Clamped clip ${targetIdx + 1} trim from ${rawIn}..${rawOut}ms to ${clampedIn}..${clampedOut}ms`,
+          );
+        }
+        decision.inMs = clampedIn;
+        decision.outMs = clampedOut;
       }
     }
 
     if (cp.speed !== undefined) {
       const sp = Number(cp.speed);
-      if (Number.isFinite(sp) && (SPEEDS as readonly number[]).some((s) => Math.abs(s - sp) < 0.01)) {
-        decision.speed = sp;
+      if (Number.isFinite(sp) && sp > 0) {
+        let nearest: number = SPEEDS[0]!;
+        let bestDiff = Infinity;
+        for (const preset of SPEEDS) {
+          const diff = Math.abs(preset - sp);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            nearest = preset;
+          }
+        }
+        if (Math.abs(nearest - sp) >= 0.05) {
+          unsupportedOps.push(`Snapped speed ${sp}x on clip ${targetIdx + 1} to ${nearest}x`);
+        }
+        decision.speed = nearest;
       } else {
         unsupportedOps.push(`Ignored unsupported speed ${String(cp.speed)} on clip ${targetIdx + 1}`);
       }
@@ -388,6 +402,43 @@ export function applyNariProposal(
     next.overlays.push(item);
   });
 
+  if (approved.applyBeatSync && next.clips.length > 0) {
+    const rawBeats = (approved.beatMarkersMs ?? [])
+      .filter((ms) => Number.isFinite(ms) && ms > 300)
+      .sort((a, b) => a - b);
+    let cursorMs = 0;
+    for (let i = 0; i < next.clips.length; i += 1) {
+      const clip = next.clips[i]!;
+      const spd = Math.max(0.25, clip.speed || 1);
+      const curTlDur = Math.max(400, Math.round((clip.outMs - clip.inMs) / spd));
+      const targetEnd = cursorMs + curTlDur;
+
+      let snappedEnd = targetEnd;
+      if (rawBeats.length > 0) {
+        let best = targetEnd;
+        let bestDist = Infinity;
+        for (const b of rawBeats) {
+          if (b <= cursorMs + 400) continue;
+          const dist = Math.abs(b - targetEnd);
+          if (dist < bestDist && dist <= 700) {
+            bestDist = dist;
+            best = b;
+          }
+        }
+        snappedEnd = best;
+      } else {
+        // Fallback 750ms rhythmic grid (80 BPM half-beat)
+        snappedEnd = Math.max(cursorMs + 500, Math.round(targetEnd / 750) * 750);
+      }
+
+      const desiredSrcSpan = Math.round((snappedEnd - cursorMs) * spd);
+      const maxSpan = Math.max(400, clip.sourceDurationMs - clip.inMs);
+      const nextOut = Math.min(clip.sourceDurationMs, clip.inMs + Math.max(400, Math.min(maxSpan, desiredSrcSpan)));
+      clip.outMs = nextOut;
+      cursorMs += Math.round((clip.outMs - clip.inMs) / spd);
+    }
+  }
+
   if (!skipLog) {
     const clipCount = proposal.clipDecisions.filter((d) => approved.clips.has(d.clipId)).length;
     const entry: NariActionLogEntry = {
@@ -395,7 +446,7 @@ export function applyNariProposal(
       at: Date.now(),
       prompt: prompt.slice(0, 140),
       mode,
-      summary: `${clipCount} clip(s), ${appliedFxCount} FX strip(s), ${approved.overlays.size} overlay(s)`,
+      summary: `${clipCount} clip(s), ${appliedFxCount} FX strip(s), ${approved.overlays.size} overlay(s)${approved.applyBeatSync ? ' · Beat Sync' : ''}`,
       analysisMode: proposal.analysisMode,
       status: 'applied',
     };

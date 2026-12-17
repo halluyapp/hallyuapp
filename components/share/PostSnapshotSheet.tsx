@@ -213,7 +213,7 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
         const isFullTrack = Boolean(snapshotOst.fullLength || snapshotOst.isFullLength || (snapshotOst.durationSec && snapshotOst.durationSec > 35));
         const res = await exportBrandedAudioPostVideoWeb({
           ost: snapshotOst,
-          maxDurationSec: isFullTrack ? Math.min(180, Math.max(30, snapshotOst.durationSec ?? 180)) : 30,
+          maxDurationSec: isFullTrack ? Math.min(300, Math.max(30, snapshotOst.durationSec ?? 300)) : 30,
           loopAudio: true,
           authorName: author?.displayName ?? 'Hallyu member',
           authorHandle: author?.handle ?? 'member',

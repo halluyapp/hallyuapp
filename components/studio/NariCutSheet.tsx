@@ -1,9 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useRef, useState } from 'react';
-import { Pressable, StyleSheet, Switch, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
-import { GatewayError } from '../../lib/api/aiGateway';
+import { GatewayError, NARI_DEFAULT_MODEL, NARI_MODELS } from '../../lib/api/aiGateway';
 import { useSeasonal } from '../../lib/seasonal';
 import {
   applyNariProposal,
@@ -48,10 +48,13 @@ const FOLLOWUP_CHIPS = [
  * - Proposal review screen with individual per-clip / per-overlay approval toggles
  * - Explicit opt-in Autopilot toggle + Cancel button + Nari Action Log
  */
+const EDITING_MODELS = NARI_MODELS.filter((m) => !m.id.includes('transcribe'));
+
 export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) {
   useSeasonal();
   const router = useRouter();
   const [prompt, setPrompt] = useState('');
+  const [selectedModel, setSelectedModel] = useState(NARI_DEFAULT_MODEL);
   const [inspectFootage, setInspectFootage] = useState(true);
   const [autopilot, setAutopilot] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -59,10 +62,12 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
   const [error, setError] = useState<string | null>(null);
   const [authNeeded, setAuthNeeded] = useState(false);
   const [proposal, setProposal] = useState<NariEditProposal | null>(null);
+  const [beatMarkersMs, setBeatMarkersMs] = useState<number[]>([]);
   const [approvedClips, setApprovedClips] = useState<Set<string>>(new Set());
   const [approvedFx, setApprovedFx] = useState<Set<number>>(new Set());
   const [approvedOverlays, setApprovedOverlays] = useState<Set<number>>(new Set());
   const [applyRatio, setApplyRatio] = useState(true);
+  const [applyBeatSync, setApplyBeatSync] = useState(false);
   const [turns, setTurns] = useState<NariTurnMessage[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -85,10 +90,11 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
     abortRef.current = ctrl;
 
     try {
-      const { proposal: plan } = await planNariCut({
+      const { proposal: plan, evidence } = await planNariCut({
         prompt: pText,
         base: project,
         inspectFootage,
+        model: selectedModel,
         history: turns,
         signal: ctrl.signal,
         onStage: (s) => setStage(s),
@@ -107,7 +113,14 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
         const next = applyNariProposal(
           project,
           plan,
-          { clips: nextClips, timelineEffects: nextFx, overlays: nextOverlays, applyRatio: true },
+          {
+            clips: nextClips,
+            timelineEffects: nextFx,
+            overlays: nextOverlays,
+            applyRatio: true,
+            applyBeatSync: plan.audioPlan.syncToBeats,
+            beatMarkersMs: evidence.beatMarkersMs,
+          },
           'autopilot',
           pText,
         );
@@ -118,10 +131,12 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
       }
 
       setProposal(plan);
+      setBeatMarkersMs(evidence.beatMarkersMs);
       setApprovedClips(nextClips);
       setApprovedFx(nextFx);
       setApprovedOverlays(nextOverlays);
       setApplyRatio(true);
+      setApplyBeatSync(plan.audioPlan.syncToBeats);
     } catch (e) {
       if ((e as { name?: string })?.name === 'AbortError' || String(e).includes('Cancelled')) {
         setError('Nari request cancelled.');
@@ -144,7 +159,14 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
     const next = applyNariProposal(
       project,
       proposal,
-      { clips: approvedClips, timelineEffects: approvedFx, overlays: approvedOverlays, applyRatio },
+      {
+        clips: approvedClips,
+        timelineEffects: approvedFx,
+        overlays: approvedOverlays,
+        applyRatio,
+        applyBeatSync,
+        beatMarkersMs,
+      },
       'review',
       prompt || proposal.title,
     );
@@ -183,6 +205,29 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
 
   const recentLogs = project.nariHistory ?? [];
 
+  const footer = proposal ? (
+    <View style={styles.footerRow}>
+      <Button label="Discard" variant="ghost" size="sm" onPress={() => setProposal(null)} style={{ flex: 1 }} />
+      <Button
+        label={`Apply Selected (${approvedClips.size + approvedFx.size + approvedOverlays.size})`}
+        icon="checkmark"
+        size="sm"
+        onPress={applySelected}
+        style={{ flex: 2 }}
+      />
+    </View>
+  ) : (
+    <Button
+      label={busy ? 'Planning…' : autopilot ? 'Plan & Apply (Autopilot)' : 'Plan Edit for Review'}
+      block
+      size="md"
+      icon="sparkles"
+      loading={busy}
+      disabled={!prompt.trim() || busy}
+      onPress={() => void runPlan()}
+    />
+  );
+
   return (
     <Sheet
       visible={visible}
@@ -191,6 +236,7 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
       subtitle={proposal ? 'Review every proposed cut before applying' : 'Multimodal co-editor · you keep final approval'}
       detent="full"
       scroll
+      footer={footer}
     >
       {proposal ? (
         <>
@@ -224,6 +270,12 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
             <Pressable onPress={() => setApplyRatio((v) => !v)} style={styles.checkRow}>
               <Ionicons name={applyRatio ? 'checkbox' : 'square-outline'} size={18} color={colors.accent} />
               <Text variant="caption">Switch canvas ratio to {proposal.ratio}</Text>
+            </Pressable>
+            <Pressable onPress={() => setApplyBeatSync((v) => !v)} style={styles.checkRow}>
+              <Ionicons name={applyBeatSync ? 'checkbox' : 'square-outline'} size={18} color={colors.accent} />
+              <Text variant="caption">
+                Sync clip cuts to {beatMarkersMs.length > 0 ? `${beatMarkersMs.length} music beats` : 'rhythm grid'}
+              </Text>
             </Pressable>
           </View>
 
@@ -337,18 +389,8 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
           <Text variant="label" style={styles.secTitle}>Refine Before Applying</Text>
           <View style={styles.chipWrap}>
             {FOLLOWUP_CHIPS.map((c) => (
-              <Chip key={c} label={c} onPress={() => void runPlan(c)} />
+              <Chip key={c} label={c} size="sm" onPress={() => void runPlan(c)} />
             ))}
-          </View>
-
-          <View style={styles.actionRow}>
-            <Button label="Discard" variant="ghost" onPress={() => setProposal(null)} style={{ flex: 1 }} />
-            <Button
-              label={`Apply Selected (${approvedClips.size + approvedFx.size + approvedOverlays.size})`}
-              icon="checkmark"
-              onPress={applySelected}
-              style={{ flex: 2 }}
-            />
           </View>
         </>
       ) : (
@@ -358,31 +400,44 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
             onChangeText={setPrompt}
             placeholder="Describe pacing, vibe, captions, or beat sync…"
             multiline
-            multilineHeight={92}
+            multilineHeight={64}
             label="Creative Direction"
           />
 
           <View style={styles.chipWrap}>
             {QUICK_PROMPTS.map((q) => (
-              <Chip key={q} label={q} onPress={() => setPrompt(q)} />
+              <Chip key={q} label={q} size="sm" onPress={() => setPrompt(q)} />
             ))}
           </View>
 
+          <Text variant="caption" tone="tertiary" style={styles.modelLabel}>AI Model (Free Tier)</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modelRow}>
+            {EDITING_MODELS.map((m) => (
+              <Chip
+                key={m.id}
+                label={m.label}
+                size="sm"
+                selected={selectedModel === m.id}
+                onPress={() => setSelectedModel(m.id)}
+              />
+            ))}
+          </ScrollView>
+
           <View style={styles.switchRow}>
-            <View style={{ flex: 1, gap: 2 }}>
+            <View style={{ flex: 1, gap: 1 }}>
               <Text variant="label">Inspect Sampled Clip Frames</Text>
               <Text variant="caption" tone="secondary">
-                Extracts up to 4 lightweight frames + audio beats so Nari sees your actual footage.
+                Samples up to 4 lightweight frames + audio beats.
               </Text>
             </View>
             <Switch value={inspectFootage} onValueChange={setInspectFootage} trackColor={{ true: colors.accent }} />
           </View>
 
           <View style={styles.switchRow}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text variant="label">Continue without approval (Autopilot)</Text>
+            <View style={{ flex: 1, gap: 1 }}>
+              <Text variant="label">Autopilot (apply without review)</Text>
               <Text variant="caption" tone="secondary">
-                Off by default: review every cut first. Turn on to apply directly with undo support.
+                Applies directly with undo history support.
               </Text>
             </View>
             <Switch value={autopilot} onValueChange={setAutopilot} trackColor={{ true: colors.accent }} />
@@ -419,21 +474,10 @@ export function NariCutSheet({ visible, onClose, project, onGenerated }: Props) 
             </View>
           ) : null}
 
-          <Button
-            label={busy ? 'Planning…' : autopilot ? 'Plan & Apply (Autopilot)' : 'Plan Edit for Review'}
-            block
-            size="lg"
-            icon="sparkles"
-            loading={busy}
-            disabled={!prompt.trim() || busy}
-            onPress={() => void runPlan()}
-            style={{ marginTop: space.x4 }}
-          />
-
           {recentLogs.length > 0 ? (
             <View style={styles.logBox}>
               <Text variant="caption" tone="tertiary" style={{ fontWeight: '700' }}>Recent Nari Actions</Text>
-              {recentLogs.slice(0, 4).map((l) => (
+              {recentLogs.slice(0, 3).map((l) => (
                 <Text key={l.id} variant="caption" tone="secondary" numberOfLines={1}>
                   • [{l.analysisMode === 'multimodal' ? 'Vision' : 'Meta'}] {l.summary} — “{l.prompt}”
                 </Text>
@@ -487,15 +531,18 @@ const styles = StyleSheet.create({
     marginBottom: space.x2,
   },
   decHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, marginTop: space.x2 },
+  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: space.x2 },
+  modelLabel: { marginTop: space.x2, marginBottom: 4, fontWeight: '700' },
+  modelRow: { flexDirection: 'row', gap: 6, paddingBottom: 4 },
   switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.x3,
+    gap: space.x2,
     backgroundColor: colors.surface2,
     borderRadius: radius.sm,
-    padding: space.x3,
-    marginTop: space.x3,
+    paddingHorizontal: space.x3,
+    paddingVertical: 8,
+    marginTop: space.x2,
   },
   busyBox: {
     flexDirection: 'row',
@@ -504,11 +551,12 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface2,
     borderRadius: radius.sm,
     padding: space.x3,
-    marginTop: space.x3,
+    marginTop: space.x2,
   },
-  actionRow: { flexDirection: 'row', gap: space.x2, marginTop: space.x4 },
+  footerRow: { flexDirection: 'row', gap: space.x2 },
+  actionRow: { flexDirection: 'row', gap: space.x2, marginTop: space.x2 },
   logBox: {
-    marginTop: space.x4,
+    marginTop: space.x2,
     backgroundColor: colors.surface2,
     borderRadius: radius.sm,
     padding: space.x3,

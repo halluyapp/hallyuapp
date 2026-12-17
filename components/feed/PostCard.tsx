@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
@@ -164,7 +165,9 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
             </Text>
           </View>
           <Text variant={detail ? 'headline' : 'title'}>{post.title}</Text>
-          <RichText text={cleanBody} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} tone="primary" />
+          {cleanBody ? (
+            <RichText text={cleanBody} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} tone="primary" />
+          ) : null}
         </OpenableText>
       ) : post.type === 'review' ? (
         <View style={{ gap: space.x3 }}>
@@ -257,19 +260,23 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
               </Text>
             </Pressable>
           ) : null}
-          <OpenableText>
-            <RichText text={cleanBody} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} />
-          </OpenableText>
+          {cleanBody ? (
+            <OpenableText>
+              <RichText text={cleanBody} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} />
+            </OpenableText>
+          ) : null}
         </View>
       ) : post.type === 'reaction' ? (
-        <OpenableText>
-          <RichText text={cleanBody} variant={detail ? 'headline' : 'titleLarge'} numberOfLines={detail ? undefined : 5} />
-        </OpenableText>
-      ) : (
+        cleanBody ? (
+          <OpenableText>
+            <RichText text={cleanBody} variant={detail ? 'headline' : 'titleLarge'} numberOfLines={detail ? undefined : 5} />
+          </OpenableText>
+        ) : null
+      ) : cleanBody ? (
         <OpenableText>
           <RichText text={cleanBody} variant={detail ? 'bodyLarge' : 'body'} numberOfLines={detail ? undefined : 6} />
         </OpenableText>
-      )}
+      ) : null}
       {quietTags.length > 0 ? (
         <View style={styles.quietTopicsRow}>
           {quietTags.map((tag, idx) => (
@@ -298,6 +305,8 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
           post={post}
           width={imageW}
           detail={detail}
+          fallbackPoster={drama?.posterUrl ?? null}
+          dramaTitle={drama?.title ?? null}
           onOpen={
             post.type === 'short'
               ? () => router.push({ pathname: '/shorts', params: { id: post.id } })
@@ -314,6 +323,40 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
           height={post.images.length > 1 ? Math.round(imageW * 1.05) : Math.round(imageW / aspect.postImage) * 0.7}
           onPressImage={(i) => router.push({ pathname: '/media', params: { postId: post.id, index: String(i) } })}
         />
+      ) : post.type === 'short' ? (
+        <Pressable
+          onPress={() => router.push({ pathname: '/shorts', params: { id: post.id } })}
+          accessibilityRole="button"
+          accessibilityLabel={drama?.title ? `Open Short about ${drama.title}` : 'Open Short'}
+          style={({ pressed }) => [styles.shortFallback, pressed ? { opacity: 0.9 } : null]}
+        >
+          <LinearGradient
+            colors={['#29101A', '#130B12', '#09090C']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.shortFallbackInner}
+          >
+            <View style={styles.shortFallbackBadge}>
+              <Ionicons name="flash" size={12} color={colors.onMedia} />
+              <Text variant="caption" tone="onMedia" style={{ fontWeight: '700' }}>
+                Short
+              </Text>
+            </View>
+            <View style={styles.shortFallbackCenter}>
+              <View style={styles.shortFallbackPlay}>
+                <Ionicons name="play" size={22} color={colors.onMedia} style={{ marginLeft: 2 }} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text variant="titleSmall" numberOfLines={1}>
+                  {post.title || drama?.title || 'Watch Short'}
+                </Text>
+                <Text variant="caption" tone="secondary" numberOfLines={1}>
+                  Tap to watch in vertical Shorts player →
+                </Text>
+              </View>
+            </View>
+          </LinearGradient>
+        </Pressable>
       ) : null}
       {ost ? <SoundtrackPill track={ost} /> : null}
     </View>
@@ -717,6 +760,40 @@ const styles = StyleSheet.create({
   reactionSummary: { alignSelf: 'flex-start', marginBottom: -4 },
   actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.x1, marginTop: -2 },
   action: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 44, minWidth: 40, paddingHorizontal: 4 },
+  shortFallback: {
+    borderRadius: radius.md,
+    overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
+    marginTop: space.x1,
+  },
+  shortFallbackInner: {
+    padding: space.x4,
+    gap: space.x3,
+  },
+  shortFallbackBadge: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    height: 22,
+    borderRadius: 6,
+    backgroundColor: 'rgba(225,29,72,0.28)',
+  },
+  shortFallbackCenter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
+  },
+  shortFallbackPlay: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });
 
 /** Memoised: with tracked store getters, a card re-renders only when its own data changes. */

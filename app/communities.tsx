@@ -181,10 +181,7 @@ export default function CommunitiesScreen() {
           const world = fandomById(item.fandom);
           const joined = state.joinedCommunities.includes(item.id);
           return (
-            <Pressable
-              onPress={() => router.push(`/community/${item.id}`)}
-              style={({ pressed }) => [styles.roomCard, pressed ? { opacity: 0.92 } : null]}
-            >
+            <View style={styles.roomCard}>
               <LinearGradient
                 colors={[withAlpha(item.coverTone || world.tint, 0.28), colors.surface2]}
                 start={{ x: 0, y: 0 }}
@@ -192,20 +189,30 @@ export default function CommunitiesScreen() {
                 style={styles.roomInner}
               >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.x3 }}>
-                  <View style={[styles.badge, { backgroundColor: withAlpha(world.tint, 0.2), borderColor: world.tint }]}>
-                    <Text style={{ fontSize: 20 }}>{world.flag}</Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text variant="titleSmall" numberOfLines={1} style={{ flexShrink: 1 }}>
-                        {item.name}
-                      </Text>
-                      {item.isOfficial ? <Ionicons name="checkmark-circle" size={15} color={world.tint} /> : null}
+                  <Pressable
+                    onPress={() => router.push(`/community/${item.id}`)}
+                    accessibilityRole="link"
+                    accessibilityLabel={`Open ${item.name}`}
+                    style={({ pressed }) => [
+                      { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.x3 },
+                      pressed ? { opacity: 0.85 } : null,
+                    ]}
+                  >
+                    <View style={[styles.badge, { backgroundColor: withAlpha(world.tint, 0.2), borderColor: world.tint }]}>
+                      <Text style={{ fontSize: 20 }}>{world.flag}</Text>
                     </View>
-                    <Text variant="caption" style={{ color: world.tint }}>
-                      {world.label} · {compact(Math.max(item.memberCount, joined ? 1 : 0))} members
-                    </Text>
-                  </View>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text variant="titleSmall" numberOfLines={1} style={{ flexShrink: 1 }}>
+                          {item.name}
+                        </Text>
+                        {item.isOfficial ? <Ionicons name="checkmark-circle" size={15} color={world.tint} /> : null}
+                      </View>
+                      <Text variant="caption" style={{ color: world.tint }}>
+                        {world.label} · {compact(Math.max(item.memberCount, joined ? 1 : 0))} members
+                      </Text>
+                    </View>
+                  </Pressable>
                   <Button
                     label={joined ? 'Joined' : 'Join'}
                     variant={joined ? 'secondary' : 'primary'}
@@ -219,12 +226,18 @@ export default function CommunitiesScreen() {
                   />
                 </View>
                 {item.description ? (
-                  <Text variant="bodySmall" tone="secondary" numberOfLines={2}>
-                    {item.description}
-                  </Text>
+                  <Pressable
+                    onPress={() => router.push(`/community/${item.id}`)}
+                    accessibilityRole="link"
+                    accessibilityLabel={`Open ${item.name} description`}
+                  >
+                    <Text variant="bodySmall" tone="secondary" numberOfLines={2}>
+                      {item.description}
+                    </Text>
+                  </Pressable>
                 ) : null}
               </LinearGradient>
-            </Pressable>
+            </View>
           );
         }}
       />

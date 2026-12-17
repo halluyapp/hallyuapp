@@ -1208,6 +1208,30 @@ export async function setTitleQuality(subjectId: string, season: number | null, 
   await writeJson(TITLE_QUALITY_KEY, trimmed);
 }
 
+const TITLE_AUDIO_LANG_KEY = 'watch.audioLang.titles.v1';
+
+/** Remembers the viewer's chosen audio / dub language for a root title, or null for Original. */
+export async function getTitleAudioLanguage(subjectId: string): Promise<string | null> {
+  if (!subjectId) return null;
+  const all = await readJson<Record<string, string>>(TITLE_AUDIO_LANG_KEY, {});
+  const value = all[subjectId];
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+export async function setTitleAudioLanguage(subjectId: string, lanName: string | null): Promise<void> {
+  if (!subjectId) return;
+  const all = await readJson<Record<string, string>>(TITLE_AUDIO_LANG_KEY, {});
+  const next: Record<string, string> = { ...all };
+  const clean = (lanName ?? '').trim();
+  if (clean && clean.toLowerCase() !== 'original') next[subjectId] = clean;
+  else delete next[subjectId];
+  const keys = Object.keys(next);
+  const kept = keys.length > TITLE_QUALITY_MAX ? keys.slice(-TITLE_QUALITY_MAX) : keys;
+  const trimmed: Record<string, string> = {};
+  for (const k of kept) trimmed[k] = next[k];
+  await writeJson(TITLE_AUDIO_LANG_KEY, trimmed);
+}
+
 /* ---------- Network loss auto-recovery ---------- */
 
 let networkRecoveryInstalled = false;

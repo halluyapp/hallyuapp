@@ -53,7 +53,7 @@ function CommentItemBase({ comment, post, isReply, onReply, highlighted, replyCo
 
   return (
     <>
-      <Pressable onLongPress={() => setMenu(true)} delayLongPress={350} style={[styles.row, isReply ? styles.reply : null, highlighted ? styles.highlight : null]} accessibilityLabel={`Comment by ${author?.displayName}`}>
+      <View style={[styles.row, isReply ? styles.reply : null, highlighted ? styles.highlight : null]} accessibilityLabel={`Comment by ${author?.displayName}`}>
         <Pressable onPress={() => author && router.push(`/user/${author.handle}`)} accessibilityRole="link" accessibilityLabel={`${author?.displayName} profile`}>
           <Avatar uri={author?.avatarUrl} name={author?.displayName ?? '?'} size={isReply ? 28 : 36} />
         </Pressable>
@@ -107,7 +107,7 @@ function CommentItemBase({ comment, post, isReply, onReply, highlighted, replyCo
             </Pressable>
           </View>
         </View>
-      </Pressable>
+      </View>
       <Sheet visible={menu} onClose={() => setMenu(false)} title={`Comment by ${author?.displayName ?? 'member'}`}>
         <SheetRow icon="arrow-undo-outline" label="Reply" onPress={() => { setMenu(false); require('reply to comments', () => onReply(comment)); }} />
         <SheetRow

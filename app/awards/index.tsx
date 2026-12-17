@@ -15,8 +15,8 @@ import { AwardsEmpty, shareAwardsUrl } from '../../components/awards/kit';
 import {
   BallotProgress, CategoryPosterCard, EventHero, Eyebrow, GOLD, GOLD_SOFT, SectionTitle, Serif, StageTimeline,
 } from '../../components/awards/event';
-import { formatWAT } from '../../constants/awards';
-import { palette, radius, space } from '../../constants/theme';
+import { formatWAT, inferCategoryWorld, type AwardsWorldFilter } from '../../constants/awards';
+import { fonts, palette, radius, space } from '../../constants/theme';
 import {
   AWARD_TIERS, awardImageUrl, awardsPaths, awardsShareUrl, eventStage, fetchAwardsEvent, fetchMyBallot,
   type AwardsEvent, type MyBallot,
@@ -39,6 +39,7 @@ export default function AwardsHome() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [worldFilter, setWorldFilter] = useState<AwardsWorldFilter>('all');
 
   const load = useCallback(async () => {
     try {
@@ -60,11 +61,16 @@ export default function AwardsHome() {
   const edition = event?.edition ?? null;
   const stage = eventStage(edition);
   const categories = useMemo(() => event?.categories ?? [], [event]);
+  const filteredCategories = useMemo(
+    () => (worldFilter === 'all' ? categories : categories.filter((c) => inferCategoryWorld(c) === worldFilter)),
+    [categories, worldFilter],
+  );
   const votingOpen = stage === 'voting' || stage === 'closing';
   const votedToday = categories.filter((c) => ballot.today[c.id]).length;
   const nextUnvoted = categories.find((c) => !ballot.today[c.id] && c.status === 'open');
   const winnersList = useMemo(() => categories.filter((c) => event?.winners[c.id]), [categories, event]);
   const cardW = Math.min(280, Math.round(width * 0.68));
+  const categoryCount = categories.length || 27;
 
   const primary = (() => {
     if (stage === 'live') return { label: 'Watch the ceremony live', go: () => router.push(awardsPaths.ceremony()) };
@@ -128,6 +134,41 @@ export default function AwardsHome() {
           />
         ) : null}
 
+        {categories.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.worldFilterRow}
+          >
+            {(
+              [
+                ['all', `All (${categories.length})`],
+                ['K', 'K-Drama World'],
+                ['C', 'C-Drama World'],
+                ['Global', "Fans' Choice"],
+              ] as [AwardsWorldFilter, string][]
+            ).map(([key, label]) => {
+              const active = worldFilter === key;
+              return (
+                <Pressable
+                  key={key}
+                  onPress={() => setWorldFilter(key)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  style={[styles.worldChip, active && styles.worldChipActive]}
+                >
+                  <Text
+                    variant="label"
+                    style={{ color: active ? '#1A1205' : palette.white, fontFamily: active ? fonts.bold : fonts.medium }}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+
         {stage === 'results' || winnersList.length > 0 ? (
           <>
             <SectionTitle eyebrow="The winners" title="Hallyu Awards 2026" />
@@ -152,7 +193,7 @@ export default function AwardsHome() {
         ) : null}
 
         {AWARD_TIERS.map((tier) => {
-          const list = categories.filter((c) => (c.tier ?? 'performance') === tier.key);
+          const list = filteredCategories.filter((c) => (c.tier ?? 'performance') === tier.key);
           if (list.length === 0) return null;
           return (
             <View key={tier.key}>
@@ -179,7 +220,7 @@ export default function AwardsHome() {
           <Pressable onPress={() => router.push(awardsPaths.ceremony())} style={styles.ceremony} accessibilityRole="button">
             <LinearGradient colors={['#2A0A12', '#120508', '#000']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
             <Eyebrow>The ceremony</Eyebrow>
-            <Serif size={26} style={{ marginTop: 6 }}>One night. Twenty winners.</Serif>
+            <Serif size={26} style={{ marginTop: 6 }}>One night. {categoryCount} winners.</Serif>
             <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.75)', marginTop: space.x2 }}>
               Winners are revealed live, one award at a time, inside Hallyu. Final vote counts are locked when voting closes.
             </Text>
@@ -234,6 +275,9 @@ export default function AwardsHome() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: palette.ink1000 },
+  worldFilterRow: { paddingHorizontal: space.x4, gap: space.x2, marginTop: space.x4 },
+  worldChip: { paddingHorizontal: 14, height: 34, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.22)', backgroundColor: palette.ink900 },
+  worldChipActive: { backgroundColor: GOLD, borderColor: GOLD },
   rail: { paddingHorizontal: space.x4, gap: space.x3 },
   winnerCard: { height: 220, borderRadius: radius.lg, overflow: 'hidden', backgroundColor: palette.ink850, borderWidth: 1, borderColor: 'rgba(217,178,95,0.5)' },
   ceremony: { margin: space.x4, marginTop: space.x8, padding: space.x5, borderRadius: radius.xl, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(217,178,95,0.35)' },

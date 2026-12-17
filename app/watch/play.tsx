@@ -10,10 +10,20 @@ import { ErrorState } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { TopBar } from '../../components/ui/TopBar';
 import { colors, radius, space } from '../../constants/theme';
-import { fetchWatchPlayback } from '../../lib/api/moviebox';
+import { fetchWatchDetail, fetchWatchPlayback, type WatchDub } from '../../lib/api/moviebox';
 import { fetchCaptionCues, fetchMovieboxCaptions, type MovieboxCaption } from '../../lib/api/subtitles';
-import { cueTextAt, type SubtitleCue } from '../../lib/subtitles';
-import { getProgress, listDownloads, resolveLocalSource, saveProgress, setTitleQuality, type DownloadEntry, type WatchEpisodeRef } from '../../lib/watchStore';
+import { buildCaptionFetchOrder, cueTextAt, pickCaptionTrack, type SubtitleCue } from '../../lib/subtitles';
+import {
+  getProgress,
+  getTitleAudioLanguage,
+  listDownloads,
+  resolveLocalSource,
+  saveProgress,
+  setTitleAudioLanguage,
+  setTitleQuality,
+  type DownloadEntry,
+  type WatchEpisodeRef,
+} from '../../lib/watchStore';
 import { readLocalSubtitle } from '../../lib/watchSubtitleDownload';
 import {
   BUFFER_STALL_MS,
@@ -27,6 +37,7 @@ import {
   formatClock,
   isUnavailableReason,
   playerState,
+  resolvePreferredDub,
   seekTarget,
   sortQualities,
   stalledForMs,
@@ -57,6 +68,9 @@ export default function WatchPlayer() {
     title?: string;
     cover?: string;
     detailPath?: string;
+    rootSubjectId?: string;
+    rootDetailPath?: string;
+    audioLang?: string;
     season?: string;
     episode?: string;
     quality?: string;
@@ -67,11 +81,13 @@ export default function WatchPlayer() {
 
   const season = params.season ? Number(params.season) : null;
   const episode = params.episode ? Number(params.episode) : null;
+  const rootSubjectId = String(params.rootSubjectId || params.subjectId || '');
+  const rootDetailPath = String(params.rootDetailPath || params.detailPath || '') || null;
   const ref: WatchEpisodeRef = {
-    subjectId: String(params.subjectId ?? ''),
+    subjectId: rootSubjectId,
     title: String(params.title ?? ''),
     cover: params.cover ? String(params.cover) : null,
-    detailPath: params.detailPath ? String(params.detailPath) : null,
+    detailPath: rootDetailPath,
     season: season && Number.isFinite(season) ? season : null,
     episode: episode && Number.isFinite(episode) ? episode : null,
   };
@@ -120,6 +136,16 @@ export default function WatchPlayer() {
   const [subsBusy, setSubsBusy] = useState(false);
   const [subsNote, setSubsNote] = useState<string | null>(null);
   const [captionChoices, setCaptionChoices] = useState<MovieboxCaption[]>([]);
+  const [dubs, setDubs] = useState<WatchDub[]>([]);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [activeTarget, setActiveTarget] = useState<{ subjectId: string; detailPath: string | null; audioLang: string | null }>({
+    subjectId: String(params.subjectId ?? ''),
+    detailPath: params.detailPath ? String(params.detailPath) : null,
+    audioLang: params.audioLang ? String(params.audioLang) : null,
+  });
+  const activeTargetRef = useRef(activeTarget);
+  activeTargetRef.current = activeTarget;
+  const subsManuallyOffRef = useRef(false);
   const [immersive, setImmersive] = useState(false);
   const [dismissLandscape, setDismissLandscape] = useState(false);
   const [rate, setRate] = useState(1);
@@ -140,8 +166,14 @@ export default function WatchPlayer() {
 
   /* ----- loading ----- */
 
-  const loadRemote = async (quality: string | null, resumeAt: number | null, fresh = false): Promise<boolean> => {
+  const loadRemote = async (
+    quality: string | null,
+    resumeAt: number | null,
+    fresh = false,
+    targetOverride?: { subjectId: string; detailPath: string | null },
+  ): Promise<boolean> => {
     const seq = ++requestSeq.current;
+    const tgt = targetOverride ?? activeTargetRef.current;
     setPhase('loading');
     setErrorMessage(null);
     setStalled(false);
@@ -150,12 +182,12 @@ export default function WatchPlayer() {
     pendingSeek.current = resumeAt;
     const startedAt = Date.now();
     const r = await fetchWatchPlayback(
-      ref.subjectId,
+      tgt.subjectId,
       ref.season ?? undefined,
       ref.episode ?? undefined,
       quality,
       fresh,
-      ref.detailPath,
+      tgt.detailPath,
     );
     recordWatch('play:link', Date.now() - startedAt);
     if (seq !== requestSeq.current) return false;
@@ -203,6 +235,33 @@ export default function WatchPlayer() {
     }
     const requested = params.quality ? String(params.quality) : null;
     void loadRemote(requested, null);
+    if (rootDetailPath) {
+      let alive = true;
+      void Promise.all([
+        fetchWatchDetail(rootDetailPath),
+        getTitleAudioLanguage(rootSubjectId),
+      ]).then(([detailRes, savedAudio]) => {
+        if (!alive || !detailRes.ok) return;
+        const availableDubs = detailRes.value.dubs;
+        setDubs(availableDubs);
+        if (!params.audioLang && savedAudio && availableDubs.length > 0) {
+          const resolved = resolvePreferredDub(rootSubjectId, rootDetailPath, availableDubs, savedAudio);
+          if (resolved.subjectId !== activeTargetRef.current.subjectId) {
+            const next = {
+              subjectId: resolved.subjectId,
+              detailPath: resolved.detailPath,
+              audioLang: resolved.lanName,
+            };
+            activeTargetRef.current = next;
+            setActiveTarget(next);
+            void loadRemote(requested, latest.current.positionMs > RESUME_MIN_MS ? latest.current.positionMs : null, false, next);
+          }
+        }
+      });
+      return () => {
+        alive = false;
+      };
+    }
     // One initial load per mounted player. Later loads go through the handlers below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -288,7 +347,7 @@ export default function WatchPlayer() {
     setPhase('error');
   };
 
-  // MovieBox captions first (or offline saved subtitles if playing a downloaded file).
+  // MovieBox captions first (trying active dub target then root-title fallback), or offline saved subtitles.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -300,19 +359,43 @@ export default function WatchPlayer() {
           return;
         }
       }
-      const r = await fetchMovieboxCaptions({ subjectId: ref.subjectId, detailPath: ref.detailPath, season: ref.season ?? undefined, episode: ref.episode ?? undefined });
-      if (cancelled || !r.ok) return;
-      setCaptionChoices(r.value);
-      const preferred = r.value.find((c) => /^en/i.test(c.language)) ?? r.value[0];
+      const targets = buildCaptionFetchOrder(
+        {
+          subjectId: activeTarget.subjectId,
+          detailPath: activeTarget.detailPath,
+          season: ref.season ?? undefined,
+          episode: ref.episode ?? undefined,
+        },
+        {
+          subjectId: rootSubjectId,
+          detailPath: rootDetailPath,
+          season: ref.season ?? undefined,
+          episode: ref.episode ?? undefined,
+        },
+      );
+      let loadedChoices: MovieboxCaption[] = [];
+      for (const tgt of targets) {
+        const r = await fetchMovieboxCaptions(tgt);
+        if (cancelled) return;
+        if (r.ok && r.value.length > 0) {
+          loadedChoices = r.value;
+          break;
+        }
+      }
+      if (cancelled) return;
+      setCaptionChoices(loadedChoices);
+      const preferred = pickCaptionTrack(loadedChoices, 'en');
       if (!preferred) {
         setSubsNote('MovieBox has no captions for this title.');
         return;
       }
+      if (subsManuallyOffRef.current) return;
       const got = await fetchCaptionCues(preferred.url);
-      if (cancelled) return;
+      if (cancelled || subsManuallyOffRef.current) return;
       if (got.ok) {
         setCues(got.value.cues);
         setCueLabel(`MovieBox · ${preferred.label}`);
+        setSubsNote(null);
       } else {
         setSubsNote('MovieBox captions could not be loaded.');
       }
@@ -320,8 +403,8 @@ export default function WatchPlayer() {
     return () => {
       cancelled = true;
     };
-    // The title, episode, and local status identify the captions.
-  }, [ref.subjectId, ref.season, ref.episode, isLocal, params.local]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The active target, root fallback, episode, and local status identify the captions.
+  }, [activeTarget.subjectId, activeTarget.detailPath, rootSubjectId, rootDetailPath, ref.season, ref.episode, isLocal, params.local]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const subtitleReasonText = (reason: string): string => {
     switch (reason) {
@@ -343,6 +426,7 @@ export default function WatchPlayer() {
   };
 
   const chooseCaption = async (c: MovieboxCaption) => {
+    subsManuallyOffRef.current = false;
     setSubsBusy(true);
     setSubsNote(null);
     const got = await fetchCaptionCues(c.url);
@@ -443,11 +527,12 @@ export default function WatchPlayer() {
     if (q === playingQuality || switchingTo || isLocal) return;
     const resumeAt = latest.current.positionMs;
     const seq = ++requestSeq.current;
+    const tgt = activeTargetRef.current;
     setSwitchingTo(q);
     setNotice(null);
     setStalled(false);
     lastProgressAt.current = Date.now();
-    const r = await fetchWatchPlayback(ref.subjectId, ref.season ?? undefined, ref.episode ?? undefined, q, false, ref.detailPath);
+    const r = await fetchWatchPlayback(tgt.subjectId, ref.season ?? undefined, ref.episode ?? undefined, q, false, tgt.detailPath);
     if (seq !== requestSeq.current) return;
     if (!r.ok) {
       setSwitchingTo(null);
@@ -461,8 +546,53 @@ export default function WatchPlayer() {
     pendingSeek.current = resumeAt > RESUME_MIN_MS ? resumeAt : null;
     setSwitchingTo(null);
     setPhase('loading');
-    // Remembered for this title only, so a one-off higher quality never silently upgrades every other title.
-    void setTitleQuality(ref.subjectId, ref.season, ref.episode, r.value.quality);
+    // Remembered for this root title only.
+    void setTitleQuality(rootSubjectId, ref.season, ref.episode, r.value.quality);
+  };
+
+  const switchAudio = async (lanName: string | null) => {
+    if (isLocal || switchingTo) return;
+    const resolved = resolvePreferredDub(rootSubjectId, rootDetailPath, dubs, lanName);
+    setAudioOpen(false);
+    if (resolved.subjectId === activeTargetRef.current.subjectId) {
+      void setTitleAudioLanguage(rootSubjectId, resolved.lanName);
+      return;
+    }
+    const resumeAt = latest.current.positionMs;
+    const seq = ++requestSeq.current;
+    const label = resolved.lanName ?? 'Original';
+    setSwitchingTo(label);
+    setNotice(null);
+    setStalled(false);
+    lastProgressAt.current = Date.now();
+    const r = await fetchWatchPlayback(
+      resolved.subjectId,
+      ref.season ?? undefined,
+      ref.episode ?? undefined,
+      playingQuality,
+      false,
+      resolved.detailPath,
+    );
+    if (seq !== requestSeq.current) return;
+    if (!r.ok) {
+      setSwitchingTo(null);
+      setNotice(`Could not switch audio to ${label}. Still playing ${activeTargetRef.current.audioLang ?? 'Original'}.`);
+      return;
+    }
+    const nextTarget = {
+      subjectId: resolved.subjectId,
+      detailPath: resolved.detailPath,
+      audioLang: resolved.lanName,
+    };
+    activeTargetRef.current = nextTarget;
+    setActiveTarget(nextTarget);
+    void setTitleAudioLanguage(rootSubjectId, resolved.lanName);
+    setSource({ uri: r.value.playbackUrl });
+    setPlayingQuality(r.value.quality);
+    setQualities(sortQualities([...r.value.qualities, ...(r.value.quality ? [r.value.quality] : [])]));
+    pendingSeek.current = resumeAt > RESUME_MIN_MS ? resumeAt : null;
+    setSwitchingTo(null);
+    setPhase('loading');
   };
 
   const retry = () => {
@@ -808,6 +938,11 @@ export default function WatchPlayer() {
                   pathname: '/watch/play',
                   params: {
                     ...params,
+                    subjectId: activeTarget.subjectId,
+                    detailPath: activeTarget.detailPath ?? '',
+                    rootSubjectId,
+                    rootDetailPath: rootDetailPath ?? '',
+                    audioLang: activeTarget.audioLang ?? '',
                     episode: String((ref.episode ?? 1) + 1),
                   },
                 });
@@ -866,6 +1001,7 @@ export default function WatchPlayer() {
           </View>
           <Pressable
             onPress={() => {
+              subsManuallyOffRef.current = true;
               setCues([]);
               setCueLabel(null);
               setSubsOpen(false);
@@ -889,6 +1025,37 @@ export default function WatchPlayer() {
         </View>
       ) : null}
 
+      {audioOpen && !isLocal && dubs.length > 0 && state !== 'error' && state !== 'unavailable' ? (
+        <View style={styles.subsPanel} accessibilityLabel="Audio language choices">
+          <View style={styles.subsHeader}>
+            <Text variant="label" tone="onAccent">Audio Language</Text>
+            <Pressable onPress={() => setAudioOpen(false)} accessibilityRole="button" accessibilityLabel="Close audio language menu" hitSlop={8}>
+              <Ionicons name="close" size={22} color="#fff" />
+            </Pressable>
+          </View>
+          <Pressable
+            onPress={() => void switchAudio(null)}
+            accessibilityRole="button"
+            style={[styles.subsRow, !activeTarget.audioLang && styles.qPillOn]}
+          >
+            <Text variant="bodySmall" tone="onAccent">Original</Text>
+          </Pressable>
+          {dubs.map((d) => {
+            const selected = activeTarget.audioLang?.toLowerCase() === d.lanName.toLowerCase();
+            return (
+              <Pressable
+                key={`${d.subjectId}-${d.lanName}`}
+                onPress={() => void switchAudio(d.lanName)}
+                accessibilityRole="button"
+                style={[styles.subsRow, selected && styles.qPillOn]}
+              >
+                <Text variant="bodySmall" tone="onAccent">{d.lanName}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+
       {locked && state !== 'error' && state !== 'unavailable' ? (
         <View style={styles.overlay} pointerEvents="box-none">
           <Pressable onPress={() => { setLocked(false); touch(); }} accessibilityRole="button" accessibilityLabel="Unlock controls" style={styles.lockBtn} hitSlop={8}>
@@ -906,9 +1073,25 @@ export default function WatchPlayer() {
             <Text variant="label" tone="onAccent" numberOfLines={1} style={{ flex: 1, marginHorizontal: space.x2 }}>
               {ref.title || 'Hallyu TV'}
             </Text>
+            {!isLocal && dubs.length > 0 ? (
+              <Pressable
+                onPress={() => {
+                  touch();
+                  setSubsOpen(false);
+                  setAudioOpen((v) => !v);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Audio language: ${activeTarget.audioLang ?? 'Original'}`}
+                style={styles.iconBtn}
+                hitSlop={8}
+              >
+                <Ionicons name="globe-outline" size={20} color={activeTarget.audioLang ? colors.accent : '#fff'} />
+              </Pressable>
+            ) : null}
             <Pressable
               onPress={() => {
                 touch();
+                setAudioOpen(false);
                 setSubsOpen((v) => !v);
               }}
               accessibilityRole="button"

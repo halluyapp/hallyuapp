@@ -163,6 +163,41 @@ export async function fetchAwardProgram(slug: string): Promise<{
   };
 }
 
+import {
+  formatAwardSubtitle,
+  inferCategoryWorld,
+  isPendingEligibility,
+  needsCreditConfirmation,
+  nomineeCrestLabel,
+  normalizeRomanizedName,
+} from '../../constants/awards';
+
+export {
+  formatAwardSubtitle,
+  inferCategoryWorld,
+  isPendingEligibility,
+  needsCreditConfirmation,
+  nomineeCrestLabel,
+  normalizeRomanizedName,
+};
+
+function sanitizeNominees(raw: AwardNominee[]): AwardNominee[] {
+  const seen = new Set<string>();
+  const out: AwardNominee[] = [];
+  const sorted = [...raw].filter((n) => !n.archived).sort((a, b) => a.sort - b.sort);
+  for (const n of sorted) {
+    const cleanName = normalizeRomanizedName(n.display_name);
+    const dedupeKey = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (dedupeKey && seen.has(dedupeKey)) continue;
+    if (dedupeKey) seen.add(dedupeKey);
+    out.push({
+      ...n,
+      display_name: cleanName || n.display_name,
+    });
+  }
+  return out;
+}
+
 export async function fetchAwardCategory(id: string): Promise<{
   category: AwardCategory; program: AwardProgram; edition: AwardEdition; nominees: AwardNominee[];
 }> {
@@ -183,7 +218,7 @@ export async function fetchAwardCategory(id: string): Promise<{
     category: row,
     program: row.program,
     edition: row.program.edition,
-    nominees: (row.nominees ?? []).filter((n) => !n.archived).sort((a, b) => a.sort - b.sort),
+    nominees: sanitizeNominees(row.nominees ?? []),
   };
 }
 
@@ -202,7 +237,12 @@ export async function fetchAwardNominee(id: string): Promise<{
     category: AwardCategory & { program: AwardProgram & { edition: AwardEdition } };
   };
   track('awards.nominee_visit', { nominee: id });
-  return { nominee: row, category: row.category, program: row.category.program, edition: row.category.program.edition };
+  return {
+    nominee: { ...row, display_name: normalizeRomanizedName(row.display_name) || row.display_name },
+    category: row.category,
+    program: row.category.program,
+    edition: row.category.program.edition,
+  };
 }
 
 function byEventOrder(a: AwardCategory, b: AwardCategory): number {
@@ -276,7 +316,7 @@ export async function fetchAwardsEvent(): Promise<AwardsEvent> {
   ]);
   if (cats.error) throw new AwardsError(cats.error.code ?? 'event_categories', cats.error.message);
   const categories = ((cats.data ?? []) as unknown as (AwardCategory & { nominees: AwardNominee[] })[])
-    .map((c) => ({ ...c, nominees: (c.nominees ?? []).filter((n) => !n.archived).sort((a, b) => a.sort - b.sort) }))
+    .map((c) => ({ ...c, nominees: sanitizeNominees(c.nominees ?? []) }))
     .sort(byEventOrder);
   const leaderMap: Record<string, AwardLeader> = {};
   for (const l of (leaders.data ?? []) as AwardLeader[]) leaderMap[l.category_id] = l;

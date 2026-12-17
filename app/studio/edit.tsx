@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { useRouter } from 'expo-router';
+import { useRootNavigationState, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { AudioSheet } from '../../components/studio/AudioSheet';
@@ -151,9 +151,11 @@ export default function StudioEdit() {
   const projectFps = project?.exportSettings?.fps ?? project?.fps ?? 30;
   const frameStepMs = Math.max(16, Math.round(1000 / Math.max(1, projectFps)));
 
+  const navState = useRootNavigationState();
+
   useEffect(() => {
-    if (!project) router.replace('/studio');
-  }, [project, router]);
+    if (navState?.key && !project) router.replace('/studio');
+  }, [navState?.key, project, router]);
 
   // Debounced autosave snapshot & flush on unmount/background
   useEffect(() => {

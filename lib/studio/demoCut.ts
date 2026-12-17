@@ -120,7 +120,7 @@ export function buildStarterDemoProject(): StudioProject {
     {
       id: uid('cap'),
       kind: 'text',
-      startMs: 300,
+      startMs: 0,
       endMs: 2800,
       x: 0.5,
       y: 0.82,

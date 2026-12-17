@@ -93,3 +93,62 @@ export function cueTextAt(cues: SubtitleCue[], positionMs: number): string | nul
   }
   return null;
 }
+
+export interface CaptionFetchTarget {
+  subjectId: string;
+  detailPath: string | null;
+  season?: number;
+  episode?: number;
+}
+
+/**
+ * Ordered caption lookup targets: checks the currently playing stream target first,
+ * then falls back to the root title if playing a dubbed stream whose ID/path differs.
+ */
+export function buildCaptionFetchOrder(
+  active: CaptionFetchTarget,
+  root?: CaptionFetchTarget | null,
+): CaptionFetchTarget[] {
+  const list: CaptionFetchTarget[] = [];
+  if (active.subjectId && active.detailPath) {
+    list.push(active);
+  }
+  if (
+    root &&
+    root.subjectId &&
+    root.detailPath &&
+    (root.subjectId !== active.subjectId || root.detailPath !== active.detailPath)
+  ) {
+    list.push({
+      subjectId: root.subjectId,
+      detailPath: root.detailPath,
+      season: active.season ?? root.season,
+      episode: active.episode ?? root.episode,
+    });
+  }
+  return list;
+}
+
+/**
+ * Selects the best caption track matching the viewer's preferred language, falling back
+ * cleanly to English and then the first available track.
+ */
+export function pickCaptionTrack<T extends { language: string; label?: string }>(
+  tracks: readonly T[],
+  preferredLang?: string | null,
+): T | null {
+  if (tracks.length === 0) return null;
+  const wanted = (preferredLang ?? '').trim().toLowerCase();
+  if (wanted) {
+    const exact = tracks.find(
+      (t) =>
+        t.language.trim().toLowerCase() === wanted ||
+        (t.label ?? '').trim().toLowerCase() === wanted,
+    );
+    if (exact) return exact;
+    const prefix = tracks.find((t) => t.language.trim().toLowerCase().startsWith(wanted));
+    if (prefix) return prefix;
+  }
+  const en = tracks.find((t) => /^en\b/i.test(t.language.trim()));
+  return en ?? tracks[0];
+}

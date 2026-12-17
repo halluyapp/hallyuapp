@@ -175,6 +175,20 @@ async function loadRoutingBundle(): Promise<RoutingBundle> {
   return { catalog, routingConfig, providerMeta };
 }
 
+const BLOCKED_LEGACY_MODELS = new Set([
+  'gemini-3.1-pro-preview',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  'free/deepseek-v4.1-flash-1017',
+  'free/hy4-flash',
+  'free/mimo-v2.6-pro',
+  'free/hy4',
+  'free/kimi-k3',
+  'free/gemini-3.8-flash',
+]);
+
 async function resolveRouteWithCredentials(
   bundle: RoutingBundle,
   opts: {
@@ -185,7 +199,7 @@ async function resolveRouteWithCredentials(
     needsVision?: boolean;
     needsAudio?: boolean;
   },
-): Promise<{ decision: RoutingDecision; hasCredential: boolean }> {
+): Promise<{ decision: RoutingDecision; hasCredential: boolean; failoverTargets: Array<{ provider: string; model: string }> }> {
   // Handle "provider:model" passed in explicitModel
   let expProv = opts.explicitProvider;
   let expMod = opts.explicitModel;
@@ -209,7 +223,9 @@ async function resolveRouteWithCredentials(
     }),
   );
   const usableCreds = new Map(credChecks);
-  const credentialedCatalog = bundle.catalog.filter((c) => usableCreds.get(c.provider));
+  const credentialedCatalog = bundle.catalog.filter(
+    (c) => usableCreds.get(c.provider) && !BLOCKED_LEGACY_MODELS.has(c.model),
+  );
   const effectiveCatalog = credentialedCatalog.length > 0 ? credentialedCatalog : bundle.catalog;
 
   const decision = resolveModelRoute({
@@ -224,7 +240,31 @@ async function resolveRouteWithCredentials(
   });
 
   const hasCredential = usableCreds.get(decision.servedProvider) === true;
-  return { decision, hasCredential };
+
+  // Build ordered multi-target failover list from credentialed + enabled + healthy specs
+  const primaryKey = `${decision.servedProvider}:${decision.servedModel}`;
+  const matching = effectiveCatalog.filter(
+    (c) =>
+      `${c.provider}:${c.model}` !== primaryKey &&
+      c.enabled &&
+      !['billing_error', 'auth_error', 'unavailable', 'disabled'].includes(c.health) &&
+      (!opts.needsTools || c.supportsTools),
+  );
+  // Prefer vision-capable models first when attachments exist, then text-capable failover targets
+  const ordered = [
+    ...matching.filter((c) => !opts.needsVision || c.supportsVision),
+    ...(opts.needsVision ? matching.filter((c) => !c.supportsVision) : []),
+  ];
+  const seen = new Set<string>([primaryKey]);
+  const failoverTargets: Array<{ provider: string; model: string }> = [];
+  for (const c of ordered) {
+    const k = `${c.provider}:${c.model}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    failoverTargets.push({ provider: c.provider, model: c.model });
+  }
+
+  return { decision, hasCredential, failoverTargets };
 }
 
 function summarizeToolOutcome(tool: string, ok: boolean, data: unknown, error?: string): { summary: string; undoId: string | null } {
@@ -324,7 +364,7 @@ async function runUnifiedAgent(params: {
     department: isStaff ? department : null,
   });
 
-  const { decision, hasCredential } = await resolveRouteWithCredentials(bundle, {
+  const { decision, hasCredential, failoverTargets } = await resolveRouteWithCredentials(bundle, {
     policyKey: images.length > 0 ? 'vision' : 'primary_reasoning',
     explicitProvider: params.provider,
     explicitModel: params.model,
@@ -401,15 +441,6 @@ async function runUnifiedAgent(params: {
   let servedModel = decision.servedModel;
 
   for (let round = 0; round < MAX_AGENT_TOOL_ROUNDS; round += 1) {
-    const fallbackSpec = bundle.catalog.find(
-      (c) =>
-        (c.provider !== decision.servedProvider || c.model !== decision.servedModel) &&
-        c.enabled &&
-        !['billing_error', 'auth_error', 'unavailable'].includes(c.health) &&
-        c.supportsTools &&
-        (images.length === 0 || c.supportsVision),
-    );
-
     let routed;
     try {
       routed = await callWithRouting(
@@ -422,7 +453,7 @@ async function runUnifiedAgent(params: {
         },
         decision,
         bundle.routingConfig.allowFallback,
-        fallbackSpec ? { provider: fallbackSpec.provider, model: fallbackSpec.model } : null,
+        failoverTargets,
       );
     } catch (err) {
       return {
@@ -538,7 +569,7 @@ async function runStudioCutChat(params: {
 }> {
   const { messages, images = [] } = params;
   const bundle = await loadRoutingBundle();
-  const { decision, hasCredential } = await resolveRouteWithCredentials(bundle, {
+  const { decision, hasCredential, failoverTargets } = await resolveRouteWithCredentials(bundle, {
     policyKey: images.length > 0 ? 'vision' : 'primary_reasoning',
     explicitProvider: params.provider,
     explicitModel: params.model,
@@ -587,14 +618,6 @@ async function runStudioCutChat(params: {
     }
   }
 
-  const fallbackSpec = bundle.catalog.find(
-    (c) =>
-      (c.provider !== decision.servedProvider || c.model !== decision.servedModel) &&
-      c.enabled &&
-      !['billing_error', 'auth_error', 'unavailable'].includes(c.health) &&
-      (images.length === 0 || c.supportsVision),
-  );
-
   try {
     const routed = await callWithRouting(
       {
@@ -606,7 +629,7 @@ async function runStudioCutChat(params: {
       },
       decision,
       bundle.routingConfig.allowFallback,
-      fallbackSpec ? { provider: fallbackSpec.provider, model: fallbackSpec.model } : null,
+      failoverTargets,
     );
     return {
       ok: true,

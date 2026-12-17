@@ -30,6 +30,7 @@ import {
 } from '../_shared/operator/context.ts';
 import {
   callWithRouting,
+  providerCredential,
   ProviderError,
   type ChatMessage,
 } from '../_shared/operator/providers.ts';
@@ -160,7 +161,19 @@ async function loadProviderCatalog(): Promise<{
     }
   }
 
-  return { catalog, providerRows };
+  const credChecks = await Promise.all(
+    Array.from(new Set(catalog.map((c) => c.provider))).map(async (p) => {
+      try {
+        await providerCredential(p);
+        return [p, true] as const;
+      } catch {
+        return [p, false] as const;
+      }
+    }),
+  );
+  const usableCreds = new Map(credChecks);
+  const credentialed = catalog.filter((c) => usableCreds.get(c.provider));
+  return { catalog: credentialed.length > 0 ? credentialed : catalog, providerRows };
 }
 
 async function fetchPublicMediaAttachments(mediaPaths: string[]): Promise<Array<{ mimeType: string; base64Data: string }>> {
@@ -565,14 +578,18 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
         return { task_id: task.id, outcome: 'cancelled', reason: 'cancelled_mid_flight' };
       }
 
-      const fallbackSpec = catalog.find(
+      const primaryKey = `${provider}:${model}`;
+      const candidates = catalog.filter(
         (c) =>
-          (c.provider !== provider || c.model !== model) &&
+          `${c.provider}:${c.model}` !== primaryKey &&
           c.enabled &&
-          !['billing_error', 'auth_error', 'unavailable'].includes(c.health) &&
-          c.supportsTools &&
-          (rawAttachments.length === 0 || c.supportsVision),
+          !['billing_error', 'auth_error', 'unavailable', 'disabled'].includes(c.health) &&
+          c.supportsTools,
       );
+      const failoverTargets = [
+        ...candidates.filter((c) => rawAttachments.length === 0 || c.supportsVision),
+        ...(rawAttachments.length > 0 ? candidates.filter((c) => !c.supportsVision) : []),
+      ].map((c) => ({ provider: c.provider, model: c.model }));
 
       const routed = await callWithRouting(
         {
@@ -584,7 +601,7 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
         },
         routingDecision,
         routingConfig.allowFallback,
-        fallbackSpec ? { provider: fallbackSpec.provider, model: fallbackSpec.model } : null,
+        failoverTargets,
       );
 
       const result = routed.result;

@@ -150,8 +150,14 @@ export function VerificationSeal({
         animationType="fade"
         onRequestClose={() => setInfoOpen(false)}
       >
-        <Pressable style={styles.backdrop} onPress={() => setInfoOpen(false)}>
-          <Pressable style={styles.dialogCard} onPress={(e) => e.stopPropagation()}>
+        <View style={styles.backdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setInfoOpen(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss verification details"
+          />
+          <View style={styles.dialogCard}>
             <View style={{ alignItems: 'center', gap: space.x3 }}>
               <VerificationSeal tier={resolved} size={46} />
               <Text variant="title" align="center">
@@ -183,8 +189,8 @@ export function VerificationSeal({
                 block
               />
             </View>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
     </>
   );

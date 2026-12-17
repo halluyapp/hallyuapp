@@ -7,8 +7,11 @@
  * a downloadable `.mp4` or `.webm` video file on Web.
  */
 import { clampTrimWindow, formatTrackDuration, type OstTrack } from './api/ost';
+import { computeAudioPlaybackPlan, type AudioPlaybackPlan } from './audioPlaybackPlan';
 import type { Post } from './model';
 import { videoUrl } from './video';
+
+export { computeAudioPlaybackPlan, type AudioPlaybackPlan };
 
 export interface VideoCardThemePalette {
   gradient: readonly [string, string, string];
@@ -336,7 +339,7 @@ export async function exportBrandedPostVideoWeb(
   }
 
   const format = pickSupportedVideoMimeType();
-  const maxDur = Math.max(5, Math.min(180, payload.maxDurationSec ?? 90));
+  const maxDur = Math.max(5, Math.min(300, payload.maxDurationSec ?? 90));
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
   video.playsInline = true;
@@ -841,15 +844,17 @@ export async function exportBrandedAudioPostVideoWeb(
   const format = pickSupportedVideoMimeType();
   const trim = clampTrimWindow(payload.ost.durationSec, payload.ost.trimStartSec, payload.ost.trimEndSec);
   const isFullSong = Boolean(payload.ost.fullLength || payload.ost.isFullLength || (payload.ost.durationSec && payload.ost.durationSec > 35));
-  const fallbackMax = isFullSong ? Math.max(30, Math.min(300, payload.ost.durationSec ?? 180)) : 30;
+  const fallbackMax = isFullSong ? Math.max(30, Math.min(300, payload.ost.durationSec ?? 300)) : 30;
   const maxDur = Math.max(5, Math.min(300, payload.maxDurationSec ?? fallbackMax));
   const rawClipSec = trim.clipDurationSec;
-  // If user requested a target clip length but audio snippet cuts off early (e.g. 17s leftover), enable looping so export reaches full intended length
   const shouldLoop = payload.loopAudio ?? (rawClipSec < maxDur && rawClipSec < 28);
   const targetClipSec = shouldLoop ? maxDur : Math.max(4, Math.min(maxDur, rawClipSec));
 
   let audioCtx: AudioContext | null = null;
   let audioEl: HTMLAudioElement | null = null;
+  let audioLoopHandler: (() => void) | null = null;
+  let audioEndedHandler: (() => void) | null = null;
+  let audioPlanStartSec = trim.startSec;
   let sourceNode: AudioBufferSourceNode | null = null;
   let analyser: AnalyserNode | null = null;
   let rafId: number | null = null;
@@ -868,12 +873,16 @@ export async function exportBrandedAudioPostVideoWeb(
     }
     if (audioEl) {
       try {
+        if (audioLoopHandler) audioEl.removeEventListener('timeupdate', audioLoopHandler);
+        if (audioEndedHandler) audioEl.removeEventListener('ended', audioEndedHandler);
         audioEl.pause();
         audioEl.removeAttribute('src');
         audioEl.load();
       } catch {
         // ignore
       }
+      audioLoopHandler = null;
+      audioEndedHandler = null;
       audioEl = null;
     }
     if (audioCtx) {
@@ -1093,15 +1102,22 @@ export async function exportBrandedAudioPostVideoWeb(
             const arr = await resp.arrayBuffer();
             const audioBuf = await audioCtx.decodeAudioData(arr);
             const bufDuration = audioBuf.duration || targetClipSec;
-            const start = Math.min(Math.max(0, trim.startSec), Math.max(0, bufDuration - 2));
-            durationSec = shouldLoop ? targetClipSec : Math.max(3, Math.min(targetClipSec, bufDuration - start));
+            const plan = computeAudioPlaybackPlan({
+              mediaDurationSec: bufDuration,
+              trimStartSec: trim.startSec,
+              trimEndSec: trim.endSec,
+              targetDurationSec: targetClipSec,
+              loopAudio: payload.loopAudio ?? true,
+            });
+            audioPlanStartSec = plan.startSec;
+            durationSec = plan.targetDurationSec;
 
             sourceNode = audioCtx.createBufferSource();
             sourceNode.buffer = audioBuf;
-            if (shouldLoop) {
+            if (plan.loop) {
               sourceNode.loop = true;
-              sourceNode.loopStart = start;
-              sourceNode.loopEnd = Math.min(bufDuration, trim.endSec > start ? trim.endSec : bufDuration);
+              sourceNode.loopStart = plan.loopStartSec;
+              sourceNode.loopEnd = plan.loopEndSec;
             }
             sourceNode.connect(analyser);
             analyser.connect(dest);
@@ -1125,11 +1141,32 @@ export async function exportBrandedAudioPostVideoWeb(
           });
           if (audioEl.readyState >= 2) {
             const elDur = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : targetClipSec;
-            const start = Math.min(Math.max(0, trim.startSec), Math.max(0, elDur - 2));
-            durationSec = shouldLoop ? targetClipSec : Math.max(3, Math.min(targetClipSec, elDur - start));
-            audioEl.currentTime = start;
-            if (shouldLoop) {
+            const plan = computeAudioPlaybackPlan({
+              mediaDurationSec: elDur,
+              trimStartSec: trim.startSec,
+              trimEndSec: trim.endSec,
+              targetDurationSec: targetClipSec,
+              loopAudio: payload.loopAudio ?? true,
+            });
+            audioPlanStartSec = plan.startSec;
+            durationSec = plan.targetDurationSec;
+            audioEl.currentTime = plan.startSec;
+            if (plan.loop) {
               audioEl.loop = true;
+              audioLoopHandler = () => {
+                if (audioEl && audioEl.currentTime >= plan.loopEndSec - 0.08) {
+                  audioEl.currentTime = plan.loopStartSec;
+                  if (audioEl.paused) void audioEl.play().catch(() => {});
+                }
+              };
+              audioEndedHandler = () => {
+                if (audioEl) {
+                  audioEl.currentTime = plan.loopStartSec;
+                  void audioEl.play().catch(() => {});
+                }
+              };
+              audioEl.addEventListener('timeupdate', audioLoopHandler);
+              audioEl.addEventListener('ended', audioEndedHandler);
             }
             const mediaSrc = audioCtx.createMediaElementSource(audioEl);
             mediaSrc.connect(analyser);
@@ -1300,7 +1337,7 @@ export async function exportBrandedAudioPostVideoWeb(
 
     recorder.start(250);
     if (decodedAudioReady && sourceNode) {
-      sourceNode.start(0, trim.startSec, durationSec);
+      sourceNode.start(0, audioPlanStartSec, durationSec);
     } else if (audioEl) {
       await audioEl.play().catch(() => {});
     }

@@ -25,6 +25,7 @@ export const DEFAULT_WEB_BASE_URL = 'https://halluyapp.github.io/hallyuapp';
 export const PRODUCTION_WEB_ORIGIN = 'https://halluyapp.github.io';
 export const PRODUCTION_WEB_BASE_PATH = '/hallyuapp';
 export const PRODUCTION_WEB_URL = DEFAULT_WEB_BASE_URL;
+export const CANONICAL_WEB_ORIGIN = 'https://hallyuapp.com';
 
 /**
  * The Rork Cloud backend this build talks to (managed by Rork — migrations live in
@@ -88,16 +89,16 @@ export const buildHallyuUrl = buildWebUrl;
 
 /**
  * Canonical production web origin (spec §17). ONE central configuration for every externally
- * visible Hallyu URL: the configured `EXPO_PUBLIC_CANONICAL_ORIGIN` (the actual deployed domain)
- * wins; otherwise the repository's canonical GitHub Pages web target. Never hand-assemble
- * public URLs — build them through `canonicalUrl()` / `awardsUrl()`.
+ * visible Hallyu URL: the configured `EXPO_PUBLIC_CANONICAL_ORIGIN` (when set to a custom
+ * deployment domain) wins; otherwise the canonical production CNAME domain (`https://hallyuapp.com`).
+ * Never hand-assemble public URLs — build them through `canonicalUrl()` / `awardsUrl()`.
  */
 export function canonicalOrigin(): string {
   const configured = (process.env.EXPO_PUBLIC_CANONICAL_ORIGIN ?? '').trim().replace(/\/+$/, '');
-  return configured || PRODUCTION_WEB_ORIGIN;
+  return configured || CANONICAL_WEB_ORIGIN;
 }
 
-/** Absolute URL for a path on the canonical web origin (base path applies to the legacy host only). */
+/** Absolute URL for a path on the canonical web origin (base path applies to the legacy GitHub Pages host only). */
 export function canonicalUrl(path: string): string {
   const origin = canonicalOrigin();
   const basePath = origin === PRODUCTION_WEB_ORIGIN ? PRODUCTION_WEB_BASE_PATH : '';

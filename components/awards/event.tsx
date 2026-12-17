@@ -106,14 +106,23 @@ export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, on
 }) {
   const s = stageLabel(stage);
   const { width: winW } = useWindowDimensions();
-  const width = Math.min(winW, 720);
+  const isWide = winW >= 640;
+  const posterW = isWide ? 440 : winW;
+  const posterH = Math.round(posterW * 1.79);
+  const heroPaddingTop = isWide
+    ? Math.max(topInset + 72, 300)
+    : Math.max(topInset + 72, Math.round(winW * 1.02));
   const target = stage === 'voting' || stage === 'closing' ? edition?.closes_at : stage === 'countdown' ? edition?.ceremony_at : null;
   const targetLabel = stage === 'countdown' ? 'Ceremony begins in' : 'Voting closes in';
   return (
-    <View style={[styles.hero, { paddingTop: Math.max(topInset + 72, Math.round(width * 1.02)) }]}>
+    <View style={[styles.hero, { paddingTop: heroPaddingTop }]}>
       {/* Official poster: logo + trophy on top, its own printed title faded out below the trophy. */}
-      <Image source={AWARDS_POSTER} contentFit="cover" contentPosition="top" style={[styles.heroImg, { height: Math.round(width * 1.79) }]} />
-      <LinearGradient colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.15)', 'rgba(0,0,0,0.9)', '#000', '#000']} locations={[0, 0.08, 0.3, 0.5, 0.62, 1]} style={[styles.heroImg, { height: Math.round(width * 1.79) }]} />
+      <View style={styles.heroImgWrap}>
+        <View style={isWide ? { width: '100%', maxWidth: 520 } : { width: '100%' }}>
+          <Image source={AWARDS_POSTER} contentFit="cover" contentPosition="top" style={{ width: '100%', height: posterH }} />
+          <LinearGradient colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.15)', 'rgba(0,0,0,0.9)', '#000', '#000']} locations={[0, 0.08, 0.3, 0.5, 0.62, 1]} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: posterH }} />
+        </View>
+      </View>
       <View style={styles.heroBody}>
         <View style={styles.livePill}>
           {stage === 'voting' || stage === 'live' ? <Pulse color={s.color} size={6} /> : <Ionicons name="sparkles" size={11} color={s.color} />}
@@ -324,9 +333,9 @@ export function SectionTitle({ eyebrow, title, right }: { eyebrow?: string; titl
 export { GOLD, GOLD_SOFT };
 
 const styles = StyleSheet.create({
-  hero: { backgroundColor: '#000', overflow: 'hidden' },
-  heroImg: { position: 'absolute', top: 0, left: 0, right: 0, width: '100%' },
-  heroBody: { paddingHorizontal: space.x5, paddingBottom: space.x5, alignItems: 'center' },
+  hero: { backgroundColor: '#000', overflow: 'hidden', alignItems: 'center' },
+  heroImgWrap: { position: 'absolute', top: 0, left: 0, right: 0, width: '100%', alignItems: 'center' },
+  heroBody: { paddingHorizontal: space.x5, paddingBottom: space.x5, alignItems: 'center', width: '100%', maxWidth: 560 },
   livePill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.full, backgroundColor: 'rgba(0,0,0,0.55)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.18)' },
   heroRule: { width: 72, height: 1, backgroundColor: GOLD, opacity: 0.7, marginVertical: space.x4 },
   cdRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 8 },

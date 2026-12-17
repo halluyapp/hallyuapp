@@ -273,14 +273,17 @@ export function AwardsShelf({ user, isMe }: { user: User; isMe: boolean }) {
           setSelectedCatalogDef(null);
         }}
       >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => {
-            setSelectedAward(null);
-            setSelectedCatalogDef(null);
-          }}
-        >
-          <Pressable style={styles.inspectorCard} onPress={(e) => e.stopPropagation()}>
+        <View style={styles.modalBackdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              setSelectedAward(null);
+              setSelectedCatalogDef(null);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss badge inspector"
+          />
+          <View style={styles.inspectorCard}>
             {selectedAward ? (
               <View style={{ alignItems: 'center', gap: space.x3 }}>
                 <BadgeCrest
@@ -377,8 +380,8 @@ export function AwardsShelf({ user, isMe }: { user: User; isMe: boolean }) {
                 />
               </View>
             ) : null}
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {/* Full Categorized Badges & Early-Member Vault Sheet */}

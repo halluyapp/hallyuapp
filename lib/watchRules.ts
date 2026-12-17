@@ -574,3 +574,36 @@ export function downloadTargets(input: {
   }
   return out;
 }
+
+/* ---------- Audio / Dub resolution ---------- */
+
+export interface DubTargetInput {
+  subjectId: string;
+  detailPath: string | null;
+  lanName: string;
+}
+
+/**
+ * Resolves the target subjectId/detailPath for a chosen audio language (dub).
+ * Returns the root title when Original is selected or when no matching dub exists.
+ */
+export function resolvePreferredDub(
+  rootSubjectId: string,
+  rootDetailPath: string | null,
+  dubs: readonly DubTargetInput[],
+  preferredLanName: string | null | undefined,
+): { subjectId: string; detailPath: string | null; lanName: string | null } {
+  const wanted = (preferredLanName ?? '').trim().toLowerCase();
+  if (!wanted || wanted === 'original') {
+    return { subjectId: rootSubjectId, detailPath: rootDetailPath, lanName: null };
+  }
+  const match = dubs.find((d) => d.lanName.trim().toLowerCase() === wanted);
+  if (!match) {
+    return { subjectId: rootSubjectId, detailPath: rootDetailPath, lanName: null };
+  }
+  return {
+    subjectId: match.subjectId,
+    detailPath: match.detailPath ?? rootDetailPath,
+    lanName: match.lanName,
+  };
+}

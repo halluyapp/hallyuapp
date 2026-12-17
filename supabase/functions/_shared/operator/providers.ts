@@ -294,6 +294,37 @@ function stripUnsupportedJsonSchemaKeys(schema: unknown): unknown {
   return out;
 }
 
+export function cleanAssistantContent(rawContent: unknown, reasoningFallback?: unknown): string {
+  const strip = (value: string) =>
+    value
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/<think>[\s\S]*$/gi, '')
+      .trim();
+
+  const primary = typeof rawContent === 'string' ? strip(rawContent) : '';
+  if (primary) return primary;
+  const fallback = typeof reasoningFallback === 'string' ? strip(reasoningFallback) : '';
+  return fallback;
+}
+
+function stripMessageAttachmentsForTextFallback(messages: ChatMessage[]): ChatMessage[] {
+  let strippedAny = false;
+  const mapped = messages.map((m) => {
+    if (m.attachments && m.attachments.length > 0) {
+      strippedAny = true;
+      const baseText = m.content ?? '';
+      const note = `[${m.attachments.length} visual attachment(s) omitted for text failover]`;
+      return {
+        ...m,
+        attachments: undefined,
+        content: baseText ? `${baseText}\n\n${note}` : note,
+      };
+    }
+    return m;
+  });
+  return strippedAny ? mapped : messages;
+}
+
 function safeJsonArgs(raw: string | undefined): Record<string, unknown> {
   if (!raw) return {};
   try {
@@ -521,49 +552,68 @@ export async function callProvider(request: ChatRequest): Promise<ChatResult> {
   }
 
   const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 45_000, 5_000), 120_000);
-  const body: Record<string, unknown> = {
-    model: request.model,
-    messages: toOpenAiMessages(request.messages),
-    temperature: request.temperature ?? 0.6,
-    max_tokens: request.maxTokens ?? 1_600,
-    stream: false,
+  const buildBody = (withResponseFormat: boolean) => {
+    const payload: Record<string, unknown> = {
+      model: request.model,
+      messages: toOpenAiMessages(request.messages),
+      temperature: request.temperature ?? 0.6,
+      max_tokens: request.maxTokens ?? 1_600,
+      stream: false,
+    };
+    if (withResponseFormat && request.responseFormat === 'json' && (!request.tools || request.tools.length === 0)) {
+      payload.response_format = { type: 'json_object' };
+    }
+    if (request.tools && request.tools.length > 0) {
+      payload.tools = request.tools;
+      payload.tool_choice = 'auto';
+    }
+    return payload;
   };
-  if (request.tools && request.tools.length > 0) {
-    body.tools = request.tools;
-    body.tool_choice = 'auto';
+
+  const executeFetch = async (withResponseFormat: boolean) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const started = Date.now();
+    try {
+      const resp = await fetch(`${runtime.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': 'HallyuApp/1.0',
+          Authorization: `Bearer ${apiKey}`,
+          'x-application-name': 'hallyu-operator',
+          ...runtime.customHeaders,
+        },
+        body: JSON.stringify(buildBody(withResponseFormat)),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      return { resp, latencyMs: Date.now() - started };
+    } catch (error) {
+      clearTimeout(timer);
+      const aborted = error instanceof Error && error.name === 'AbortError';
+      throw new ProviderError(
+        runtime.id,
+        aborted ? `request timed out after ${timeoutMs}ms` : `network error: ${(error as Error).message}`,
+        0,
+        aborted ? 'timeout' : 'network_error',
+        true,
+      );
+    }
+  };
+
+  const wantJsonMode = request.responseFormat === 'json' && (!request.tools || request.tools.length === 0);
+  let { resp: response, latencyMs } = await executeFetch(wantJsonMode);
+  let text = await response.text().catch(() => '');
+
+  if (!response.ok && response.status === 400 && wantJsonMode) {
+    const retry = await executeFetch(false);
+    response = retry.resp;
+    latencyMs = retry.latencyMs;
+    text = await response.text().catch(() => '');
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const startedAt = Date.now();
-  let response: Response;
-  try {
-    response = await fetch(`${runtime.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-        'x-application-name': 'hallyu-operator',
-        ...runtime.customHeaders,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } catch (error) {
-    clearTimeout(timer);
-    const aborted = error instanceof Error && error.name === 'AbortError';
-    throw new ProviderError(
-      runtime.id,
-      aborted ? `request timed out after ${timeoutMs}ms` : `network error: ${(error as Error).message}`,
-      0,
-      aborted ? 'timeout' : 'network_error',
-      true,
-    );
-  }
-  clearTimeout(timer);
-  const latencyMs = Date.now() - startedAt;
-
-  const text = await response.text().catch(() => '');
   if (!response.ok) {
     const { code, retryable } = classifyStatus(response.status, text);
     throw new ProviderError(
@@ -593,7 +643,7 @@ export async function callProvider(request: ChatRequest): Promise<ChatResult> {
   return {
     provider: runtime.id,
     model: String(payload.model ?? request.model),
-    content: typeof message.content === 'string' ? message.content : '',
+    content: cleanAssistantContent(message.content, message.reasoning_content),
     toolCalls: rawToolCalls.filter((call) => call && call.type === 'function' && call.function?.name),
     usage: { input, output, total: Number(usageRaw.total_tokens ?? input + output) || input + output },
     latencyMs,
@@ -860,13 +910,13 @@ export async function generateImageWithProvider(params: {
 
 /**
  * Policy-governed, observable provider call: attempts the resolved target provider, and ONLY
- * executes a failover target if `allowFailover` is true and a distinct secondary route is supplied.
+ * executes distinct failover target(s) if `allowFailover` is true and targets are supplied.
  */
 export async function callWithRouting(
   baseRequest: Omit<ChatRequest, 'provider' | 'model'>,
   decision: RoutingDecision,
   allowFailover: boolean,
-  failoverTarget?: { provider: ProviderId; model: string } | null,
+  failoverTargets?: { provider: ProviderId; model: string } | Array<{ provider: ProviderId; model: string }> | null,
 ): Promise<{
   result: ChatResult;
   requestedProvider: ProviderId;
@@ -895,28 +945,70 @@ export async function callWithRouting(
         : null,
     };
   } catch (primaryErr) {
-    if (
-      !allowFailover ||
-      !failoverTarget ||
-      (failoverTarget.provider === decision.servedProvider && failoverTarget.model === decision.servedModel)
-    ) {
+    const rawTargets = Array.isArray(failoverTargets)
+      ? failoverTargets
+      : failoverTargets
+        ? [failoverTargets]
+        : [];
+    const seen = new Set<string>([`${decision.servedProvider}:${decision.servedModel}`]);
+    const targets = rawTargets.filter((t) => {
+      const k = `${t.provider}:${t.model}`;
+      if (!t.provider || !t.model || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+
+    if (!allowFailover || targets.length === 0) {
       throw primaryErr;
     }
-    const secondary = await callProvider({
-      ...baseRequest,
-      provider: failoverTarget.provider,
-      model: failoverTarget.model,
-    });
+
     const errCode = primaryErr instanceof ProviderError ? primaryErr.code : 'primary_failed';
-    return {
-      result: secondary,
-      requestedProvider: decision.requestedProvider,
-      requestedModel: decision.requestedModel,
-      servedProvider: secondary.provider,
-      servedModel: secondary.model,
-      fallbackUsed: true,
-      substitutionReason: `failover_after_${decision.servedProvider}_${errCode}`,
-    };
+    let lastError: unknown = primaryErr;
+
+    for (const target of targets) {
+      try {
+        const secondary = await callProvider({
+          ...baseRequest,
+          provider: target.provider,
+          model: target.model,
+        });
+        return {
+          result: secondary,
+          requestedProvider: decision.requestedProvider,
+          requestedModel: decision.requestedModel,
+          servedProvider: secondary.provider,
+          servedModel: secondary.model,
+          fallbackUsed: true,
+          substitutionReason: `failover_after_${decision.servedProvider}_${errCode}`,
+        };
+      } catch (err) {
+        lastError = err;
+        const hasAttachments = baseRequest.messages.some((m) => m.attachments && m.attachments.length > 0);
+        if (hasAttachments && err instanceof ProviderError && err.status >= 400 && err.status < 500) {
+          try {
+            const textOnly = await callProvider({
+              ...baseRequest,
+              messages: stripMessageAttachmentsForTextFallback(baseRequest.messages),
+              provider: target.provider,
+              model: target.model,
+            });
+            return {
+              result: textOnly,
+              requestedProvider: decision.requestedProvider,
+              requestedModel: decision.requestedModel,
+              servedProvider: textOnly.provider,
+              servedModel: textOnly.model,
+              fallbackUsed: true,
+              substitutionReason: `failover_text_only_after_${decision.servedProvider}_${errCode}`,
+            };
+          } catch (textErr) {
+            lastError = textErr;
+          }
+        }
+      }
+    }
+
+    throw lastError;
   }
 }
 

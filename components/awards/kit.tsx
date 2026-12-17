@@ -7,9 +7,8 @@ import React, { useEffect, useState } from 'react';
 import { Image, Platform, Pressable, Share, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Button, EmptyState, Text } from '../ui';
-import { awards } from '../../constants/awards';
+import { awards, countdownParts, formatWAT, type CountdownParts } from '../../constants/awards';
 import { palette, radius, space } from '../../constants/theme';
-import { countdownParts, formatWAT, type CountdownParts } from '../../constants/awards';
 import { awardImageUrl } from '../../lib/api/awards';
 
 export type Phase = 'draft' | 'scheduled' | 'open' | 'closing_soon' | 'closed' | 'verifying' | 'published' | 'archived';

@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { AVPlaybackStatus } from 'expo-av';
 import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
@@ -27,6 +28,10 @@ interface Props {
   onOpen: () => void;
   /** Detail screens: bigger controls, no crop clamp for portrait. */
   detail?: boolean;
+  /** Fallback poster (e.g. linked drama poster) when video lacks an explicit poster frame. */
+  fallbackPoster?: string | number | null;
+  /** Optional drama title shown subtly on gradient backdrop when video lacks a poster. */
+  dramaTitle?: string | null;
 }
 
 /**
@@ -35,7 +40,7 @@ interface Props {
  * remembered for the session, loops quietly, and a tap opens it big with sound. Only the active
  * card mounts a player, so a long timeline costs one decoder.
  */
-function FeedVideoBase({ post, width, onOpen, detail }: Props) {
+function FeedVideoBase({ post, width, onOpen, detail, fallbackPoster, dramaTitle }: Props) {
   const video = post.video!;
   const vp = useFeedViewport();
   const autoplay = useAutoplayAllowed();
@@ -105,14 +110,18 @@ function FeedVideoBase({ post, width, onOpen, detail }: Props) {
     setManual(true);
   };
 
-  const rawPoster = video.poster ?? post.images?.[0];
+  const rawPoster = video.poster ?? post.images?.[0] ?? fallbackPoster ?? null;
   const poster = typeof rawPoster === 'string' ? normalizeMediaUrl(rawPoster) ?? rawPoster : rawPoster;
   const remaining = progress.playing || progress.pos > 0 ? clock(progress.dur - progress.pos) : clock(video.duration * 1000);
   const showPlayGlyph = !shouldPlay || failed;
 
   return (
     <View style={[styles.frame, { width, height }]} accessible accessibilityLabel={`Video, ${clock(video.duration * 1000)}${post.type === 'short' ? ', short' : ''}`}>
-      {poster ? <Image source={typeof poster === 'string' ? { uri: poster } : poster} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} /> : null}
+      {poster ? (
+        <Image source={typeof poster === 'string' ? { uri: poster } : poster} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
+      ) : (
+        <LinearGradient colors={['#29101A', '#130B12', '#09090C']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+      )}
       {armed ? (
         <CrossPlatformVideo
           ref={ref}
@@ -161,6 +170,10 @@ function FeedVideoBase({ post, width, onOpen, detail }: Props) {
             {failed ? (
               <Text variant="caption" tone="onMedia" style={styles.failText}>
                 Couldn’t play · tap to retry
+              </Text>
+            ) : !poster && dramaTitle ? (
+              <Text variant="caption" tone="onMedia" numberOfLines={1} style={styles.failText}>
+                {dramaTitle}
               </Text>
             ) : null}
           </View>

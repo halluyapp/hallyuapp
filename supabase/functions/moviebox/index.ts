@@ -333,6 +333,19 @@ async function actionDetail(input: Raw): Promise<Response> {
     se: num(obj(x).se) ?? 0,
     maxEp: num(obj(x).maxEp) ?? 0,
   }));
+  const rawDubs = Array.isArray(s.dubs) ? (s.dubs as unknown[]) : Array.isArray(d.dubs) ? (d.dubs as unknown[]) : [];
+  const dubs = rawDubs
+    .map((x) => {
+      const rDub = obj(x);
+      const dubSubjectId = validId(rDub.subjectId ?? rDub.subject_id);
+      const dubDetailPath = validDetailPath(rDub.detailPath ?? rDub.detail_path);
+      const lanName = str(rDub.lanName ?? rDub.lan_name ?? rDub.language ?? rDub.name);
+      const lanCode = str(rDub.lanCode ?? rDub.lan_code ?? rDub.lan ?? rDub.code);
+      const dubType = num(rDub.type) ?? 0;
+      if (!dubSubjectId || !dubDetailPath || !lanName || dubType !== 0) return null;
+      return { subjectId: dubSubjectId, detailPath: dubDetailPath, lanName, lanCode, type: dubType };
+    })
+    .filter((x): x is { subjectId: string; detailPath: string; lanName: string; lanCode: string | null; type: number } => x !== null);
   const body = {
     data: {
       subject: {
@@ -345,6 +358,7 @@ async function actionDetail(input: Raw): Promise<Response> {
         imdbRatingValue: str(s.imdbRate),
         detailPath: str(s.detailPath) ?? detailPath,
         cover: cover ? { url: cover } : null,
+        dubs,
       },
       resource: { seasons },
     },

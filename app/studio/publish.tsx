@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
+import { useRootNavigationState, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { DramaPickerSheet, SpoilerSheet } from '../../components/create/pickers';
@@ -96,9 +96,11 @@ export default function StudioPublish() {
       .catch(() => undefined);
   }, []);
 
+  const navState = useRootNavigationState();
+
   useEffect(() => {
-    if (!project) router.replace('/studio');
-  }, [project, router]);
+    if (navState?.key && !project) router.replace('/studio');
+  }, [navState?.key, project, router]);
 
   const engine = Platform.OS === 'web' ? webEngine : nativeEngine;
   const uploadSupport = useMemo(() => (project ? engine.supports(project, { allowWebmFallback: false }) : { ok: false, notes: [] }), [project, engine]);

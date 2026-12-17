@@ -25,9 +25,18 @@ export interface WatchSeason {
   maxEp: number;
 }
 
+export interface WatchDub {
+  subjectId: string;
+  detailPath: string | null;
+  lanName: string;
+  lanCode: string | null;
+  url: string | null;
+}
+
 export interface WatchDetail extends WatchTitle {
   description: string | null;
   seasons: WatchSeason[];
+  dubs: WatchDub[];
 }
 
 /** Stream metadata from the `stream` action. It never carries a URL or headers. */
@@ -152,18 +161,44 @@ export function normaliseSearch(data: unknown): WatchTitle[] {
   return items.map(normaliseTitle).filter((t): t is WatchTitle => t !== null);
 }
 
+export function normaliseDubs(raw: unknown): WatchDub[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const seen = new Set<string>();
+  const out: WatchDub[] = [];
+  for (const item of list) {
+    const r = obj(item);
+    const subjectId = str(r.subjectId) ?? str(r.subject_id) ?? str(r.id);
+    const lanName = str(r.lanName) ?? str(r.lan_name) ?? str(r.language) ?? str(r.label) ?? str(r.name);
+    if (!subjectId || !lanName) continue;
+    const dedupeKey = `${subjectId}|${lanName.trim().toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push({
+      subjectId,
+      detailPath: str(r.detailPath) ?? str(r.detail_path) ?? str(r.slug),
+      lanName: lanName.trim(),
+      lanCode: str(r.lanCode) ?? str(r.lan_code) ?? str(r.lan) ?? str(r.code),
+      url: str(r.url),
+    });
+  }
+  return out;
+}
+
 export function normaliseDetail(data: unknown): WatchDetail | null {
   const d = obj(data);
   const source = obj(d.data).subject ? obj(d.data) : d;
-  const base = normaliseTitle(source.subject ?? source);
+  const subj = obj(source.subject ?? source);
+  const base = normaliseTitle(subj);
   if (!base) return null;
   const seasons = Array.isArray(obj(source.resource).seasons) ? (obj(source.resource).seasons as unknown[]) : [];
+  const rawDubs = source.dubs ?? subj.dubs ?? obj(source.resource).dubs ?? d.dubs;
   return {
     ...base,
-    description: str(obj(source.subject ?? source).description),
+    description: str(subj.description),
     seasons: seasons
       .map((s) => ({ se: num(obj(s).se) ?? 0, maxEp: num(obj(s).maxEp) ?? 0 }))
       .filter((s) => s.se > 0 && s.maxEp > 0),
+    dubs: normaliseDubs(rawDubs),
   };
 }
 

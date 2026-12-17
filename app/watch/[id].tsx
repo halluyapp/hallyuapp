@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useTransfers } from '../../components/watch/useWatchDownloads';
 import { Chip, ChipRow } from '../../components/ui/Chip';
 import { ScrollScreen, Screen } from '../../components/ui/Screen';
@@ -28,12 +28,14 @@ import {
   downloadsSupported,
   getPreferredQuality,
   getProgress,
+  getTitleAudioLanguage,
   getTitleQuality,
   listDownloads,
   pauseDownload,
   removeDownload,
   resumeDownload,
   setPreferredQuality,
+  setTitleAudioLanguage,
   setTitleQuality,
   startDownload,
   subscribeCompletedDownloads,
@@ -41,7 +43,7 @@ import {
   type DownloadEntry,
   type ProgressEntry,
 } from '../../lib/watchStore';
-import { downloadTargets, formatBytes, progressFraction } from '../../lib/watchRules';
+import { downloadTargets, formatBytes, progressFraction, resolvePreferredDub } from '../../lib/watchRules';
 import { recordWatch } from '../../lib/watchPerf';
 
 type Playable = { streams: WatchStream[] } | null;
@@ -64,6 +66,7 @@ export default function WatchTitleScreen() {
   /** undefined = the viewer has not chosen on this screen; null = they chose Auto (the 360p default). */
   const [quality, setQuality] = useState<string | null | undefined>(undefined);
   const [preferred, setPreferred] = useState<string | null>(null);
+  const [preferredAudioLang, setPreferredAudioLang] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<WatchDiagnostic[]>([]);
   const [showDebug, setShowDebug] = useState(false);
   const [savedList, setSavedList] = useState<DownloadEntry[]>([]);
@@ -72,6 +75,14 @@ export default function WatchTitleScreen() {
   const [resume, setResume] = useState<ProgressEntry | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const transfers = useTransfers();
+
+  const resolvedDub = React.useMemo(
+    () => resolvePreferredDub(subjectId, detailPath, detail?.dubs ?? [], preferredAudioLang),
+    [subjectId, detailPath, detail?.dubs, preferredAudioLang],
+  );
+  const activeSubjectId = resolvedDub.subjectId;
+  const activeDetailPath = resolvedDub.detailPath ?? detailPath;
+  const activeAudioLang = resolvedDub.lanName;
 
   const isSeries = (detail?.seasons.length ?? 0) > 0;
   const seasonValue = isSeries ? season : null;
@@ -84,10 +95,16 @@ export default function WatchTitleScreen() {
   );
 
   useEffect(() => {
-    // The quality chosen for this title wins, then any older app-wide preference, then the 360p default.
+    // The quality and audio language chosen for this title win over global defaults.
     let alive = true;
-    Promise.all([getTitleQuality(subjectId, seasonValue, episodeValue), getPreferredQuality()]).then(([title, global]) => {
-      if (alive) setPreferred(title ?? global);
+    Promise.all([
+      getTitleQuality(subjectId, seasonValue, episodeValue),
+      getPreferredQuality(),
+      getTitleAudioLanguage(subjectId),
+    ]).then(([title, global, audio]) => {
+      if (!alive) return;
+      setPreferred(title ?? global);
+      setPreferredAudioLang(audio);
     });
     return () => {
       alive = false;
@@ -136,14 +153,19 @@ export default function WatchTitleScreen() {
     let alive = true;
     setPlayable(undefined);
     setPlayError(null);
-    // A movie's lookup already ran in parallel with the detail request: use its answer directly.
-    if (!isSeries && movieProbe) {
+    // A movie's lookup already ran in parallel with the detail request: reuse only when Original is active.
+    if (!isSeries && movieProbe && activeSubjectId === subjectId) {
       setPlayable({ streams: movieProbe.streams });
       return () => {
         alive = false;
       };
     }
-    fetchWatchStreams(subjectId, isSeries ? season ?? undefined : undefined, isSeries ? episode ?? undefined : undefined, detailPath).then((r) => {
+    fetchWatchStreams(
+      activeSubjectId,
+      isSeries ? season ?? undefined : undefined,
+      isSeries ? episode ?? undefined : undefined,
+      activeDetailPath,
+    ).then((r) => {
       if (!alive) return;
       if (!r.ok) {
         setPlayable(null);
@@ -157,7 +179,7 @@ export default function WatchTitleScreen() {
     return () => {
       alive = false;
     };
-  }, [detail, subjectId, detailPath, isSeries, season, episode, streamReload, movieProbe]);
+  }, [detail, subjectId, activeSubjectId, activeDetailPath, isSeries, season, episode, streamReload, movieProbe]);
 
   // Every saved quality of this episode is loaded, not just one: 360p and 480p are separate files and
   // both stay playable offline.
@@ -211,9 +233,9 @@ export default function WatchTitleScreen() {
   // Pre-warms the playback token & proxy so pressing Watch Now starts playback in 0ms
   useEffect(() => {
     if (watchable?.quality) {
-      prewarmWatchPlayback(subjectId, seasonValue ?? undefined, episodeValue ?? undefined, watchable.quality, detailPath);
+      prewarmWatchPlayback(activeSubjectId, seasonValue ?? undefined, episodeValue ?? undefined, watchable.quality, activeDetailPath);
     }
-  }, [subjectId, detailPath, seasonValue, episodeValue, watchable?.quality]);
+  }, [activeSubjectId, activeDetailPath, seasonValue, episodeValue, watchable?.quality]);
 
   const pickQuality = (q: string | null) => {
     setQuality(q);
@@ -223,14 +245,22 @@ export default function WatchTitleScreen() {
     if (q === null) void setPreferredQuality(null);
   };
 
+  const pickAudioLanguage = (lanName: string | null) => {
+    setPreferredAudioLang(lanName);
+    void setTitleAudioLanguage(subjectId, lanName);
+  };
+
   const watch = (stream: WatchStream) => {
     router.push({
       pathname: '/watch/play',
       params: {
-        subjectId,
+        subjectId: activeSubjectId,
         title: ref().title,
         cover: ref().cover ?? '',
-        detailPath,
+        detailPath: activeDetailPath,
+        rootSubjectId: subjectId,
+        rootDetailPath: detailPath,
+        audioLang: activeAudioLang ?? '',
         season: ref().season ?? '',
         episode: ref().episode ?? '',
         quality: stream.quality ?? '',
@@ -240,14 +270,14 @@ export default function WatchTitleScreen() {
 
   const download = async (stream: WatchStream) => {
     setMessage(null);
-    const url = await fetchWatchDownloadUrl(subjectId, seasonValue ?? undefined, episodeValue ?? undefined, stream.quality, detailPath);
+    const url = await fetchWatchDownloadUrl(activeSubjectId, seasonValue ?? undefined, episodeValue ?? undefined, stream.quality, activeDetailPath);
     if (!url) {
       setMessage('Could not get a download link for this quality. Check your connection and try again.');
       return;
     }
     // The provider's size is only a hint for the free-space check. Completion uses the server's own length.
     const hint = stream.sizeMb ? stream.sizeMb * 1024 * 1024 : null;
-    const r = await startDownload(ref(), { downloadUrl: url, quality: stream.quality }, hint);
+    const r = await startDownload({ ...ref(), detailPath: activeDetailPath }, { downloadUrl: url, quality: stream.quality }, hint);
     if (!r.ok) setMessage(r.message ?? 'The download could not start.');
   };
 
@@ -301,7 +331,10 @@ export default function WatchTitleScreen() {
                   key={`season-${season ?? 0}`}
                   keyExtractor={(n) => String(n)}
                   renderItem={({ item }) => <Chip label={String(item)} selected={episode === item} onPress={() => setEpisode(item)} />}
-                  showsHorizontalScrollIndicator={false}
+                  initialNumToRender={25}
+                  maxToRenderPerBatch={20}
+                  windowSize={5}
+                  showsHorizontalScrollIndicator={Platform.OS === 'web'}
                   style={styles.rail}
                   contentContainerStyle={styles.railContent}
                 />
@@ -332,6 +365,27 @@ export default function WatchTitleScreen() {
                   </Text>
                 )) : null}
               </View>
+            ) : null}
+
+            {detail.dubs.length > 0 ? (
+              <>
+                <Text variant="caption" tone="tertiary">Audio / Dub</Text>
+                <ChipRow>
+                  <Chip
+                    label="Original"
+                    selected={!activeAudioLang}
+                    onPress={() => pickAudioLanguage(null)}
+                  />
+                  {detail.dubs.map((d) => (
+                    <Chip
+                      key={`${d.subjectId}-${d.lanName}`}
+                      label={d.lanName}
+                      selected={activeAudioLang?.toLowerCase() === d.lanName.toLowerCase()}
+                      onPress={() => pickAudioLanguage(d.lanName)}
+                    />
+                  ))}
+                </ChipRow>
+              </>
             ) : null}
 
             {qualities.length > 0 ? (
