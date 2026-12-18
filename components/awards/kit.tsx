@@ -138,7 +138,7 @@ export function NomineeCard({
         ) : null}
         {typeof voteCount === 'number' ? (
           <Text variant="caption" numeric tone="secondary" style={{ marginTop: 2 }}>
-            {voteCount.toLocaleString()} vote{voteCount === 1 ? '' : 's'}{typeof pct === 'number' ? ` · ${pct}%` : ''}
+            {voteCount.toLocaleString()} vote{voteCount === 1 ? '' : 's'}
           </Text>
         ) : null}
       </View>

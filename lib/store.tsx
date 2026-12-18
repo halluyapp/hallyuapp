@@ -35,6 +35,8 @@ export interface Prefs {
   termsVersion: number;
   /** Active Home feed snoozes & mutes for worlds or categories (24h, 7d, or forever). */
   feedSnoozes: FeedSnooze[];
+  /** Automatically check, pre-stage, and apply updates when idle (default true). */
+  autoUpdate: boolean;
 }
 
 export interface AppState {
@@ -88,6 +90,7 @@ const defaultPrefs: Prefs = {
   language: 'en',
   termsVersion: 0,
   feedSnoozes: [],
+  autoUpdate: true,
 };
 
 /** An anonymous visitor: empty until the public feeds land. */

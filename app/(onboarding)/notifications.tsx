@@ -85,6 +85,10 @@ export default function NotificationsStep() {
     }
     dispatch({ type: 'onboarding', patch: { done: true, step: 5 } });
     track('onboarding.done');
+    try {
+      const { triggerLiveGuide } = require('../../components/guide/LiveGuideOverlay');
+      triggerLiveGuide('signup');
+    } catch {}
     router.replace('/(tabs)');
   };
 

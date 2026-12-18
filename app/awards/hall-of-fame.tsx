@@ -1,18 +1,24 @@
 /**
- * Hall of Fame — all published winner recognitions, grouped by edition (§10/§13.6).
+ * Hall of Fame — all published winner recognitions, grouped by edition.
  * Empty until administrators publish verified results; no fabricated entries, ever.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { TopBar, Text } from '../../components/ui';
-import { AwardsEmpty, AwardsHeading, GoldRule, NomineeCard, Notice } from '../../components/awards/kit';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Skeleton, TopBar, Text } from '../../components/ui';
+import { AwardsEmpty, Notice } from '../../components/awards/kit';
+import { AWARDS_POSTER, Eyebrow, GOLD, GOLD_SOFT, NomineeTile, Reveal, SectionTitle, Serif } from '../../components/awards/event';
 import { palette, radius, space } from '../../constants/theme';
-import { awardImageUrl, fetchHallOfFame, type AwardEdition, type AwardRecognition } from '../../lib/api/awards';
+import { awardImageUrl, awardsPaths, fetchHallOfFame, type AwardEdition, type AwardRecognition } from '../../lib/api/awards';
 
 export default function HallOfFame() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editions, setEditions] = useState<AwardEdition[]>([]);
@@ -20,6 +26,7 @@ export default function HallOfFame() {
 
   const load = useCallback(async () => {
     try {
+      setError(null);
       const res = await fetchHallOfFame();
       setEditions(res.editions);
       setWinners(res.winners);
@@ -40,72 +47,116 @@ export default function HallOfFame() {
     byEdition.set(key, list);
   }
 
+  const maxW = Math.min(width, 1120);
+  const cols = width >= 960 ? 4 : width >= 640 ? 3 : 2;
+  const tileW = Math.floor((maxW - space.x4 * 2 - space.x3 * (cols - 1)) / cols);
+  const heroPadTop = insets.top + (width >= 720 ? 110 : 88);
+
   return (
     <View style={styles.root}>
-      <TopBar mode="stack" title="Hall of Fame" subtitle="Officially published winners" />
-      <ScrollView contentContainerStyle={styles.content}>
-        {error ? <Notice tone="warn">{error}</Notice> : null}
-
-        {!loading && winners.length === 0 ? (
-          <AwardsEmpty
-            title="No winners published yet"
-            body="Winners appear here only after an administrator verifies totals and publishes each result. Nothing is pre-filled."
-            actionLabel="Back to awards"
-            onAction={() => router.push('/awards')}
-          />
-        ) : null}
-
-        {winners.length > 0 ? (
-          <View style={{ alignItems: 'center', gap: space.x2, marginBottom: space.x4 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + space.x8 }} showsVerticalScrollIndicator={false}>
+        <View style={[styles.hero, { paddingTop: heroPadTop }]}>
+          <Image source={AWARDS_POSTER} contentFit="cover" contentPosition="top" style={[StyleSheet.absoluteFill, { opacity: 0.32 }]} />
+          <LinearGradient colors={['rgba(0,0,0,0.65)', 'rgba(0,0,0,0.38)', palette.ink1000]} style={StyleSheet.absoluteFill} />
+          <Reveal style={{ alignItems: 'center', maxWidth: 680, alignSelf: 'center' }}>
             <View style={styles.seal}>
-              <Ionicons name="trophy" size={30} color={palette.amber500} />
+              <Ionicons name="trophy" size={28} color="#1A1205" />
             </View>
-            <Text variant="headline" style={{ color: palette.amber500 }}>HALL OF FAME</Text>
-            <GoldRule />
-          </View>
-        ) : null}
-
-        {editions.map((ed) => {
-          const list = byEdition.get(ed.id) ?? [];
-          if (list.length === 0) return null;
-          return (
-            <View key={ed.id} style={{ marginBottom: space.x5 }}>
-              <AwardsHeading title={`${ed.title} · ${ed.year}`} />
-              {list.map((w) => (
-                <View key={w.id} style={styles.row}>
-                  <NomineeCard
-                    name={w.nominee?.display_name ?? 'Winner'}
-                    subtitle={w.category?.title}
-                    image={awardImageUrl(w.nominee)}
-                    disabled
-                    onPress={() => router.push(`/awards/category/${w.category_id}`)}
-                  />
-                </View>
-              ))}
-            </View>
-          );
-        })}
-
-        {winners.length > 0 ? (
-          <View style={{ marginTop: space.x3 }}>
-            <AwardsHeading title="Official recognition" />
-            <Text variant="caption" tone="secondary" style={{ marginBottom: space.x2 }}>
-              Results derive from trusted backend vote totals at publication time; live counters are never shown as final.
-              Every published change is recorded in the campaign audit log.
+            <Eyebrow style={{ marginTop: space.x3 }}>Official Archive</Eyebrow>
+            <Serif size={width >= 720 ? 42 : 34} style={{ textAlign: 'center', marginTop: 6 }}>Hall of Fame</Serif>
+            <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.72)', textAlign: 'center', marginTop: 6 }}>
+              Verified champions etched into Hallyu history after each live ceremony.
             </Text>
-          </View>
-        ) : null}
+          </Reveal>
+        </View>
+
+        <View style={styles.wrap}>
+          {error ? <Notice tone="warn">{error}</Notice> : null}
+
+          {loading ? (
+            <View style={{ paddingHorizontal: space.x4, gap: space.x3 }}>
+              <Skeleton height={160} radius={radius.xl} />
+            </View>
+          ) : winners.length === 0 ? (
+            <View style={{ paddingHorizontal: space.x4 }}>
+              <AwardsEmpty
+                title="No winners published yet"
+                body="Winners appear here only after an administrator verifies totals and publishes each result. Nothing is pre-filled."
+                actionLabel="Back to awards"
+                onAction={() => router.push(awardsPaths.home())}
+              />
+            </View>
+          ) : null}
+
+          {editions.map((ed) => {
+            const list = byEdition.get(ed.id) ?? [];
+            if (list.length === 0) return null;
+            return (
+              <View key={ed.id}>
+                <SectionTitle
+                  eyebrow={`Season ${ed.year}`}
+                  title={ed.title}
+                  right={<Text variant="caption" style={{ color: GOLD_SOFT }}>{list.length} honoree{list.length === 1 ? '' : 's'}</Text>}
+                />
+                <View style={styles.grid}>
+                  {list.map((w, idx) => {
+                    const nominee = {
+                      id: w.winner_nominee_id,
+                      category_id: w.category_id,
+                      kind: 'title' as const,
+                      display_name: w.nominee?.display_name ?? 'Verified Winner',
+                      subtitle: w.category?.title ?? w.nominee?.subtitle ?? null,
+                      editorial: null,
+                      image_path: w.nominee?.image_path ?? null,
+                      tmdb_id: w.nominee?.tmdb_id ?? null,
+                      tmdb_media_type: w.nominee?.tmdb_media_type ?? null,
+                      sort: idx,
+                      external_ref: null,
+                      archived: false,
+                    };
+                    return (
+                      <NomineeTile
+                        key={w.id}
+                        index={idx}
+                        width={tileW}
+                        leading
+                        nominee={nominee}
+                        onPress={() => router.push(awardsPaths.category(w.category_id))}
+                      />
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          })}
+
+          {winners.length > 0 ? (
+            <View style={styles.noteCard}>
+              <Eyebrow>Official verification</Eyebrow>
+              <Text variant="caption" tone="secondary" style={{ marginTop: 6 }}>
+                Results derive from verified server ballot totals at publication time. Every published seal is permanently logged.
+              </Text>
+            </View>
+          ) : null}
+        </View>
       </ScrollView>
+
+      <View style={[styles.topBar, { paddingTop: insets.top }]} pointerEvents="box-none">
+        <TopBar mode="stack" transparent safeTop={false} title="" />
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#050505' },
-  content: { padding: space.x4, paddingBottom: space.x8 },
+  root: { flex: 1, backgroundColor: palette.ink1000 },
+  hero: { paddingHorizontal: space.x4, paddingBottom: space.x5, overflow: 'hidden', backgroundColor: '#000' },
   seal: {
-    width: 64, height: 64, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: palette.ink850, borderWidth: 2, borderColor: palette.amber500,
+    width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: GOLD, borderWidth: 1.5, borderColor: '#FFF5D6',
   },
-  row: {},
+  wrap: { width: '100%', maxWidth: 1120, alignSelf: 'center' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x3, paddingHorizontal: space.x4 },
+  noteCard: { margin: space.x4, marginTop: space.x6, padding: space.x4, borderRadius: radius.xl, backgroundColor: palette.ink900, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(217,178,95,0.28)' },
+  topBar: { position: 'absolute', top: 0, left: 0, right: 0 },
 });

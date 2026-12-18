@@ -112,14 +112,106 @@ async function albumRef(copy = false): Promise<MediaLibrary.Album | null> {
 // ---------------------------------------------------------------------------------------------
 // Saves
 // ---------------------------------------------------------------------------------------------
-/** Save an image to the gallery, preventing duplicate saves. */
-export async function saveImage(uri: string, dedupeKey?: string): Promise<{ saved: boolean; already?: boolean }> {
-  if (Platform.OS === 'web') throw new MediaError('Saving to the gallery isn’t supported on the web');
-  const perm = await ensureMediaPermission();
-  if (perm === 'denied') throw new MediaError('Storage permission denied');
+async function webDirectDownload(
+  url: string,
+  filename: string,
+  opts?: { signal?: AbortSignal; onProgress?: (p: SaveVideoProgress) => void },
+): Promise<void> {
+  if (typeof document === 'undefined') {
+    throw new MediaError('Browser document unavailable for download.');
+  }
+  if (opts?.signal?.aborted) throw new MediaError('Cancelled');
+  if (/^(blob:|data:)/i.test(url)) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    opts?.onProgress?.({ percent: 100, loaded: 1, total: 1 });
+    return;
+  }
 
+  try {
+    const res = await fetch(url, { mode: 'cors', signal: opts?.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const total = Number(res.headers.get('content-length') || 0);
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks: BlobPart[] = [];
+      let loaded = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (opts?.signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new MediaError('Cancelled');
+        }
+        if (value) {
+          chunks.push(value);
+          loaded += value.byteLength;
+          opts?.onProgress?.({
+            percent: total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 50,
+            loaded,
+            total: total || loaded,
+          });
+        }
+      }
+      const mime = res.headers.get('content-type') || 'application/octet-stream';
+      const blob = new Blob(chunks, { type: mime });
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 10_000);
+      opts?.onProgress?.({ percent: 100, loaded, total: total || loaded });
+      return;
+    }
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 10_000);
+    opts?.onProgress?.({ percent: 100, loaded: blob.size, total: blob.size });
+  } catch (err) {
+    if (err instanceof MediaError || (err instanceof Error && err.name === 'AbortError')) {
+      throw new MediaError('Cancelled');
+    }
+    // Cross-origin fallback: trigger browser download directly via anchor element
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    opts?.onProgress?.({ percent: 100, loaded: 1, total: 1 });
+  }
+}
+
+/** Save an image to the gallery (native) or instant download (web), preventing duplicate saves. */
+export async function saveImage(uri: string, dedupeKey?: string): Promise<{ saved: boolean; already?: boolean }> {
   const done = await readDone();
   const dk = dedupeKey ?? uri;
+
+  if (Platform.OS === 'web') {
+    const cleanStem = (dk || 'hallyu-image').replace(/[^a-z0-9_-]+/gi, '-').slice(0, 48) || 'hallyu-image';
+    const ext = uri.match(/\.(png|jpe?g|webp|gif)(?:$|\?)/i)?.[1]?.toLowerCase() ?? 'png';
+    await webDirectDownload(uri, `${cleanStem}.${ext}`);
+    done[dk] = uri;
+    await writeDone(done);
+    return { saved: true };
+  }
+
+  const perm = await ensureMediaPermission();
+  if (perm === 'denied') throw new MediaError('Storage permission denied');
   if (done[dk]) return { saved: true, already: true };
 
   const asset = await MediaLibrary.createAssetAsync(uri);
@@ -138,8 +230,8 @@ export interface SaveVideoProgress {
 }
 
 /**
- * Download a video to the device gallery.
- *  - duplicate prevention: a completed download for `key` is recorded and skipped;
+ * Download a video to the device gallery (native) or direct file download (web).
+ *  - duplicate prevention: a completed download for `key` is recorded and skipped on native;
  *  - permissions are requested first and refusal surfaces as a distinct error;
  *  - progress streams through `onProgress`; `signal` aborts cleanly (pause the resumable);
  *  - interrupted downloads resume instead of restarting (resumable downloader);
@@ -147,7 +239,19 @@ export interface SaveVideoProgress {
  */
 export async function saveVideo(opts: { key: string; url: string; postId?: string; onProgress?: (p: SaveVideoProgress) => void; signal?: AbortSignal }): Promise<{ saved: boolean; already?: boolean }> {
   const { key, url, postId, onProgress, signal } = opts;
-  if (Platform.OS === 'web') throw new MediaError('Saving to the gallery isn’t supported on the web');
+
+  if (Platform.OS === 'web') {
+    if (signal?.aborted) throw new MediaError('Cancelled');
+    await recordDownload(key, postId);
+    const cleanStem = (key || postId || 'hallyu-video').replace(/[^a-z0-9_-]+/gi, '-').slice(0, 48) || 'hallyu-video';
+    const ext = url.match(/\.(mp4|webm|mov)(?:$|\?)/i)?.[1]?.toLowerCase() ?? 'mp4';
+    await webDirectDownload(url, `${cleanStem}.${ext}`, { signal, onProgress });
+    const done = await readDone();
+    done[key] = url;
+    await writeDone(done);
+    return { saved: true };
+  }
+
   const perm = await ensureMediaPermission();
   if (perm === 'denied') throw new MediaError('Storage permission denied');
 

@@ -13,6 +13,7 @@ import {
   filterCategoriesByWorld,
   formatAwardSubtitle,
   formatLiveVotePct,
+  formatVoteCount,
   formatWAT,
   inferCategoryWorld,
   isPendingEligibility,
@@ -20,7 +21,13 @@ import {
   nextUnvotedCategoryInWorld,
   nomineeCrestLabel,
   normalizeRomanizedName,
+  voteBarPct,
 } from '../../lib/awardsLogic';
+import {
+  isNewerWebVersion,
+  shouldDeferAutoReload,
+  shouldRunAndroidAutoCheck,
+} from '../../lib/autoUpdateLogic';
 import { emptyProject, NEUTRAL_GRADE } from '../../lib/studio/project';
 import { applyNariProposal, validateNariProposal } from '../../lib/studio/nariProposal';
 
@@ -190,6 +197,12 @@ test('Awards world inference, Romanization cleanup, subtitle formatting, and eli
   assert.equal(inferCategoryWorld({ slug: 'c-best-film', title: 'Best Film (China)', scope: 'C-Movie' }), 'C');
   assert.equal(inferCategoryWorld({ slug: 'c-best-actor-movie', title: 'Best Actor (C-Movie)' }), 'C');
 
+  // Anime world (J)
+  assert.equal(inferCategoryWorld({ slug: 'a-anime-of-the-year', title: 'Anime of the Year', scope: 'Anime' }), 'J');
+  assert.equal(inferCategoryWorld({ slug: 'a-best-film', title: 'Best Anime Film' }), 'J');
+  assert.equal(inferCategoryWorld({ nominees: [{ world: 'J' }, { world: 'J' }] }), 'J');
+  assert.equal(nomineeCrestLabel('J', 2), 'ANIME · #2');
+
   // Live percentage formatting to 0.001% precision
   assert.equal(formatLiveVotePct(42), '42.000%');
   assert.equal(formatLiveVotePct(33.3334), '33.333%');
@@ -317,3 +330,61 @@ test('Nari Cut validator & applier mutate clips safely and reject invalid ops', 
   assert.equal(applied.overlays.length, 1);
   assert.equal(applied.nariHistory?.length, 1);
 });
+
+test('Awards vote counts format singular/plural votes and scale bar width cleanly without 100% labels', () => {
+  assert.equal(formatVoteCount(0), '0 votes');
+  assert.equal(formatVoteCount(1), '1 vote');
+  assert.equal(formatVoteCount(2), '2 votes');
+  assert.equal(formatVoteCount(1248), '1,248 votes');
+  assert.equal(formatVoteCount(-4), '0 votes');
+  assert.equal(formatVoteCount(null), '0 votes');
+
+  assert.equal(voteBarPct(0, 1), 0);
+  assert.equal(voteBarPct(1, 1), 100);
+  assert.equal(voteBarPct(1, 2), 50);
+  assert.equal(voteBarPct(1, 100), 4);
+});
+
+test('Auto-update version comparison, reload cooldown/busy guard, and Android check throttle behave safely', () => {
+  assert.equal(
+    isNewerWebVersion(
+      { commit: 'abc1111', builtAt: '2026-12-18T00:00:00.000Z', swBuildId: 'abc1111-1' },
+      { commit: 'abc1111', builtAt: '2026-12-18T00:00:00.000Z', swBuildId: 'abc1111-1' },
+    ),
+    false,
+  );
+  assert.equal(
+    isNewerWebVersion(
+      { commit: 'abc1111', swBuildId: 'abc1111-1' },
+      { commit: 'def2222', swBuildId: 'def2222-2' },
+    ),
+    true,
+  );
+  assert.equal(
+    isNewerWebVersion(
+      { entryBundles: ['entry-aaa.js'] },
+      { entryBundles: ['entry-bbb.js'] },
+    ),
+    true,
+  );
+  assert.equal(isNewerWebVersion({ commit: 'abc1111' }, null), false);
+
+  assert.equal(
+    shouldDeferAutoReload({ isBusy: true, nowMs: 100_000, lastReloadAttemptMs: 0 }),
+    true,
+  );
+  assert.equal(
+    shouldDeferAutoReload({ isBusy: false, nowMs: 50_000, lastReloadAttemptMs: 40_000 }),
+    true,
+  );
+  assert.equal(
+    shouldDeferAutoReload({ isBusy: false, nowMs: 100_000, lastReloadAttemptMs: 40_000 }),
+    false,
+  );
+
+  assert.equal(shouldRunAndroidAutoCheck({ nowMs: 10_000, lastCheckMs: 0 }), true);
+  assert.equal(shouldRunAndroidAutoCheck({ nowMs: 100_000, lastCheckMs: 90_000 }), false);
+  assert.equal(shouldRunAndroidAutoCheck({ nowMs: 100_000, lastCheckMs: 90_000, isMandatory: true }), true);
+  assert.equal(shouldRunAndroidAutoCheck({ nowMs: 2_000_000, lastCheckMs: 100_000 }), true);
+});
+

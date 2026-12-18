@@ -15,6 +15,7 @@ import { Text } from '../components/ui/Text';
 import { TextField } from '../components/ui/TextField';
 import { useToast } from '../components/ui/Toast';
 import { TopBar } from '../components/ui/TopBar';
+import { MotionAdsModal } from '../components/promo/MotionAdsModal';
 import { colors, fonts, radius, space } from '../constants/theme';
 import { toUiErrorKind } from '../lib/api/errors';
 import {
@@ -68,6 +69,7 @@ export default function EventsScreen() {
   const [loadError, setLoadError] = useState<{ kind: ReturnType<typeof toUiErrorKind>; message: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
+  const [adsOpen, setAdsOpen] = useState(false);
 
   // Host new event modal (staff / admin)
   const isStaff = hasModeratorAccess(me.role);
@@ -284,6 +286,30 @@ export default function EventsScreen() {
             </Text>
           </View>
           <Ionicons name="chevron-forward" size={18} color="#D9B25F" />
+        </Pressable>
+
+        {/* Official Motion Ads (Cinema Score & SFX) */}
+        <Pressable
+          onPress={() => setAdsOpen(true)}
+          style={({ pressed }) => [styles.awardsCard, { borderColor: 'rgba(225,29,72,0.42)', backgroundColor: '#130A10' }, pressed && { opacity: 0.88 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Open Official Motion Ads Studio with Cinema Score"
+        >
+          <View style={[styles.awardsBadge, { backgroundColor: 'rgba(225,29,72,0.18)' }]}>
+            <Ionicons name="videocam" size={18} color={colors.accent} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text variant="overline" style={{ color: colors.accent }}>
+              OFFICIAL MOTION ADS STUDIO
+            </Text>
+            <Text variant="titleSmall" style={{ marginTop: 1 }}>
+              Watch &amp; Save Promos · Cinema Score
+            </Text>
+            <Text variant="caption" tone="secondary">
+              Animated motion reels for Hallyu Awards 2026 &amp; World of Entertainment (9:16 &amp; 16:9)
+            </Text>
+          </View>
+          <Ionicons name="play-circle" size={22} color={colors.accent} />
         </Pressable>
 
         {/* World Filter Pills */}
@@ -563,6 +589,7 @@ export default function EventsScreen() {
           />
         </View>
       </Sheet>
+      <MotionAdsModal visible={adsOpen} onClose={() => setAdsOpen(false)} initialAd="awards-2026" />
     </Screen>
   );
 }

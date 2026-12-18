@@ -3,6 +3,7 @@ import { Audio } from 'expo-av';
 import { Image as ExpoImage } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { colors, fonts, radius, space } from '../../constants/theme';
@@ -25,6 +26,8 @@ import {
   splitClipAtOffset,
 } from '../../lib/hallyuCut';
 import { haptic } from '../../lib/hooks';
+import { emptyProject, type AudioTrackModel, type ClipModel, type OverlayModel } from '../../lib/studio/project';
+import { startStudioProject } from '../../lib/studio/session';
 import { Button } from '../ui/Button';
 import { Text } from '../ui/Text';
 import { useToast } from '../ui/Toast';
@@ -80,6 +83,7 @@ export function HallyuCutStudio({
   onOpenNariAssist,
   onFinishToComposer,
 }: HallyuCutStudioProps) {
+  const router = useRouter();
   const toast = useToast();
   const [aspect, setAspect] = useState<CutAspect>('9:16');
   const [clips, setClips] = useState<CutClip[]>(() => (initialClips?.length ? initialClips : DEFAULT_STARTER_CLIPS));
@@ -259,26 +263,146 @@ export function HallyuCutStudio({
     setSubKo('');
   };
 
+  const convertCutToStudioProject = useCallback(() => {
+    const base = emptyProject();
+    const lutMap: Record<CutClip['filter'], string> = {
+      original: 'none',
+      kdrama_warm: 'warm_drama',
+      seoul_noir: 'seoul_noir',
+      vintage: 'vintage_90s',
+      dreamy: 'soft_romance',
+    };
+    const transMap: Record<CutClip['transition'], string | null> = {
+      cut: null,
+      fade: 'cross_dissolve',
+      flash: 'white_flash',
+    };
+
+    const studioClips: ClipModel[] = [];
+    const cardOverlays: OverlayModel[] = [];
+    let cursorMs = 0;
+
+    clips.forEach((c) => {
+      const inMs = Math.max(0, Math.round(c.trimStartSec * 1000));
+      const outMs = Math.max(inMs + 400, Math.round(c.trimEndSec * 1000));
+      const durMs = Math.max(400, Math.round((outMs - inMs) / (c.speed || 1)));
+      const transId = transMap[c.transition];
+      studioClips.push({
+        id: c.id,
+        uri: c.uri ?? '',
+        label: c.title,
+        still: c.kind !== 'video',
+        sourceDurationMs: Math.max(outMs, 30_000),
+        inMs,
+        outMs,
+        speed: c.speed,
+        volume: originalVolume,
+        muted: originalVolume <= 0,
+        filterId: lutMap[c.filter] ?? 'none',
+        filterIntensity: 1,
+        grade: null,
+        effects: [],
+        rotate: 0,
+        flipH: false,
+        flipV: false,
+        kenBurns: c.kind === 'image' ? { from: 1, to: 1.07 } : null,
+        transitionOut: transId ? { id: transId, durationMs: c.transition === 'flash' ? 240 : 380 } : null,
+      });
+
+      if (c.kind === 'card' && c.title) {
+        cardOverlays.push({
+          id: `card_txt_${c.id}`,
+          kind: 'text',
+          startMs: cursorMs,
+          endMs: cursorMs + durMs,
+          x: 0.5,
+          y: 0.5,
+          scale: 1,
+          rotation: 0,
+          opacity: 1,
+          text: c.title,
+          style: { color: '#F5F5F7', fontSize: 38, weight: '800', align: 'center', shadow: true },
+        });
+      }
+      cursorMs += durMs;
+    });
+
+    const subOverlays: OverlayModel[] = subtitles.map((s) => ({
+      id: s.id,
+      kind: 'text',
+      startMs: Math.round(s.startSec * 1000),
+      endMs: Math.max(Math.round(s.startSec * 1000) + 400, Math.round(s.endSec * 1000)),
+      x: 0.5,
+      y: 0.84,
+      scale: 1,
+      rotation: 0,
+      opacity: 1,
+      text: s.koSub ? `${s.text}\n${s.koSub}` : s.text,
+      style: {
+        color: s.style === 'kdrama_yellow' ? '#FACC15' : '#FFFFFF',
+        fontSize: s.style === 'editorial' ? 28 : 30,
+        weight: '800',
+        align: 'center',
+        shadow: true,
+      },
+    }));
+
+    const audioTracks: AudioTrackModel[] =
+      sound?.previewUrl && musicVolume > 0
+        ? [
+            {
+              id: `ost_${sound.id}`,
+              kind: 'music',
+              uri: sound.previewUrl,
+              label: `${sound.title} · ${sound.artist}`,
+              startMs: 0,
+              inMs: Math.round((sound.trimStartSec ?? 0) * 1000),
+              sourceDurationMs: Math.round((sound.durationSec ?? 30) * 1000),
+              durationMs: Math.max(1000, cursorMs),
+              volume: musicVolume,
+              fadeInMs: 0,
+              fadeOutMs: 400,
+              loop: true,
+            },
+          ]
+        : [];
+
+    return {
+      ...base,
+      name: dramaTitle ? `${dramaTitle} Cut` : 'Hallyu Cut',
+      ratio: aspect,
+      clips: studioClips,
+      overlays: [...cardOverlays, ...subOverlays],
+      audio: audioTracks,
+      hallyuMeta: {
+        ...(base.hallyuMeta ?? {}),
+        dramaTitle: dramaTitle ?? undefined,
+      },
+    };
+  }, [aspect, clips, dramaTitle, musicVolume, originalVolume, sound, subtitles]);
+
   const runExport = async (target: 'download' | 'short' | 'post') => {
     if (exporting) return;
     setPlaying(false);
     stopPreviewAudio();
     if (Platform.OS !== 'web') {
+      const hasEditsOrMultiClip =
+        clips.length > 1 ||
+        clips.some((c) => c.kind !== 'video' || c.filter !== 'original' || c.speed !== 1) ||
+        subtitles.length > 0;
       const firstMedia = clips.find((c) => c.uri)?.uri;
-      if (target === 'download' || !firstMedia) {
-        toast.show({
-          message: 'Direct MP4 timeline rendering runs in desktop/mobile web browsers. Attaching primary clip & music to composer.',
-          icon: 'information-circle-outline',
-        });
+      if (target === 'download' || !firstMedia || hasEditsOrMultiClip) {
+        startStudioProject(convertCutToStudioProject());
+        haptic.success();
+        router.push('/studio/publish');
+        return;
       }
-      if (firstMedia && target !== 'download') {
-        onFinishToComposer({
-          uri: firstMedia,
-          duration: Math.max(3, Math.round(totalSec)),
-          ostTrack: sound,
-          targetType: target,
-        });
-      }
+      onFinishToComposer({
+        uri: firstMedia,
+        duration: Math.max(3, Math.round(totalSec)),
+        ostTrack: sound,
+        targetType: target,
+      });
       return;
     }
 

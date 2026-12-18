@@ -448,6 +448,7 @@ function adoptPrefs(server: ServerPrefs | null, current: Prefs): Prefs {
     dataSaver: server.data_saver ?? current.dataSaver,
     termsVersion: server.terms_version ?? current.termsVersion,
     feedSnoozes: current.feedSnoozes ?? [],
+    autoUpdate: current.autoUpdate ?? true,
   };
 }
 

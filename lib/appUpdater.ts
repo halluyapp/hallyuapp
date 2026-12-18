@@ -1387,3 +1387,84 @@ export async function downloadAndInstallApk(
     verified.inspection,
   );
 }
+
+/**
+ * Quietly pre-downloads and cryptographically verifies (ZIP magic, size, SHA-256, signing cert,
+ * ABI) a compatible Android APK update in the background so tapping "Install" opens Android's
+ * PackageInstaller immediately with zero wait.
+ */
+export async function preDownloadAndVerifyApk(
+  release: Partial<AppReleaseInfo> & Pick<AppReleaseInfo, 'versionCode' | 'versionName'>,
+  overrideDeviceAbis?: readonly string[],
+): Promise<{
+  status: 'ready' | 'already_cached' | 'failed' | 'incompatible' | 'unsupported_platform';
+  selectedAbi?: SupportedApkAbi;
+  message?: string;
+}> {
+  if (Platform.OS !== 'android') {
+    return { status: 'unsupported_platform' };
+  }
+  const targetDir = getApkStorageDir();
+  if (!targetDir) return { status: 'unsupported_platform' };
+
+  const nativeEnv = overrideDeviceAbis ? null : await resolveAndroidDeviceEnvironment();
+  const deviceAbis =
+    overrideDeviceAbis ??
+    (nativeEnv?.supportedAbis?.length ? nativeEnv.supportedAbis : detectDeviceAbis());
+
+  const selection = selectApkArtifactForAbis(deviceAbis, release);
+  if (!selection.ok) {
+    return { status: 'incompatible', message: selection.message };
+  }
+
+  await ensureApkStorageDir();
+  await pruneOldCachedApks(release.versionCode, selection.abi);
+
+  let verified = await downloadAndVerifySingleCandidate(
+    selection.abi,
+    selection.url,
+    release.perAbi?.[selection.abi]?.fallbackGithubUrl ?? null,
+    release.versionCode,
+    selection.sizeBytes,
+    selection.sha256,
+  );
+
+  let finalAbi: SupportedApkAbi = selection.abi;
+  if (!verified.ok && selection.abi !== 'universal' && verified.reasonCode === 'ABI_INCOMPATIBLE') {
+    const univSel = selectApkArtifactForAbis(['universal'], release);
+    if (univSel.ok) {
+      verified = await downloadAndVerifySingleCandidate(
+        'universal',
+        univSel.url,
+        release.perAbi?.universal?.fallbackGithubUrl ?? null,
+        release.versionCode,
+        univSel.sizeBytes,
+        univSel.sha256,
+      );
+      finalAbi = 'universal';
+    }
+  }
+
+  if (!verified.ok) {
+    return { status: 'failed', selectedAbi: finalAbi, message: verified.message };
+  }
+
+  const vName =
+    release.versionName || `1.0.${Math.max(0, getReleaseTrain(release.versionCode) - 1000)}`;
+  const targetTrain = getReleaseTrain(release.versionCode);
+  const pendingRec: PendingInstallRecord = {
+    targetVersionCode: release.versionCode,
+    targetTrain,
+    targetVersionName: vName,
+    abi: finalAbi,
+    localUri: verified.localUri,
+    startedAt: Date.now(),
+    status: 'not_installed_yet',
+  };
+  await AsyncStorage.setItem(PENDING_INSTALL_STORAGE_KEY, JSON.stringify(pendingRec)).catch(() => {});
+
+  return {
+    status: verified.usedCached ? 'already_cached' : 'ready',
+    selectedAbi: finalAbi,
+  };
+}
