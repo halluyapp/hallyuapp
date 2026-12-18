@@ -10,7 +10,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '../ui';
 import {
-  AWARDS_WORLDS, countdownParts, formatAwardSubtitle, formatLiveVotePct, formatWAT, inferCategoryWorld,
+  AWARDS_WORLDS, countdownParts, formatAwardSubtitle, formatLiveVotePct, formatVoteCount, formatWAT, inferCategoryWorld,
   worldMeta, type AwardsWorldFilter, type CountdownParts,
 } from '../../constants/awards';
 import { fonts, palette, radius, space } from '../../constants/theme';
@@ -165,6 +165,52 @@ export function AnimatedPctNumber({
   return (
     <Text numeric style={[{ fontVariant: ['tabular-nums'] }, style]}>
       {formatLiveVotePct(display)}
+    </Text>
+  );
+}
+
+export function AnimatedVoteCount({
+  value,
+  style,
+}: {
+  value: number;
+  style?: TextStyle | TextStyle[];
+}) {
+  const target = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+  const [display, setDisplay] = useState(target);
+  const currentRef = useRef(target);
+
+  useEffect(() => {
+    const startVal = currentRef.current;
+    if (typeof requestAnimationFrame === 'undefined' || Math.abs(target - startVal) < 1) {
+      currentRef.current = target;
+      setDisplay(target);
+      return;
+    }
+    let raf = 0;
+    const duration = 420;
+    const startedAt = Date.now();
+    const tick = () => {
+      const elapsed = Date.now() - startedAt;
+      const t = Math.min(1, elapsed / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const next = Math.round(startVal + (target - startVal) * eased);
+      currentRef.current = next;
+      setDisplay(next);
+      if (t < 1) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        currentRef.current = target;
+        setDisplay(target);
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target]);
+
+  return (
+    <Text numeric style={[{ fontVariant: ['tabular-nums'] }, style]}>
+      {formatVoteCount(display)}
     </Text>
   );
 }
@@ -584,14 +630,19 @@ export function VoteCelebration({ name, onDone }: { name: string | null; onDone:
   );
 }
 
-export function NomineeTile({ nominee, selected, myPickToday, leading, pct, disabled, onPress, onLongPress, width, index = 0, dimmed }: {
-  nominee: AwardNominee; selected?: boolean; myPickToday?: boolean; leading?: boolean; pct?: number | null;
+export function NomineeTile({ nominee, selected, myPickToday, leading, votes, pct, disabled, onPress, onLongPress, width, index = 0, dimmed }: {
+  nominee: AwardNominee; selected?: boolean; myPickToday?: boolean; leading?: boolean; votes?: number | null; pct?: number | null;
   disabled?: boolean; onPress?: () => void; onLongPress?: () => void; width: number; index?: number; dimmed?: boolean;
 }) {
   const img = awardImageUrl(nominee, width > 200 ? 'w780' : 'w500');
   const h = Math.round(width * 1.5);
   const scaleAnim = useRef(new Animated.Value(selected ? 1.02 : 1)).current;
   const cleanSub = formatAwardSubtitle(nominee.subtitle);
+  const tallyLabel = typeof votes === 'number'
+    ? `, ${formatVoteCount(votes)}`
+    : typeof pct === 'number'
+      ? `, ${formatLiveVotePct(pct)}`
+      : '';
 
   useEffect(() => {
     Animated.spring(scaleAnim, {
@@ -607,7 +658,7 @@ export function NomineeTile({ nominee, selected, myPickToday, leading, pct, disa
     <Animated.View style={{ transform: [{ scale: scaleAnim }], opacity: dimmed ? 0.55 : 1 }}>
       <Pressable onPress={onPress} onLongPress={onLongPress} disabled={disabled || !onPress} accessibilityRole="button"
         accessibilityState={{ selected: Boolean(selected) }}
-        accessibilityLabel={`${nominee.display_name}${cleanSub ? `, ${cleanSub}` : ''}${leading ? ', currently leading' : ''}${typeof pct === 'number' ? `, ${formatLiveVotePct(pct)}` : ''}`}
+        accessibilityLabel={`${nominee.display_name}${cleanSub ? `, ${cleanSub}` : ''}${leading ? ', currently leading' : ''}${tallyLabel}`}
         style={({ pressed }) => [styles.tile, { width, height: h }, selected && styles.tileSelected, myPickToday && styles.tileMine, pressed && { transform: [{ scale: 0.98 }] }]}>
         {img ? <Image source={{ uri: img }} contentFit="cover" transition={250} style={StyleSheet.absoluteFill} /> : <Initial name={nominee.display_name} style={StyleSheet.absoluteFill} />}
         <LinearGradient colors={['rgba(0,0,0,0.42)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.62)', 'rgba(0,0,0,0.96)']} locations={[0, 0.25, 0.58, 1]} style={StyleSheet.absoluteFill} />
@@ -623,10 +674,14 @@ export function NomineeTile({ nominee, selected, myPickToday, leading, pct, disa
         <View style={styles.tileBody}>
           <Text variant="titleSmall" numberOfLines={2} style={{ color: palette.white }}>{nominee.display_name}</Text>
           {cleanSub ? <Text variant="caption" numberOfLines={1} style={{ color: 'rgba(255,255,255,0.72)', fontSize: 11.5 }}>{cleanSub}</Text> : null}
-          {typeof pct === 'number' ? (
+          {typeof votes === 'number' || typeof pct === 'number' ? (
             <View style={{ marginTop: 6 }}>
-              <AnimatedPctBar pct={pct} leading={Boolean(leading)} height={3} />
-              <AnimatedPctNumber value={pct} style={{ fontFamily: fonts.bold, fontSize: 12, color: leading ? GOLD_SOFT : palette.white, marginTop: 3 }} />
+              <AnimatedPctBar pct={typeof pct === 'number' ? pct : (votes && votes > 0 ? 100 : 0)} leading={Boolean(leading)} height={3} />
+              {typeof votes === 'number' ? (
+                <AnimatedVoteCount value={votes} style={{ fontFamily: fonts.bold, fontSize: 12, color: leading ? GOLD_SOFT : palette.white, marginTop: 3 }} />
+              ) : (
+                <AnimatedPctNumber value={pct ?? 0} style={{ fontFamily: fonts.bold, fontSize: 12, color: leading ? GOLD_SOFT : palette.white, marginTop: 3 }} />
+              )}
             </View>
           ) : null}
         </View>

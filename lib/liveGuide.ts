@@ -106,7 +106,7 @@ export const GUIDE_SCREENS: Record<GuideScreenKey, GuideScreenDefinition> = {
         spotlightTarget: 'Official Ballot & 4 Worlds',
         title: 'Welcome to Hallyu Awards 2026',
         typewriterText:
-          'Choose your ballot world, cast one daily vote per category, and unlock the live percentage race immediately.',
+          'Choose your ballot world, cast one daily vote per category, and unlock the live vote count race immediately.',
         highlightBadge: 'OFFICIAL EVENT · 2026',
         accentColor: '#D9B25F',
       },

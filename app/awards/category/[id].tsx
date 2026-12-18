@@ -1,7 +1,7 @@
 /**
  * Award category — the ballot. Responsive portrait nominee grid with world scope preservation,
  * pick → lock-in gold CTA bar, one vote per category per day (server-enforced), and animated
- * 0.001%-precision live vote race unlocked after voting.
+ * live vote-count race unlocked after voting.
  */
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
@@ -13,10 +13,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Skeleton, Text, TopBar } from '../../../components/ui';
 import { AwardsEmpty, shareAwardsUrl } from '../../../components/awards/kit';
 import {
-  AnimatedPctBar, AnimatedPctNumber, Eyebrow, GOLD, GOLD_SOFT, NomineeTile, Reveal, Serif, VoteCelebration,
+  AnimatedPctBar, AnimatedVoteCount, Eyebrow, GOLD, GOLD_SOFT, NomineeTile, Reveal, Serif, VoteCelebration,
 } from '../../../components/awards/event';
 import {
-  AWARDS_WORLDS, categoryPhase, formatWAT, nextUnvotedCategoryInWorld, worldMeta, type AwardsWorldFilter,
+  AWARDS_WORLDS, categoryPhase, formatWAT, nextUnvotedCategoryInWorld, voteBarPct, worldMeta, type AwardsWorldFilter,
 } from '../../../constants/awards';
 import { fonts, palette, radius, space } from '../../../constants/theme';
 import {
@@ -98,10 +98,15 @@ export default function CategoryScreen() {
   const open = phase === 'open' || phase === 'closing_soon';
   const myToday = ballot.today[categoryId] ?? null;
   const votedEver = (ballot.total[categoryId] ?? 0) > 0;
-  const pctById = useMemo(() => {
+  const { votesById, maxVotes } = useMemo(() => {
     const m: Record<string, number> = {};
-    for (const s of standings ?? []) m[s.nominee_id] = Number(s.pct);
-    return m;
+    let max = 0;
+    for (const s of standings ?? []) {
+      const v = Math.max(0, Math.round(Number(s.votes) || 0));
+      m[s.nominee_id] = v;
+      if (v > max) max = v;
+    }
+    return { votesById: m, maxVotes: max };
   }, [standings]);
   const leaderId = standings && standings[0] && standings[0].votes > 0 ? standings[0].nominee_id : leader?.nominee_id ?? null;
   const leaderNominee = nominees.find((n) => n.id === leaderId) ?? null;
@@ -287,7 +292,8 @@ export default function CategoryScreen() {
                 selected={picked === n.id}
                 myPickToday={myToday === n.id}
                 leading={n.id === leaderId}
-                pct={standings ? pctById[n.id] ?? 0 : null}
+                votes={standings ? (votesById[n.id] ?? 0) : null}
+                pct={standings ? voteBarPct(votesById[n.id] ?? 0, maxVotes) : null}
                 onPress={open && !myToday ? () => { haptic.select(); setPicked((p) => (p === n.id ? null : n.id)); } : () => router.push(awardsPaths.nominee(n.id))}
                 onLongPress={() => router.push(awardsPaths.nominee(n.id))}
               />
@@ -298,8 +304,8 @@ export default function CategoryScreen() {
             <View style={styles.locked}>
               <Ionicons name="lock-closed" size={16} color={GOLD} />
               <View style={{ flex: 1 }}>
-                <Text variant="label" style={{ color: palette.white }}>Vote to unlock the live percentages</Text>
-                <Text variant="caption" tone="secondary">Everyone can see who is leading. The full race opens up once your vote is in.</Text>
+                <Text variant="label" style={{ color: palette.white }}>Vote to unlock live vote counts</Text>
+                <Text variant="caption" tone="secondary">Everyone can see who is leading. Live vote counts open up once your vote is in.</Text>
               </View>
             </View>
           ) : null}
@@ -308,20 +314,21 @@ export default function CategoryScreen() {
             <View style={styles.race}>
               <Eyebrow>{phase === 'published' ? 'Final results' : 'The live race'}</Eyebrow>
               {standings.map((s, i) => {
-                const leading = i === 0 && s.votes > 0;
+                const count = Math.max(0, Math.round(Number(s.votes) || 0));
+                const leading = i === 0 && count > 0;
                 return (
                   <View key={s.nominee_id} style={styles.raceRow}>
                     <Text numeric style={[styles.raceRank, leading && { color: GOLD }]}>{String(i + 1).padStart(2, '0')}</Text>
                     <View style={{ flex: 1 }}>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
                         <Text variant="label" numberOfLines={1} style={{ color: palette.white, flex: 1 }}>{s.display_name}</Text>
-                        <AnimatedPctNumber
-                          value={Number(s.pct)}
+                        <AnimatedVoteCount
+                          value={count}
                           style={{ fontFamily: fonts.bold, fontSize: 13, color: leading ? GOLD_SOFT : palette.white }}
                         />
                       </View>
                       <View style={{ marginTop: 6 }}>
-                        <AnimatedPctBar pct={Number(s.pct)} leading={leading} height={5} />
+                        <AnimatedPctBar pct={voteBarPct(count, maxVotes)} leading={leading} height={5} />
                       </View>
                     </View>
                   </View>

@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { AppState as RNAppState, Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { AppState as RNAppState, Linking, Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
 import { Button } from '../../components/ui/Button';
 import { Screen, ScrollScreen } from '../../components/ui/Screen';
 import { Text } from '../../components/ui/Text';
@@ -18,7 +18,14 @@ import {
   openUnknownSourcesSettings,
   type UpdateCheckResult,
 } from '../../lib/appUpdater';
+import {
+  applyWebUpdateReload,
+  checkForWebUpdate,
+  subscribeWebUpdateStatus,
+  type WebUpdateStatus,
+} from '../../lib/autoUpdate';
 import { haptic } from '../../lib/hooks';
+import { useSlice, useStore } from '../../lib/store';
 import {
   ANDROID_RELEASE_SHA256,
   getWebAppBaseUrl,
@@ -43,8 +50,11 @@ function formatSpeed(bytesPerSec: number): string {
 
 export default function AppUpdatesScreen() {
   const toast = useToast();
+  const { dispatch } = useStore();
+  const autoUpdateEnabled = useSlice((s) => s.prefs.autoUpdate !== false);
   const [checking, setChecking] = useState(true);
   const [info, setInfo] = useState<UpdateCheckResult | null>(null);
+  const [webStatus, setWebStatus] = useState<WebUpdateStatus | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [dlSnap, setDlSnap] = useState<DownloadProgressSnapshot | null>(null);
   const [awaitingPermissionInstall, setAwaitingPermissionInstall] = useState(false);
@@ -57,11 +67,19 @@ export default function AppUpdatesScreen() {
   const installedVersion = info?.installedVersion ?? getInstalledVersionLabel();
   const webCommit = (process.env.EXPO_PUBLIC_GIT_SHORT ?? '').trim();
 
+  React.useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    return subscribeWebUpdateStatus(setWebStatus);
+  }, []);
+
   const runCheck = useCallback(
     async (notify = false) => {
       setChecking(true);
       try {
-        const res = await checkForAppUpdate();
+        const [res, webRes] = await Promise.all([
+          checkForAppUpdate(),
+          Platform.OS === 'web' ? checkForWebUpdate() : Promise.resolve(null),
+        ]);
         setInfo(res);
         if (!res.hasUpdate) {
           setLastInstallError(null);
@@ -73,14 +91,23 @@ export default function AppUpdatesScreen() {
         }
         if (notify) {
           haptic.light();
-          toast.show({
-            message: res.hasUpdate
-              ? res.pendingInstall
-                ? `Still on v${res.installedVersion} — downloaded v${res.latest.versionName} is not installed yet`
-                : `New release v${res.latest.versionName} is available`
-              : `Confirmed up to date — running v${res.installedVersion}`,
-            tone: 'success',
-          });
+          if (Platform.OS === 'web' && webRes?.hasUpdate) {
+            toast.show({
+              message: 'A new Hallyu web update is ready',
+              tone: 'success',
+              actionLabel: 'Reload',
+              onAction: () => void applyWebUpdateReload(),
+            });
+          } else {
+            toast.show({
+              message: res.hasUpdate
+                ? res.pendingInstall
+                  ? `Still on v${res.installedVersion} — downloaded v${res.latest.versionName} is not installed yet`
+                  : `New release v${res.latest.versionName} is available`
+                : `Confirmed up to date — running v${res.installedVersion}`,
+              tone: 'success',
+            });
+          }
         }
       } catch {
         if (notify) {
@@ -217,6 +244,46 @@ export default function AppUpdatesScreen() {
             </View>
           </View>
         ) : null}
+
+        {/* Automatic Update Settings Card */}
+        <View style={styles.card}>
+          <View style={styles.autoRow}>
+            <View style={styles.autoIcon}>
+              <Ionicons name="sync-circle-outline" size={22} color={colors.accent} />
+            </View>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text variant="titleSmall">Automatic Updates</Text>
+              <Text variant="caption" tone="secondary">
+                {Platform.OS === 'web'
+                  ? 'Automatically detects new deployments and refreshes smoothly when idle.'
+                  : 'Checks for new releases in the background, pre-downloads & verifies the signed APK, and notifies you for one-tap install.'}
+              </Text>
+            </View>
+            <Switch
+              value={autoUpdateEnabled}
+              onValueChange={(next) => {
+                haptic.select();
+                dispatch({ type: 'prefs', patch: { autoUpdate: next } });
+                toast.show({
+                  message: next ? 'Automatic updates turned on' : 'Automatic updates turned off',
+                  tone: 'success',
+                });
+              }}
+              trackColor={{ false: colors.surface3, true: colors.accent }}
+              thumbColor="#FFFFFF"
+              accessibilityLabel="Toggle automatic updates"
+            />
+          </View>
+
+          {Platform.OS === 'web' && webStatus?.hasUpdate ? (
+            <Button
+              label="Apply New Web Update Now"
+              icon="sparkles-outline"
+              block
+              onPress={() => void applyWebUpdateReload()}
+            />
+          ) : null}
+        </View>
 
         {/* Clear Side-by-Side Status Card */}
         <View
@@ -618,6 +685,19 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.borderSubtle,
     gap: space.x3,
+  },
+  autoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x3,
+  },
+  autoIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(225,29,72,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   badgeRow: {
     flexDirection: 'row',

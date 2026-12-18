@@ -23,6 +23,8 @@ import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { ToastProvider, toast } from '../components/ui/Toast';
 import { colors } from '../constants/theme';
 import { reportError } from '../lib/analytics';
+import { downloadAndInstallApk } from '../lib/appUpdater';
+import { runAndroidAutoUpdateCycle, startWebAutoUpdater } from '../lib/autoUpdate';
 import { nariBackgroundManager } from '../lib/nariBackground';
 import { installBackendAnalyticsSink } from '../lib/api/analyticsSink';
 import { registerCatalogLookup } from '../lib/api/social';
@@ -96,30 +98,6 @@ export default function RootLayout() {
       (id) => getState().importedDramas.find((d) => d.id === id),
       (id) => getState().importedActors.find((a) => a.id === id),
     );
-    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-      if (typeof __DEV__ !== 'undefined' && __DEV__) {
-        navigator.serviceWorker
-          .getRegistrations()
-          .then((regs) => Promise.all(regs.map((r) => r.unregister())))
-          .catch(() => {});
-      } else {
-        const rawBasePath = (process.env.EXPO_PUBLIC_BASE_PATH ?? '').trim().replace(/\/$/, '');
-        const basePath = rawBasePath.startsWith('/') ? rawBasePath : '';
-        const swUrl = `${basePath}/sw.js`;
-        navigator.serviceWorker
-          .register(swUrl, { scope: `${basePath}/`, updateViaCache: 'none' })
-          .then((reg) => {
-            void reg.update().catch(() => {});
-            const onVis = () => {
-              if (document.visibilityState === 'visible') {
-                void reg.update().catch(() => {});
-              }
-            };
-            document.addEventListener('visibilitychange', onVis);
-          })
-          .catch(() => {});
-      }
-    }
   }, []);
 
   // Hide the native splash as soon as fonts settle OR the gate times out — whichever comes first.
@@ -167,6 +145,9 @@ export default function RootLayout() {
               </ErrorBoundary>
               <ErrorBoundary scope="SeasonalMoment" silent>
                 <SeasonalMoment />
+              </ErrorBoundary>
+              <ErrorBoundary scope="AppAutoUpdater" silent>
+                <AppAutoUpdater />
               </ErrorBoundary>
               <Stack
                 screenOptions={{
@@ -307,7 +288,7 @@ function AccountSync() {
         if (prevId) {
           AsyncStorage.setItem(`hallyu.account.v4.${prevId}`, JSON.stringify({ ...getState(), backendSyncedUserId: null })).catch(() => {});
         }
-        const device = { reduceMotion: state.prefs.reduceMotion, trueBlack: state.prefs.trueBlack };
+        const device = { reduceMotion: state.prefs.reduceMotion, trueBlack: state.prefs.trueBlack, autoUpdate: state.prefs.autoUpdate };
         setDownloadScope(null);
         reset(guestState());
         adoptLocal({ type: 'prefs', patch: device });
@@ -336,7 +317,7 @@ function AccountSync() {
     // longer this one. Checked before every store write below.
     const stale = () => myGen !== gen.current || auth.user?.id !== u.id || auth.status !== 'signedIn';
     setDownloadScope(u.id);
-    const device = { reduceMotion: state.prefs.reduceMotion, trueBlack: state.prefs.trueBlack };
+    const device = { reduceMotion: state.prefs.reduceMotion, trueBlack: state.prefs.trueBlack, autoUpdate: state.prefs.autoUpdate };
     const key = `hallyu.account.${u.id}`;
     const snapKey = `hallyu.account.v4.${u.id}`;
     const alreadyHoldingAccount = state.profile.id === u.id;
@@ -418,7 +399,7 @@ function AccountSync() {
         if (myGen === gen.current) inFlight.current = null;
       }
     })();
-  }, [auth.status, auth.user, state.hydrated, state.profile.id, reset, state.prefs.reduceMotion, state.prefs.trueBlack, dispatch]);
+  }, [auth.status, auth.user, state.hydrated, state.profile.id, reset, state.prefs.reduceMotion, state.prefs.trueBlack, state.prefs.autoUpdate, dispatch]);
 
   const [realtimeEpoch, setRealtimeEpoch] = React.useState(0);
 
@@ -708,6 +689,88 @@ function ReminderSync() {
       tapped?.remove();
     };
   }, [hydrated, router]);
+  return null;
+}
+
+/**
+ * Automatic update manager:
+ *  - On Web: watches Service Worker updates + `version.json` and smoothly reloads when idle.
+ *  - On Android: checks for signed updates on launch + foreground, quietly pre-stages & verifies
+ *    the APK in the background, and prompts with a one-tap Install action.
+ */
+function AppAutoUpdater() {
+  const hydrated = useSlice((s) => s.hydrated);
+  const autoUpdateEnabled = useSlice((s) => s.prefs.autoUpdate !== false);
+  const dataSaver = useSlice((s) => Boolean(s.prefs.dataSaver));
+  const router = useRouter();
+  const autoRef = useRef(autoUpdateEnabled);
+  const dataSaverRef = useRef(dataSaver);
+  autoRef.current = autoUpdateEnabled;
+  dataSaverRef.current = dataSaver;
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const isDev = typeof __DEV__ !== 'undefined' && __DEV__;
+    return startWebAutoUpdater({
+      isDev,
+      getAutoUpdateEnabled: () => autoRef.current,
+      notifyUpdating: (onManualAction, autoApplying) => {
+        toast.show({
+          message: autoApplying
+            ? 'Updating Hallyu to the latest version…'
+            : 'A new version of Hallyu is ready',
+          icon: 'rocket',
+          tone: 'success',
+          actionLabel: autoApplying ? undefined : 'Update',
+          onAction: autoApplying ? undefined : onManualAction,
+          duration: autoApplying ? 1200 : 7000,
+        });
+      },
+    });
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !hydrated) return;
+
+    const triggerAndroidCycle = (force = false) => {
+      void runAndroidAutoUpdateCycle({
+        autoUpdateEnabled: autoRef.current,
+        dataSaver: dataSaverRef.current,
+        force,
+        onUpdateReady: (info, cachedReady) => {
+          toast.show({
+            message: cachedReady
+              ? `Hallyu v${info.latest.versionName} verified & ready to install`
+              : `Hallyu v${info.latest.versionName} update is available`,
+            icon: 'rocket',
+            tone: 'success',
+            actionLabel: cachedReady ? 'Install' : 'Update',
+            onAction: () => {
+              if (cachedReady) {
+                void downloadAndInstallApk(info.latest).catch(() => {
+                  router.push('/settings/updates');
+                });
+              } else {
+                router.push('/settings/updates');
+              }
+            },
+            duration: 8000,
+          });
+        },
+      });
+    };
+
+    const bootTimer = setTimeout(() => triggerAndroidCycle(false), 2600);
+    const fg = RNAppState.addEventListener('change', (st) => {
+      if (st === 'active') triggerAndroidCycle(false);
+    });
+
+    return () => {
+      clearTimeout(bootTimer);
+      fg.remove();
+    };
+  }, [hydrated, router]);
+
   return null;
 }
 

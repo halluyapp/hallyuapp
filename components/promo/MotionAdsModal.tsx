@@ -16,6 +16,7 @@ import {
   View,
 } from 'react-native';
 import { colors, fonts, radius, space } from '../../constants/theme';
+import { markAutoUpdateBusy } from '../../lib/autoUpdate';
 import { haptic } from '../../lib/hooks';
 import {
   getPromoAdSpec,
@@ -126,6 +127,11 @@ export function MotionAdsModal({
 
   const currentKey = `${adId}:${cut}:${aspect}`;
   const currentReady = readyDownload?.key === currentKey ? readyDownload : null;
+
+  useEffect(() => {
+    markAutoUpdateBusy('motion-ads-export', exporting);
+    return () => markAutoUpdateBusy('motion-ads-export', false);
+  }, [exporting]);
 
   useEffect(() => {
     stopVoiceover();
@@ -760,7 +766,7 @@ function NativeMotionPreview({
               <View style={{ width: '100%', gap: 6, marginTop: 6 }}>
                 <View style={styles.nativeVoteRow}>
                   <Text style={{ color: '#fff', fontSize: 11, fontFamily: fonts.semibold }}>
-                    Agent Kim Reactivated · {locked ? '41.842%' : 'Ballot Open'}
+                    Agent Kim Reactivated · {locked ? '4,182 votes' : 'Ballot Open'}
                   </Text>
                   <View style={[styles.nativeVotePill, { backgroundColor: locked ? '#22C55E' : '#E8C677' }]}>
                     <Text style={{ color: locked ? '#fff' : '#1A1205', fontSize: 9.5, fontFamily: fonts.extrabold }}>

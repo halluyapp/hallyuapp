@@ -157,6 +157,18 @@ export function formatLiveVotePct(pct: number | null | undefined): string {
   return `${safe.toFixed(3)}%`;
 }
 
+export function formatVoteCount(votes: number | null | undefined): string {
+  const safe = typeof votes === 'number' && Number.isFinite(votes) ? Math.max(0, Math.round(votes)) : 0;
+  return `${safe.toLocaleString()} ${safe === 1 ? 'vote' : 'votes'}`;
+}
+
+export function voteBarPct(votes: number | null | undefined, maxVotes: number | null | undefined): number {
+  const v = typeof votes === 'number' && Number.isFinite(votes) ? Math.max(0, votes) : 0;
+  const max = typeof maxVotes === 'number' && Number.isFinite(maxVotes) ? Math.max(0, maxVotes) : 0;
+  if (v <= 0 || max <= 0) return 0;
+  return Math.min(100, Math.max(4, (v / max) * 100));
+}
+
 export function filterCategoriesByWorld<
   T extends {
     slug?: string | null;

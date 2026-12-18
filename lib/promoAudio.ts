@@ -1765,9 +1765,9 @@ function drawSceneChoreography(
       ctx.fillText('Grand Prize (Daesang)', sx + 16 * pS, sy + 74 * pS);
 
       const ballotRows = [
-        { name: 'Agent Kim Reactivated', meta: 'K-Drama · Leader', pct: 41.842, pick: true },
-        { name: 'Our Unwritten Seoul', meta: 'K-Drama · Runner-up', pct: 34.219, pick: false },
-        { name: '100 Days of Deception', meta: 'K-Drama · Nominee', pct: 23.939, pick: false },
+        { name: 'Agent Kim Reactivated', meta: 'K-Drama · Leader', votes: 4182, ratio: 1.0, pick: true },
+        { name: 'Our Unwritten Seoul', meta: 'K-Drama · Runner-up', votes: 3421, ratio: 0.82, pick: false },
+        { name: '100 Days of Deception', meta: 'K-Drama · Nominee', votes: 2394, ratio: 0.57, pick: false },
       ];
 
       let tileTargetX = sx + sw / 2;
@@ -1797,16 +1797,16 @@ function drawSceneChoreography(
         ctx.fillText(row.meta, sx + 26 * pS, ry + 47 * pS);
 
         if (locked) {
-          const barW = sw - 126 * pS;
+          const barW = sw - 134 * pS;
           ctx.fillStyle = 'rgba(255,255,255,0.12)';
           drawRoundedRect(ctx, sx + 26 * pS, ry + 56 * pS, barW, 8 * pS, 4 * pS);
           ctx.fill();
           ctx.fillStyle = isFav ? '#E8C677' : '#E11D48';
-          drawRoundedRect(ctx, sx + 26 * pS, ry + 56 * pS, Math.max(8, barW * (row.pct / 55) * revealStandings), 8 * pS, 4 * pS);
+          drawRoundedRect(ctx, sx + 26 * pS, ry + 56 * pS, Math.max(8, barW * row.ratio * revealStandings), 8 * pS, 4 * pS);
           ctx.fill();
           ctx.fillStyle = isFav ? '#F3D58C' : 'rgba(255,255,255,0.82)';
-          ctx.font = `700 ${Math.round(10.5 * pS)}px ui-monospace, monospace`;
-          ctx.fillText(`${(row.pct * revealStandings).toFixed(3)}%`, sx + 26 * pS + barW + 8 * pS, ry + 63 * pS);
+          ctx.font = `700 ${Math.round(10 * pS)}px ui-monospace, monospace`;
+          ctx.fillText(`${Math.round(row.votes * revealStandings).toLocaleString()} votes`, sx + 26 * pS + barW + 8 * pS, ry + 63 * pS);
         } else {
           ctx.fillStyle = isFav && selected ? '#E8C677' : 'rgba(255,255,255,0.22)';
           ctx.beginPath();

@@ -311,7 +311,7 @@ export default function AwardsHome() {
             <Eyebrow>How it works</Eyebrow>
             {[
               ['heart-outline', 'One vote per category, every day', 'Your votes refresh at midnight West Africa Time until voting closes.'],
-              ['eye-outline', 'Vote to see the percentages', 'Everyone can see who is leading. The full percentages unlock once you vote in that category.'],
+              ['eye-outline', 'Vote to see the vote counts', 'Everyone can see who is leading. Live vote counts unlock once you vote in that category.'],
               ['shield-checkmark-outline', 'Fair counting', 'Only signed-in members can vote, and every vote is counted on our servers.'],
             ].map(([icon, t, b]) => (
               <View key={t} style={styles.ruleRow}>
