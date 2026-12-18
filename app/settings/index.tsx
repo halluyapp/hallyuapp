@@ -286,7 +286,7 @@ export default function Settings() {
 
       <VideoAccessSheet visible={creatorSheet} onClose={() => setCreatorSheet(false)} />
       <VerificationApplySheet open={verifSheet} onClose={() => setVerifSheet(false)} />
-      <MotionAdsModal visible={adsOpen} onClose={() => setAdsOpen(false)} initialAd="hallyu-app" />
+      <MotionAdsModal visible={adsOpen} onClose={() => setAdsOpen(false)} initialAd="hallyu-brand" />
       <Dialog
         visible={confirmOut}
         title="Sign out?"

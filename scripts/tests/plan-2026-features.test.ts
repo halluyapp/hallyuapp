@@ -11,7 +11,14 @@ import {
   markGuideScreenSeen,
   resolveGuideScreenFromPathname,
 } from '../../lib/liveGuide';
-import { getPromoAdStateAt, PROMO_ADS, promoCanvasDimensions } from '../../lib/promoAds';
+import {
+  getPromoAdSpec,
+  getPromoAdStateAt,
+  normalizePromoAdId,
+  OFFICIAL_2026_NOMINEES_SHOWCASE,
+  PROMO_ADS,
+  promoCanvasDimensions,
+} from '../../lib/promoAds';
 
 test('awardsStorage: normalizes ballot worlds for synced mobile & web persistence', () => {
   assert.equal(normalizeStoredAwardsWorld('K'), 'K');
@@ -57,25 +64,42 @@ test('hallyuCut: timeline duration, clip lookup & clean split invariants hold', 
   assert.equal(split[1].trimEndSec, 4);
 });
 
-test('promoAds: Awards 2026 & World of Entertainment ads declare motion scenes and interactive cue timestamps', () => {
-  for (const adId of ['awards-2026', 'hallyu-app'] as const) {
-    const spec = PROMO_ADS[adId];
-    assert.ok(spec.durationSec >= 15);
-    assert.ok(spec.scenes.length >= 5);
-    for (const s of spec.scenes) {
+test('promoAds: validates Production A & B, 36s/15s/6s cuts, 9:16/16:9/1:1 formats & official 2026 nominees', () => {
+  assert.equal(normalizePromoAdId('hallyu-app'), 'hallyu-brand');
+  assert.equal(normalizePromoAdId('awards-2026'), 'awards-2026');
+
+  assert.ok(OFFICIAL_2026_NOMINEES_SHOWCASE.length >= 5);
+  assert.equal(OFFICIAL_2026_NOMINEES_SHOWCASE[0]?.displayName, 'Agent Kim Reactivated');
+  assert.equal(OFFICIAL_2026_NOMINEES_SHOWCASE[1]?.displayName, '100 Days of Deception');
+
+  for (const adId of ['hallyu-brand', 'awards-2026'] as const) {
+    const full = PROMO_ADS[adId];
+    assert.equal(full.durationSec, 36);
+    assert.equal(full.scenes.length, 6);
+
+    const cut15 = getPromoAdSpec(adId, 'cut15');
+    assert.equal(cut15.durationSec, 15);
+    assert.ok(cut15.scenes.length >= 4);
+
+    const bumper6 = getPromoAdSpec(adId, 'bumper6');
+    assert.equal(bumper6.durationSec, 6);
+    assert.ok(bumper6.scenes.length >= 2);
+
+    for (const s of full.scenes) {
       assert.ok(s.motionMode.length > 3, `${s.id} must declare a motionMode`);
       assert.ok(s.headline.trim().length > 3);
       assert.ok(s.endSec > s.startSec);
     }
-    assert.ok(spec.scenes.some((s) => (s.cueTimesSec?.length ?? 0) > 0), `${adId} must trigger interactive SFX cues`);
-    const mid = getPromoAdStateAt(adId, spec.durationSec * 0.5);
+    assert.ok(full.scenes.some((s) => (s.cueTimesSec?.length ?? 0) > 0), `${adId} must trigger interactive SFX cues`);
+    const mid = getPromoAdStateAt(adId, full.durationSec * 0.5, 'full');
     assert.ok(mid.totalProgress > 0.45 && mid.totalProgress < 0.55);
-    const end = getPromoAdStateAt(adId, spec.durationSec + 5);
-    assert.equal(end.sceneIndex, spec.scenes.length - 1);
+    const end = getPromoAdStateAt(adId, full.durationSec + 5, 'full');
+    assert.equal(end.sceneIndex, full.scenes.length - 1);
     assert.equal(end.totalProgress, 1);
   }
   assert.deepEqual(promoCanvasDimensions('9:16'), { width: 720, height: 1280 });
   assert.deepEqual(promoCanvasDimensions('16:9'), { width: 1280, height: 720 });
+  assert.deepEqual(promoCanvasDimensions('1:1'), { width: 1080, height: 1080 });
 });
 
 test('liveGuide: maps every core route & triggers on signup or >=14d inactivity', () => {
