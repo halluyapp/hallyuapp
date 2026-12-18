@@ -34,6 +34,7 @@ function readGitValue(cmd, fallback = 'unknown') {
 const commitFull = (
   process.env.EXPO_PUBLIC_GIT_COMMIT ||
   process.env.GITHUB_SHA ||
+  process.env.VERCEL_GIT_COMMIT_SHA ||
   readGitValue('git rev-parse HEAD')
 ).trim();
 const commitShort = (
@@ -41,7 +42,8 @@ const commitShort = (
   commitFull.slice(0, 7) ||
   readGitValue('git rev-parse --short HEAD')
 ).trim();
-const appVersion = (process.env.EXPO_PUBLIC_APP_VERSION || '1.0.0').trim();
+const appConfig = JSON.parse(fs.readFileSync(path.resolve('app.json'), 'utf8'));
+const appVersion = (process.env.EXPO_PUBLIC_APP_VERSION || appConfig.expo?.version || 'unknown').trim();
 const builtAt = (process.env.EXPO_PUBLIC_BUILT_AT || new Date().toISOString()).trim();
 const swBuildId = `${commitShort}-${builtAt.replace(/[^0-9A-Za-z]/g, '').slice(0, 14)}`;
 
@@ -94,10 +96,16 @@ html = html
 
 // Stamp `SW_BUILD_ID` inside `dist/sw.js` so every deployed commit triggers clean SW update
 const swPath = path.join(distDir, 'sw.js');
-if (fs.existsSync(swPath)) {
-  const swRaw = fs.readFileSync(swPath, 'utf8');
-  fs.writeFileSync(swPath, swRaw.replace(/__HALLYU_SW_BUILD_ID__/g, swBuildId), 'utf8');
+if (!fs.existsSync(swPath)) {
+  console.error(`Missing service worker ${swPath}`);
+  process.exit(1);
 }
+const swRaw = fs.readFileSync(swPath, 'utf8');
+if (!swRaw.includes('__HALLYU_SW_BUILD_ID__')) {
+  console.error(`Missing service worker build ID placeholder in ${swPath}`);
+  process.exit(1);
+}
+fs.writeFileSync(swPath, swRaw.replace(/__HALLYU_SW_BUILD_ID__/g, swBuildId), 'utf8');
 
 // Ensure manifest start_url / scope / icon paths match root vs subpath deployment cleanly
 const manifestPath = path.join(distDir, 'manifest.json');
