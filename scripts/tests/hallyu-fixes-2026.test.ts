@@ -190,6 +190,12 @@ test('Awards world inference, Romanization cleanup, subtitle formatting, and eli
   assert.equal(inferCategoryWorld({ slug: 'c-best-film', title: 'Best Film (China)', scope: 'C-Movie' }), 'C');
   assert.equal(inferCategoryWorld({ slug: 'c-best-actor-movie', title: 'Best Actor (C-Movie)' }), 'C');
 
+  // Anime world (J)
+  assert.equal(inferCategoryWorld({ slug: 'a-anime-of-the-year', title: 'Anime of the Year', scope: 'Anime' }), 'J');
+  assert.equal(inferCategoryWorld({ slug: 'a-best-film', title: 'Best Anime Film' }), 'J');
+  assert.equal(inferCategoryWorld({ nominees: [{ world: 'J' }, { world: 'J' }] }), 'J');
+  assert.equal(nomineeCrestLabel('J', 2), 'ANIME · #2');
+
   // Live percentage formatting to 0.001% precision
   assert.equal(formatLiveVotePct(42), '42.000%');
   assert.equal(formatLiveVotePct(33.3334), '33.333%');

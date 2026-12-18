@@ -3,8 +3,8 @@
  * pick → lock-in gold CTA bar, one vote per category per day (server-enforced), and animated
  * 0.001%-precision live vote race unlocked after voting.
  */
-import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { Animated, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
@@ -13,10 +13,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Skeleton, Text, TopBar } from '../../../components/ui';
 import { AwardsEmpty, shareAwardsUrl } from '../../../components/awards/kit';
 import {
-  AnimatedPctBar, AnimatedPctNumber, Eyebrow, GOLD, GOLD_SOFT, NomineeTile, Serif,
+  AnimatedPctBar, AnimatedPctNumber, Eyebrow, GOLD, GOLD_SOFT, NomineeTile, Reveal, Serif, VoteCelebration,
 } from '../../../components/awards/event';
 import {
-  categoryPhase, formatWAT, nextUnvotedCategoryInWorld, type AwardsWorldFilter,
+  AWARDS_WORLDS, categoryPhase, formatWAT, nextUnvotedCategoryInWorld, worldMeta, type AwardsWorldFilter,
 } from '../../../constants/awards';
 import { fonts, palette, radius, space } from '../../../constants/theme';
 import {
@@ -27,12 +27,15 @@ import {
 import { useAuth } from '../../../lib/auth';
 import { haptic } from '../../../lib/hooks';
 
-type World = 'all' | 'K' | 'C';
+type World = 'all' | 'K' | 'C' | 'J';
 
 export default function CategoryScreen() {
   const { id, world: worldParam } = useLocalSearchParams<{ id: string; world?: string }>();
   const categoryId = String(id ?? '');
-  const activeScope: AwardsWorldFilter = worldParam === 'K' ? 'K' : worldParam === 'C' ? 'C' : 'all';
+  const activeScope: AwardsWorldFilter = worldParam === 'K' || worldParam === 'C' || worldParam === 'J' ? worldParam : 'all';
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const [celebrate, setCelebrate] = useState<string | null>(null);
+  const endCelebrate = useCallback(() => setCelebrate(null), []);
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -103,7 +106,7 @@ export default function CategoryScreen() {
   const leaderId = standings && standings[0] && standings[0].votes > 0 ? standings[0].nominee_id : leader?.nominee_id ?? null;
   const leaderNominee = nominees.find((n) => n.id === leaderId) ?? null;
   const worlds = useMemo(() => new Set(nominees.map((n) => n.world).filter(Boolean)), [nominees]);
-  const showFilter = worlds.has('K') && worlds.has('C');
+  const showFilter = worlds.size > 1;
   const visible = nominees.filter((n) => world === 'all' || n.world === world);
   const pickedNominee = nominees.find((n) => n.id === picked) ?? null;
 
@@ -111,15 +114,22 @@ export default function CategoryScreen() {
     () => nextUnvotedCategoryInWorld(allCategories, categoryId, ballot.today, activeScope),
     [allCategories, categoryId, ballot.today, activeScope],
   );
-  const otherWorld: 'K' | 'C' | null = activeScope === 'K' ? 'C' : activeScope === 'C' ? 'K' : null;
-  const otherWorldNextId = useMemo(
-    () => (otherWorld ? nextUnvotedCategoryInWorld(allCategories, categoryId, ballot.today, otherWorld) : null),
-    [allCategories, categoryId, ballot.today, otherWorld],
+  const { otherWorld, otherWorldNextId } = useMemo(() => {
+    if (activeScope !== 'K' && activeScope !== 'C' && activeScope !== 'J') return { otherWorld: null, otherWorldNextId: null };
+    const order: ('K' | 'C' | 'J')[] = ['K', 'C', 'J'];
+    const start = order.indexOf(activeScope);
+    for (let i = 1; i < order.length; i++) {
+      const w = order[(start + i) % order.length];
+      const nid = nextUnvotedCategoryInWorld(allCategories, categoryId, ballot.today, w);
+      if (nid) return { otherWorld: w, otherWorldNextId: nid };
+    }
+    return { otherWorld: null, otherWorldNextId: null };
+  }, [allCategories, categoryId, ballot.today, activeScope]
   );
 
   const tierTitle = AWARD_TIERS.find((t) => t.key === category?.tier)?.title ?? 'Hallyu Awards 2026';
-  const scopeTag = activeScope === 'K' ? 'K-World Ballot' : activeScope === 'C' ? 'C-World Ballot' : null;
-  const heroImg = awardImageUrl(leaderNominee ?? nominees[0] ?? null);
+  const scopeTag = activeScope !== 'all' && worldMeta(activeScope) ? `${worldMeta(activeScope)!.short} Ballot` : null;
+  const heroImg = awardImageUrl(leaderNominee ?? nominees[0] ?? null, 'w780');
 
   const maxGridW = Math.min(width, 1120);
   const cols = width >= 960 ? 4 : width >= 640 ? 3 : 2;
@@ -139,6 +149,7 @@ export default function CategoryScreen() {
       });
       if (!res.ok) { router.push('/(auth)/sign-in'); return; }
       haptic.success();
+      setCelebrate(pickedNominee.display_name);
       setFlash({ tone: 'ok', text: `Your vote for ${pickedNominee.display_name} is in.` });
       setPicked(null);
       await load();
@@ -196,11 +207,25 @@ export default function CategoryScreen() {
 
   return (
     <View style={styles.root}>
-      <ScrollView contentContainerStyle={{ paddingBottom: bottomPad }} showsVerticalScrollIndicator={false}>
-        <View style={[styles.hero, { paddingTop: insets.top + 64 }]}>
-          {heroImg ? <Image source={{ uri: heroImg }} contentFit="cover" blurRadius={18} style={[StyleSheet.absoluteFill, { opacity: 0.55 }]} /> : null}
-          <LinearGradient colors={['rgba(138,17,41,0.28)', 'rgba(0,0,0,0.68)', '#000']} locations={[0, 0.45, 1]} style={StyleSheet.absoluteFill} />
-          <View style={styles.heroInner}>
+      <Animated.ScrollView
+        contentContainerStyle={{ paddingBottom: bottomPad }}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true })}
+      >
+        <View style={[styles.hero, { paddingTop: insets.top + (width >= 720 ? 160 : 120) }]}>
+          {heroImg ? (
+            <Animated.View style={[StyleSheet.absoluteFill, {
+              transform: [
+                { translateY: scrollY.interpolate({ inputRange: [-200, 0, 400], outputRange: [-50, 0, 160], extrapolateRight: 'clamp' }) },
+                { scale: scrollY.interpolate({ inputRange: [-200, 0], outputRange: [1.3, 1.04], extrapolate: 'clamp' }) },
+              ],
+            }]}>
+              <Image source={{ uri: heroImg }} contentFit="cover" contentPosition="top" transition={450} style={[StyleSheet.absoluteFill, { opacity: 0.8 }]} />
+            </Animated.View>
+          ) : null}
+          <LinearGradient colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0.15)', 'rgba(0,0,0,0.78)', '#000']} locations={[0, 0.3, 0.7, 1]} style={StyleSheet.absoluteFill} />
+          <Reveal delay={80} style={styles.heroInner}>
             <Eyebrow>{scopeTag ? `${tierTitle} · ${scopeTag}` : tierTitle}</Eyebrow>
             <Serif size={width >= 720 ? 40 : 34} style={{ marginTop: 6 }}>{category.title}</Serif>
             {category.description ? <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.75)', marginTop: 6 }}>{category.description}</Text> : null}
@@ -230,7 +255,7 @@ export default function CategoryScreen() {
                 : phase === 'scheduled' ? `Voting opens ${formatWAT(category.opens_at)}`
                 : 'Voting closed · Winner revealed at the ceremony'}
             </Text>
-          </View>
+          </Reveal>
         </View>
 
         <View style={styles.contentWrap}>
@@ -243,18 +268,20 @@ export default function CategoryScreen() {
 
           {showFilter ? (
             <View style={styles.filter}>
-              {(['all', 'K', 'C'] as World[]).map((w) => (
+              {(['all', ...AWARDS_WORLDS.map((x) => x.key).filter((k) => worlds.has(k))] as World[]).map((w) => (
                 <Pressable key={w} onPress={() => { haptic.select(); setWorld(w); }} style={[styles.chip, world === w && styles.chipOn]} accessibilityRole="button" accessibilityState={{ selected: world === w }}>
-                  <Text variant="label" style={{ color: world === w ? '#1A1205' : palette.white }}>{w === 'all' ? 'All nominees' : w === 'K' ? 'K-Drama' : 'C-Drama'}</Text>
+                  <Text variant="label" style={{ color: world === w ? '#1A1205' : palette.white }}>{w === 'all' ? 'All nominees' : worldMeta(w)?.short ?? w}</Text>
                 </Pressable>
               ))}
             </View>
           ) : null}
 
           <View style={styles.grid}>
-            {visible.map((n) => (
+            {visible.map((n, i) => (
               <NomineeTile
                 key={n.id}
+                index={i}
+                dimmed={!!picked && picked !== n.id}
                 width={col}
                 nominee={n}
                 selected={picked === n.id}
@@ -310,7 +337,7 @@ export default function CategoryScreen() {
             </Text>
           ) : null}
         </View>
-      </ScrollView>
+      </Animated.ScrollView>
 
       <View style={[styles.topBar, { paddingTop: insets.top }]} pointerEvents="box-none">
         <TopBar mode="stack" transparent safeTop={false} title=""
@@ -348,7 +375,7 @@ export default function CategoryScreen() {
                       >
                         <LinearGradient colors={['#FBE3A4', GOLD_SOFT, GOLD, '#B5842E']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
                         <Text variant="button" numberOfLines={1} style={{ color: '#1A1205' }}>
-                          {otherWorld === 'C' ? 'Vote C-World' : 'Vote K-World'}
+                          {`Vote ${worldMeta(otherWorld)?.short ?? 'next'}`}
                         </Text>
                         <Ionicons name="arrow-forward" size={16} color="#1A1205" />
                       </Pressable>
@@ -392,6 +419,7 @@ export default function CategoryScreen() {
           </View>
         </View>
       ) : null}
+      <VoteCelebration name={celebrate} onDone={endCelebrate} />
     </View>
   );
 }

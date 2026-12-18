@@ -79,7 +79,7 @@ export default function CeremonyScreen() {
           <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.75)', textAlign: 'center', marginTop: 6 }}>
             {stage === 'live' ? 'Winners are being revealed right now. Stay on this screen — each envelope opens live.'
               : stage === 'results' ? 'Every envelope is open. These are your Hallyu Awards 2026 winners.'
-              : `${running.length || 33} envelopes. One night. Every winner chosen by fans.`}
+              : `${running.length || 48} envelopes. One night. Every winner chosen by fans.`}
           </Text>
           {stage === 'voting' || stage === 'closing' || stage === 'countdown' ? (
             <View style={{ marginTop: space.x5 }}>

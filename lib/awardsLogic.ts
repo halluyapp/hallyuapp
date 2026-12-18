@@ -62,7 +62,23 @@ export function categoryPhase(
   return 'open';
 }
 
-export type AwardsWorldFilter = 'all' | 'K' | 'C' | 'Global';
+export type AwardsWorld = 'K' | 'C' | 'J' | 'Global';
+export type AwardsWorldFilter = 'all' | AwardsWorld;
+
+/** Display metadata for each ballot world (J = Anime). */
+export const AWARDS_WORLDS: { key: 'K' | 'C' | 'J'; label: string; short: string; badge: string; accent: string }[] = [
+  { key: 'K', label: 'K-Drama & K-Movie', short: 'K-Drama', badge: 'K-DRAMA', accent: '#7CC4FF' },
+  { key: 'C', label: 'C-Drama & Chinese Film', short: 'C-Drama', badge: 'C-DRAMA', accent: '#FF8A8A' },
+  { key: 'J', label: 'Anime', short: 'Anime', badge: 'ANIME', accent: '#C3A6FF' },
+];
+
+export function worldMeta(world?: string | null) {
+  return AWARDS_WORLDS.find((w) => w.key === world) ?? null;
+}
+
+export function parseWorldFilter(raw: unknown): AwardsWorldFilter | null {
+  return raw === 'K' || raw === 'C' || raw === 'J' || raw === 'Global' || raw === 'all' ? raw : null;
+}
 
 export function normalizeRomanizedName(name: string | null | undefined): string {
   if (!name) return '';
@@ -91,7 +107,7 @@ export function inferCategoryWorld(
       }
     | null
     | undefined,
-): 'K' | 'C' | 'Global' {
+): AwardsWorld {
   if (!category) return 'Global';
   const slug = (category.slug ?? '').toLowerCase();
   const title = (category.title ?? '').toLowerCase();
@@ -99,6 +115,14 @@ export function inferCategoryWorld(
 
   if (slug.startsWith('fans-choice') || slug.includes('fans-choice') || title.includes("fans' choice")) {
     return 'Global';
+  }
+  if (
+    slug.startsWith('a-') ||
+    slug.startsWith('anime-') ||
+    /\banime\b/i.test(scope) ||
+    /\banime\b/i.test(title)
+  ) {
+    return 'J';
   }
   if (
     slug.startsWith('k-') ||
@@ -120,7 +144,7 @@ export function inferCategoryWorld(
   const worlds = new Set(
     (category.nominees ?? [])
       .map((n) => n?.world)
-      .filter((w): w is 'K' | 'C' | 'Global' => w === 'K' || w === 'C' || w === 'Global'),
+      .filter((w): w is AwardsWorld => w === 'K' || w === 'C' || w === 'J' || w === 'Global'),
   );
   if (worlds.size === 1) {
     return Array.from(worlds)[0] ?? 'Global';
@@ -228,7 +252,9 @@ export function nomineeCrestLabel(world?: string | null, rank?: number | null): 
       ? 'K-DRAMA'
       : world === 'C'
         ? 'C-DRAMA'
-        : world === 'Global'
+        : world === 'J'
+          ? 'ANIME'
+          : world === 'Global'
           ? 'GLOBAL'
           : world?.trim()
             ? world.trim().toUpperCase()

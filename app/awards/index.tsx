@@ -3,8 +3,8 @@
  * explicit world-choice ballot gating, categories grouped by tier as responsive desktop grids or
  * mobile poster rails, the ceremony card and the Hall of Fame.
  */
-import React, { useCallback, useMemo, useState } from 'react';
-import { Modal, Pressable, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { Animated, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,12 +13,12 @@ import { Image } from 'expo-image';
 import { Skeleton, Text, TopBar } from '../../components/ui';
 import { AwardsEmpty, shareAwardsUrl } from '../../components/awards/kit';
 import {
-  BallotProgress, CategoryPosterCard, EventHero, Eyebrow, GOLD, GOLD_SOFT, SectionTitle, Serif, StageTimeline,
+  BallotProgress, CategoryPosterCard, EventHero, Eyebrow, GOLD, GOLD_SOFT, Reveal, SectionTitle, Serif, StageTimeline, WorldSwitcher,
 } from '../../components/awards/event';
 import {
-  filterCategoriesByWorld, formatWAT, type AwardsWorldFilter,
+  AWARDS_WORLDS, filterCategoriesByWorld, formatWAT, parseWorldFilter, worldMeta, type AwardsWorldFilter,
 } from '../../constants/awards';
-import { fonts, palette, radius, space } from '../../constants/theme';
+import { palette, radius, space } from '../../constants/theme';
 import {
   AWARD_TIERS, awardImageUrl, awardsPaths, awardsShareUrl, eventStage, fetchAwardsEvent, fetchMyBallot,
   type AwardsEvent, type MyBallot,
@@ -32,8 +32,8 @@ const WORLD_STORAGE_KEY = 'hallyu_awards_2026_world';
 function readStoredWorld(): AwardsWorldFilter | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage?.getItem(WORLD_STORAGE_KEY);
-    if (raw === 'K' || raw === 'C' || raw === 'all') return raw;
+    const raw = parseWorldFilter(window.localStorage?.getItem(WORLD_STORAGE_KEY));
+    if (raw && raw !== 'Global') return raw;
   } catch {}
   return null;
 }
@@ -55,6 +55,7 @@ export default function AwardsHome() {
   const [worldFilter, setWorldFilter] = useState<AwardsWorldFilter>(() => readStoredWorld() ?? 'all');
   const [worldChoiceSet, setWorldChoiceSet] = useState<boolean>(() => readStoredWorld() !== null);
   const [chooseWorldOpen, setChooseWorldOpen] = useState(false);
+  const scrollY = useRef(new Animated.Value(0)).current;
 
   const load = useCallback(async () => {
     try {
@@ -76,9 +77,19 @@ export default function AwardsHome() {
   const edition = event?.edition ?? null;
   const stage = eventStage(edition);
   const categories = useMemo(() => event?.categories ?? [], [event]);
-  const kCategories = useMemo(() => filterCategoriesByWorld(categories, 'K'), [categories]);
-  const cCategories = useMemo(() => filterCategoriesByWorld(categories, 'C'), [categories]);
-  const gCategories = useMemo(() => filterCategoriesByWorld(categories, 'Global'), [categories]);
+  const worldCounts = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const w of ['K', 'C', 'J', 'Global'] as const) m[w] = filterCategoriesByWorld(categories, w).length;
+    return m;
+  }, [categories]);
+  const worldBackdrops = useMemo(() => {
+    const m: Record<string, string | null> = {};
+    for (const w of AWARDS_WORLDS) {
+      const first = filterCategoriesByWorld(categories, w.key)[0];
+      m[w.key] = first ? awardImageUrl(first.nominees[0] ?? null, 'w342') : null;
+    }
+    return m;
+  }, [categories]);
   const filteredCategories = useMemo(
     () => filterCategoriesByWorld(categories, worldFilter),
     [categories, worldFilter],
@@ -92,14 +103,14 @@ export default function AwardsHome() {
   const votedToday = activeBallotCategories.filter((c) => ballot.today[c.id]).length;
   const nextUnvoted = activeBallotCategories.find((c) => !ballot.today[c.id] && c.status === 'open');
   const winnersList = useMemo(() => categories.filter((c) => event?.winners[c.id]), [categories, event]);
-  const categoryCount = categories.length || 33;
+  const categoryCount = categories.length || 48;
 
   const isDesktopGrid = width >= 720;
   const gridCols = width >= 1080 ? 3 : 2;
   const containerW = Math.min(width, 1180);
   const gridCardW = Math.floor((containerW - space.x4 * 2 - space.x4 * (gridCols - 1)) / gridCols);
   const railCardW = Math.min(280, Math.round(width * 0.68));
-  const activeWorldLabel = worldFilter === 'K' ? 'K-Drama & K-Movie' : worldFilter === 'C' ? 'C-Drama & C-Movie' : 'Both Worlds';
+  const activeWorldLabel = worldMeta(worldFilter)?.label ?? 'All Worlds';
 
   const selectVotingWorld = useCallback(
     (world: AwardsWorldFilter, navigateToFirst = true) => {
@@ -132,17 +143,14 @@ export default function AwardsHome() {
     return { label: 'All done today · Share your ballot', go: () => void shareAwardsUrl(awardsShareUrl(awardsPaths.home()), 'I just voted in the Hallyu Awards 2026. Vote for your favorites!') };
   })();
 
-  const filterOptions = useMemo(() => {
-    const opts: [AwardsWorldFilter, string][] = [
-      ['all', `All (${categories.length || 33})`],
-      ['K', `K-Drama & Film (${kCategories.length})`],
-      ['C', `C-Drama & Film (${cCategories.length})`],
-    ];
-    if (gCategories.length > 0) {
-      opts.push(['Global', `Fans' Choice (${gCategories.length})`]);
+  const changeWorld = useCallback((key: AwardsWorldFilter) => {
+    haptic.select();
+    setWorldFilter(key);
+    setWorldChoiceSet(true);
+    if (typeof window !== 'undefined') {
+      try { window.localStorage?.setItem(WORLD_STORAGE_KEY, key); } catch {}
     }
-    return opts;
-  }, [categories.length, kCategories.length, cCategories.length, gCategories.length]);
+  }, []);
 
   if (loading && !event) {
     return (
@@ -159,10 +167,12 @@ export default function AwardsHome() {
 
   return (
     <View style={styles.root}>
-      <ScrollView
+      <Animated.ScrollView
         contentContainerStyle={{ paddingBottom: insets.bottom + space.x8 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} tintColor={GOLD} />}
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true })}
       >
         <EventHero
           edition={edition}
@@ -173,6 +183,8 @@ export default function AwardsHome() {
           secondaryLabel="Share the event"
           onSecondary={() => void shareAwardsUrl(awardsShareUrl(awardsPaths.home()), 'The Hallyu Awards 2026 are live — fans decide the winners. Vote now:')}
           topInset={insets.top}
+          scrollY={scrollY}
+          awardCount={categoryCount}
         />
 
         <View style={styles.container}>
@@ -210,40 +222,13 @@ export default function AwardsHome() {
           ) : null}
 
           {categories.length > 0 ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.worldFilterRow}
-            >
-              {filterOptions.map(([key, label]) => {
-                const active = worldFilter === key;
-                return (
-                  <Pressable
-                    key={key}
-                    onPress={() => {
-                      haptic.select();
-                      setWorldFilter(key);
-                      setWorldChoiceSet(true);
-                      if (typeof window !== 'undefined') {
-                        try {
-                          window.localStorage?.setItem(WORLD_STORAGE_KEY, key);
-                        } catch {}
-                      }
-                    }}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    style={[styles.worldChip, active && styles.worldChipActive]}
-                  >
-                    <Text
-                      variant="label"
-                      style={{ color: active ? '#1A1205' : palette.white, fontFamily: active ? fonts.bold : fonts.medium }}
-                    >
-                      {label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
+            <WorldSwitcher
+              value={worldFilter}
+              onChange={changeWorld}
+              counts={worldCounts}
+              backdrops={worldBackdrops}
+              totalCount={categories.length}
+            />
           ) : null}
 
           {stage === 'results' || winnersList.length > 0 ? (
@@ -281,9 +266,10 @@ export default function AwardsHome() {
                 />
                 {isDesktopGrid ? (
                   <View style={styles.posterGrid}>
-                    {list.map((c) => (
+                    {list.map((c, i) => (
                       <CategoryPosterCard
                         key={c.id}
+                        index={i}
                         width={gridCardW}
                         category={c}
                         leader={event?.leaders[c.id]}
@@ -301,9 +287,10 @@ export default function AwardsHome() {
                     decelerationRate="fast"
                     snapToInterval={railCardW + space.x3}
                   >
-                    {list.map((c) => (
+                    {list.map((c, i) => (
                       <CategoryPosterCard
                         key={c.id}
+                        index={i}
                         width={railCardW}
                         category={c}
                         leader={event?.leaders[c.id]}
@@ -317,6 +304,12 @@ export default function AwardsHome() {
               </View>
             );
           })}
+
+          {edition && filteredCategories.length === 0 && categories.length > 0 ? (
+            <View style={{ padding: space.x4 }}>
+              <AwardsEmpty title="No awards in this world yet" body="Pick another world above to see its nominees." />
+            </View>
+          ) : null}
 
           {edition ? (
             <Pressable onPress={() => router.push(awardsPaths.ceremony())} style={styles.ceremony} accessibilityRole="button">
@@ -367,7 +360,7 @@ export default function AwardsHome() {
             ) : null}
           </View>
         </View>
-      </ScrollView>
+      </Animated.ScrollView>
 
       <View style={[styles.floatingBar, { top: 0, paddingTop: insets.top }]} pointerEvents="box-none">
         <TopBar mode="stack" transparent safeTop={false} title="" />
@@ -381,7 +374,7 @@ export default function AwardsHome() {
       >
         <View style={styles.modalOverlay}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setChooseWorldOpen(false)} accessibilityLabel="Close voting world modal" />
-          <View style={styles.modalCard}>
+          <Reveal distance={28} style={styles.modalCard}>
             <LinearGradient colors={['#24080E', '#121215', '#0B0B0D']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
             <View style={styles.modalHead}>
               <View style={{ flex: 1 }}>
@@ -404,25 +397,18 @@ export default function AwardsHome() {
             <View style={{ gap: space.x3, marginTop: space.x4 }}>
               {(
                 [
-                  {
-                    world: 'K' as AwardsWorldFilter,
-                    title: 'K-Drama & K-Movie',
-                    desc: `${kCategories.length} categories · Daesang, Best Drama, Acting, Craft & K-Movie`,
-                    icon: 'sparkles' as const,
-                    accent: '#7CC4FF',
-                  },
-                  {
-                    world: 'C' as AwardsWorldFilter,
-                    title: 'C-Drama & C-Movie',
-                    desc: `${cCategories.length} categories · Grand Prix, Best TV Series, Acting, Craft & C-Movie`,
-                    icon: 'flame' as const,
-                    accent: '#FF8A8A',
-                  },
+                  ...AWARDS_WORLDS.filter((w) => (worldCounts[w.key] ?? 0) > 0).map((w) => ({
+                    world: w.key as AwardsWorldFilter,
+                    title: w.label,
+                    desc: `${worldCounts[w.key]} categories`,
+                    icon: (w.key === 'K' ? 'sparkles' : w.key === 'C' ? 'flame' : 'planet') as keyof typeof Ionicons.glyphMap,
+                    accent: w.accent,
+                  })),
                   {
                     world: 'all' as AwardsWorldFilter,
-                    title: 'Both Worlds',
-                    desc: `All ${categoryCount} categories · Vote across K-World & C-World`,
-                    icon: 'trophy' as const,
+                    title: 'Every World',
+                    desc: `All ${categoryCount} categories · K-Drama, C-Drama & Anime`,
+                    icon: 'trophy' as keyof typeof Ionicons.glyphMap,
                     accent: GOLD_SOFT,
                   },
                 ]
@@ -452,7 +438,7 @@ export default function AwardsHome() {
                 );
               })}
             </View>
-          </View>
+          </Reveal>
         </View>
       </Modal>
     </View>

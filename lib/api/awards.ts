@@ -49,7 +49,7 @@ export interface AwardNominee {
   display_name: string; subtitle: string | null; editorial: string | null;
   tmdb_id: number | null; tmdb_media_type: 'tv' | 'movie' | 'person' | null;
   image_path: string | null; sort: number; external_ref: string | null; archived: boolean;
-  world?: 'K' | 'C' | 'Global' | null;
+  world?: 'K' | 'C' | 'J' | 'Global' | null;
 }
 export interface AwardStanding {
   nominee_id: string; display_name: string; votes: number; pct: number;
@@ -73,12 +73,12 @@ export class AwardsError extends Error {
 /** Built-in poster/profile URL with graceful null when nothing is available (spec §12). */
 export function awardImageUrl(n: {
   image_path?: string | null; tmdb_id?: number | null; tmdb_media_type?: string | null;
-} | null | undefined): string | null {
+} | null | undefined, size: 'w342' | 'w500' | 'w780' = 'w500'): string | null {
   if (!n) return null;
   if (n.image_path) {
     if (/^https?:\/\//.test(n.image_path)) return n.image_path;
     if (n.tmdb_id && n.tmdb_media_type) {
-      return `${TMDB_IMG}/w342${n.image_path.startsWith('/') ? '' : '/'}${n.image_path}`;
+      return `${TMDB_IMG}/${size}${n.image_path.startsWith('/') ? '' : '/'}${n.image_path}`;
     }
     return n.image_path;
   }
@@ -175,6 +175,10 @@ import {
   nomineeCrestLabel,
   normalizeRomanizedName,
   type AwardsWorldFilter,
+  AWARDS_WORLDS,
+  worldMeta,
+  parseWorldFilter,
+  type AwardsWorld,
 } from '../../constants/awards';
 
 export {
@@ -188,6 +192,10 @@ export {
   nomineeCrestLabel,
   normalizeRomanizedName,
   type AwardsWorldFilter,
+  AWARDS_WORLDS,
+  worldMeta,
+  parseWorldFilter,
+  type AwardsWorld,
 };
 
 function sanitizeNominees(raw: AwardNominee[]): AwardNominee[] {
