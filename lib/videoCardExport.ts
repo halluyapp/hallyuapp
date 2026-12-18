@@ -6,6 +6,7 @@
  * optional OST / drama strip, timestamp, engagement stats, and HALLYU watermark) and exports
  * a downloadable `.mp4` or `.webm` video file on Web.
  */
+import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { clampTrimWindow, formatTrackDuration, type OstTrack } from './api/ost';
 import { computeAudioPlaybackPlan, type AudioPlaybackPlan } from './audioPlaybackPlan';
 import type { Post } from './model';
@@ -319,6 +320,75 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+type VideoWithVfc = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: () => void) => number;
+  cancelVideoFrameCallback?: (id: number) => void;
+};
+
+async function waitDecodedVideoFrame(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState < 2) return;
+  const vfc = (video as VideoWithVfc).requestVideoFrameCallback;
+  if (typeof vfc === 'function') {
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let cbId = 0;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (cbId && typeof (video as VideoWithVfc).cancelVideoFrameCallback === 'function') {
+          try {
+            (video as VideoWithVfc).cancelVideoFrameCallback!(cbId);
+          } catch {
+            /* ignore */
+          }
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, 90);
+      try {
+        cbId = vfc.call(video, finish);
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 16);
+  });
+}
+
+async function seekVideoReady(video: HTMLVideoElement, targetSec: number, forceWait = false): Promise<void> {
+  if (!Number.isFinite(targetSec) || video.readyState < 1) return;
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : targetSec + 1;
+  const clamped = Math.max(0, Math.min(Math.max(0, dur - 0.02), targetSec));
+  if (Math.abs(video.currentTime - clamped) <= 0.015) {
+    if (forceWait) await waitDecodedVideoFrame(video);
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeEventListener('seeked', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 320);
+    video.addEventListener('seeked', finish, { once: true });
+    try {
+      video.currentTime = clamped;
+    } catch {
+      finish();
+    }
+  });
+  await waitDecodedVideoFrame(video);
+}
+
 export interface VideoExportResult {
   mode: 'branded_video' | 'direct_video';
   ext: 'mp4' | 'webm';
@@ -561,6 +631,185 @@ export async function exportBrandedPostVideoWeb(
     bgCtx.arc(layout.width - layout.pad - 4, layout.footerY + 28, 4.5, 0, Math.PI * 2);
     bgCtx.fill();
 
+    // Try fast hardware-accelerated WebCodecs MP4 pipeline first (eliminates blank/skipped frames & 1x wait)
+    const hasWebCodecs =
+      typeof VideoEncoder !== 'undefined' &&
+      typeof AudioEncoder !== 'undefined' &&
+      typeof VideoFrame !== 'undefined' &&
+      typeof AudioData !== 'undefined';
+
+    if (hasWebCodecs) {
+      try {
+        const fps = 30;
+        let chosenVideo: string | null = null;
+        for (const vc of ['avc1.4d002a', 'avc1.4d001f', 'avc1.42001f']) {
+          const sup = await VideoEncoder.isConfigSupported({
+            codec: vc,
+            width: layout.width,
+            height: layout.height,
+            bitrate: 3_600_000,
+            framerate: fps,
+          }).catch(() => ({ supported: false }));
+          if (sup.supported) {
+            chosenVideo = vc;
+            break;
+          }
+        }
+
+        const OfflineCtx =
+          typeof OfflineAudioContext !== 'undefined'
+            ? OfflineAudioContext
+            : (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+
+        if (chosenVideo && OfflineCtx) {
+          const sampleRate = 48_000;
+          let audioBuf: AudioBuffer | null = null;
+          try {
+            const resp = await fetch(payload.videoUri, { mode: 'cors', signal: payload.signal });
+            if (resp.ok) {
+              const raw = await resp.arrayBuffer();
+              const tmpCtx = new OfflineCtx(2, Math.max(sampleRate, Math.ceil(duration * sampleRate)), sampleRate);
+              const decoded = await tmpCtx.decodeAudioData(raw).catch(() => null);
+              if (decoded) {
+                const off = new OfflineCtx(2, Math.max(sampleRate, Math.ceil(duration * sampleRate)), sampleRate);
+                const src = off.createBufferSource();
+                src.buffer = decoded;
+                src.connect(off.destination);
+                src.start(0);
+                audioBuf = await off.startRendering();
+              } else {
+                audioBuf = await tmpCtx.startRendering();
+              }
+            }
+          } catch {
+            audioBuf = null;
+          }
+
+          if (audioBuf) {
+            const aSup = await AudioEncoder.isConfigSupported({
+              codec: 'mp4a.40.2',
+              sampleRate: audioBuf.sampleRate,
+              numberOfChannels: 2,
+              bitrate: 128_000,
+            }).catch(() => ({ supported: false }));
+
+            if (aSup.supported) {
+              const target = new ArrayBufferTarget();
+              const muxer = new Muxer({
+                target,
+                video: { codec: 'avc', width: layout.width, height: layout.height },
+                audio: { codec: 'aac', sampleRate: audioBuf.sampleRate, numberOfChannels: 2 },
+                fastStart: 'in-memory',
+              });
+
+              let encodeErr: Error | null = null;
+              const vEnc = new VideoEncoder({
+                output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+                error: (e) => {
+                  encodeErr = e instanceof Error ? e : new Error(String(e));
+                },
+              });
+              const aEnc = new AudioEncoder({
+                output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+                error: (e) => {
+                  encodeErr = e instanceof Error ? e : new Error(String(e));
+                },
+              });
+
+              vEnc.configure({
+                codec: chosenVideo,
+                width: layout.width,
+                height: layout.height,
+                bitrate: 3_600_000,
+                framerate: fps,
+              });
+              aEnc.configure({
+                codec: 'mp4a.40.2',
+                sampleRate: audioBuf.sampleRate,
+                numberOfChannels: 2,
+                bitrate: 128_000,
+              });
+
+              const ch0 = audioBuf.getChannelData(0);
+              const ch1 = audioBuf.numberOfChannels > 1 ? audioBuf.getChannelData(1) : ch0;
+              const chunkFrames = 1024;
+              for (let off = 0; off < audioBuf.length; off += chunkFrames) {
+                if (payload.signal?.aborted) throw new Error('ABORTED');
+                const frames = Math.min(chunkFrames, audioBuf.length - off);
+                const planar = new Float32Array(frames * 2);
+                planar.set(ch0.subarray(off, off + frames), 0);
+                planar.set(ch1.subarray(off, off + frames), frames);
+                const ad = new AudioData({
+                  format: 'f32-planar',
+                  sampleRate: audioBuf.sampleRate,
+                  numberOfFrames: frames,
+                  numberOfChannels: 2,
+                  timestamp: Math.round((off / audioBuf.sampleRate) * 1_000_000),
+                  data: planar,
+                });
+                aEnc.encode(ad);
+                ad.close();
+                if (aEnc.encodeQueueSize > 16) await new Promise<void>((r) => setTimeout(r, 4));
+              }
+
+              const paintBrandedFrame = () => {
+                ctx.drawImage(staticBg, 0, 0);
+                const { x, y, w, h } = layout.videoRect;
+                ctx.save();
+                drawRoundedRectPath(ctx, x, y, w, h, 16);
+                ctx.clip();
+                ctx.fillStyle = '#000000';
+                ctx.fillRect(x, y, w, h);
+                drawCoverImage(ctx, video, natW, natH, x, y, w, h);
+                ctx.restore();
+                ctx.strokeStyle = theme.border;
+                ctx.lineWidth = 1.5;
+                drawRoundedRectPath(ctx, x, y, w, h, 16);
+                ctx.stroke();
+              };
+
+              const frameCount = Math.max(1, Math.ceil(duration * fps));
+              const durUs = Math.round(1_000_000 / fps);
+              for (let i = 0; i < frameCount; i++) {
+                if (payload.signal?.aborted) {
+                  vEnc.close();
+                  aEnc.close();
+                  throw new Error('ABORTED');
+                }
+                if (encodeErr) throw encodeErr;
+                await seekVideoReady(video, Math.min(duration, i / fps), i === 0);
+                paintBrandedFrame();
+                const vf = new VideoFrame(canvas, { timestamp: i * durUs, duration: durUs });
+                vEnc.encode(vf, { keyFrame: i === 0 || i % (fps * 2) === 0 });
+                vf.close();
+                if (i % 4 === 0 || vEnc.encodeQueueSize > 8) {
+                  payload.onProgress?.(Math.min(96, Math.max(3, Math.round(((i + 1) / frameCount) * 95))));
+                  await new Promise<void>((r) => setTimeout(r, vEnc.encodeQueueSize > 8 ? 8 : 0));
+                }
+              }
+
+              await vEnc.flush();
+              await aEnc.flush();
+              vEnc.close();
+              aEnc.close();
+              if (encodeErr) throw encodeErr;
+              muxer.finalize();
+
+              const blob = new Blob([target.buffer], { type: 'video/mp4' });
+              if (blob.size > 0) {
+                payload.onProgress?.(100);
+                triggerBrowserDownload(blob, `${payload.filenameStem}.mp4`);
+                return { mode: 'branded_video', ext: 'mp4' };
+              }
+            }
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message === 'ABORTED') throw err;
+        // Fall through cleanly to MediaRecorder pipeline
+      }
+    }
+
     // 3. Wire canvas video stream + original video audio stream into MediaRecorder
     const canvasStream = canvas.captureStream(30);
     const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
@@ -612,8 +861,8 @@ export async function exportBrandedPostVideoWeb(
       ctx.stroke();
     };
 
-    // Draw initial frame before recording starts
-    video.currentTime = 0;
+    // Wait for frame 0 to seek and decode before starting MediaRecorder
+    await seekVideoReady(video, 0, true);
     drawFrame();
 
     const recordingDone = new Promise<Blob>((resolve, reject) => {
@@ -1371,5 +1620,299 @@ export async function exportBrandedAudioPostVideoWeb(
     throw err;
   } finally {
     cleanup();
+  }
+}
+
+export interface ImageCardPayload {
+  authorName: string;
+  authorHandle: string;
+  authorAvatarUrl?: string | null;
+  verified?: boolean;
+  rating?: number | null;
+  heading?: string | null;
+  body?: string | null;
+  photos?: string[];
+  posterUri?: string | null;
+  ost?: Pick<OstTrack, 'title' | 'artist' | 'artworkUrl' | 'durationSec'> | null;
+  poll?: { question: string; options: { label: string; pct: number }[]; totalVotes: number } | null;
+  dramaLabel?: string | null;
+  dateLabel: string;
+  statsLabel?: string | null;
+  filenameStem: string;
+  theme: VideoCardThemePalette;
+}
+
+/**
+ * Fast, X-style 2× Canvas PNG renderer for image/text/poll/OST post cards on Web.
+ * Avoids DOM-cloning overhead & CORS image stripping from html2canvas and completes in milliseconds.
+ */
+export async function exportBrandedImagePostWeb(payload: ImageCardPayload): Promise<void> {
+  if (typeof document === 'undefined') throw new Error('Canvas unavailable.');
+  const photos = (payload.photos ?? []).slice(0, 4);
+  const mediaPhotos = photos.length > 0 ? photos : payload.posterUri ? [payload.posterUri] : [];
+  const scale = 2;
+
+  const width = 640;
+  const pad = 40;
+  const contentWidth = width - pad * 2;
+  let y = pad + 68;
+
+  const heading = (payload.heading ?? '').trim();
+  const headingLines = heading ? wrapCanvasLines(heading, Math.floor(contentWidth / 14)) : [];
+  const headingY = y;
+  if (headingLines.length > 0) y += headingLines.length * 32 + 12;
+
+  const body = (payload.body ?? '').trim();
+  const isLong = body.length > 550;
+  const bodyFontSize = isLong ? 18 : 21;
+  const bodyLineHeight = isLong ? 27 : 31;
+  const bodyLines = body ? wrapCanvasLines(body, Math.floor(contentWidth / (bodyFontSize * 0.56))) : [];
+  const bodyY = y;
+  if (bodyLines.length > 0) y += bodyLines.length * bodyLineHeight + 18;
+
+  let ostRect: { x: number; y: number; w: number; h: number } | null = null;
+  if (payload.ost) {
+    ostRect = { x: pad, y, w: contentWidth, h: 66 };
+    y += ostRect.h + 14;
+  }
+
+  const photoRects: { x: number; y: number; w: number; h: number }[] = [];
+  if (mediaPhotos.length === 1) {
+    const h = Math.round(contentWidth * 0.62);
+    photoRects.push({ x: pad, y, w: contentWidth, h });
+    y += h + 16;
+  } else if (mediaPhotos.length > 1) {
+    const gap = 8;
+    const tw = Math.floor((contentWidth - gap) / 2);
+    const th = Math.round(tw * 0.72);
+    const rows = Math.ceil(mediaPhotos.length / 2);
+    for (let i = 0; i < mediaPhotos.length; i++) {
+      photoRects.push({
+        x: pad + (i % 2) * (tw + gap),
+        y: y + Math.floor(i / 2) * (th + gap),
+        w: tw,
+        h: th,
+      });
+    }
+    y += rows * th + (rows - 1) * gap + 16;
+  }
+
+  let pollRect: { x: number; y: number; w: number; h: number } | null = null;
+  if (payload.poll && payload.poll.options.length > 0) {
+    const count = Math.min(4, payload.poll.options.length);
+    pollRect = { x: pad, y, w: contentWidth, h: 50 + count * 30 };
+    y += pollRect.h + 14;
+  }
+
+  let dramaY: number | null = null;
+  if (payload.dramaLabel) {
+    dramaY = y;
+    y += 52;
+  }
+
+  const footerY = y + 8;
+  const totalHeight = footerY + 56 + pad;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width * scale;
+  canvas.height = totalHeight * scale;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D unavailable.');
+  ctx.scale(scale, scale);
+
+  const [avatarImg, ostArtImg, ...photoImgs] = await Promise.all([
+    payload.authorAvatarUrl ? loadCorsImage(payload.authorAvatarUrl) : Promise.resolve(null),
+    payload.ost?.artworkUrl ? loadCorsImage(payload.ost.artworkUrl) : Promise.resolve(null),
+    ...mediaPhotos.map((u) => loadCorsImage(u)),
+  ]);
+
+  const { theme } = payload;
+  const grad = ctx.createLinearGradient(0, 0, width, totalHeight);
+  grad.addColorStop(0, theme.gradient[0]);
+  grad.addColorStop(0.5, theme.gradient[1]);
+  grad.addColorStop(1, theme.gradient[2]);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, totalHeight);
+
+  ctx.strokeStyle = theme.border;
+  ctx.lineWidth = 1.5;
+  drawRoundedRectPath(ctx, 1, 1, width - 2, totalHeight - 2, 22);
+  ctx.stroke();
+
+  const avSize = 48;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(pad + avSize / 2, pad + avSize / 2, avSize / 2, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.clip();
+  if (avatarImg) {
+    drawCoverImage(ctx, avatarImg, avatarImg.naturalWidth, avatarImg.naturalHeight, pad, pad, avSize, avSize);
+  } else {
+    ctx.fillStyle = theme.surface;
+    ctx.fillRect(pad, pad, avSize, avSize);
+    ctx.fillStyle = theme.textPrimary;
+    ctx.font = '700 20px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText((payload.authorName[0] || 'H').toUpperCase(), pad + avSize / 2, pad + avSize / 2);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+  }
+  ctx.restore();
+
+  const tx = pad + avSize + 14;
+  ctx.fillStyle = theme.textPrimary;
+  ctx.font = '700 20px system-ui, -apple-system, sans-serif';
+  ctx.fillText(payload.verified ? `${payload.authorName} ✓` : payload.authorName, tx, pad + 21);
+  ctx.fillStyle = theme.textTertiary;
+  ctx.font = '500 15px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`@${payload.authorHandle}`, tx, pad + 43);
+
+  if (payload.rating && Number.isFinite(payload.rating)) {
+    ctx.font = '700 17px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = theme.warm;
+    ctx.textAlign = 'right';
+    ctx.fillText(`★ ${payload.rating.toFixed(1)}/10`, width - pad, pad + 30);
+    ctx.textAlign = 'left';
+  }
+
+  if (headingLines.length > 0) {
+    ctx.fillStyle = theme.textPrimary;
+    ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+    headingLines.forEach((line, idx) => ctx.fillText(line, pad, headingY + 22 + idx * 32));
+  }
+
+  if (bodyLines.length > 0) {
+    ctx.fillStyle = theme.textPrimary;
+    ctx.font = `500 ${bodyFontSize}px system-ui, -apple-system, sans-serif`;
+    bodyLines.forEach((line, idx) => {
+      if (line) ctx.fillText(line, pad, bodyY + bodyFontSize + idx * bodyLineHeight);
+    });
+  }
+
+  if (ostRect && payload.ost) {
+    ctx.fillStyle = theme.surface;
+    ctx.strokeStyle = theme.border;
+    ctx.lineWidth = 1;
+    drawRoundedRectPath(ctx, ostRect.x, ostRect.y, ostRect.w, ostRect.h, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    const artR = 22;
+    const acx = ostRect.x + 14 + artR;
+    const acy = ostRect.y + ostRect.h / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(acx, acy, artR, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    if (ostArtImg) {
+      drawCoverImage(ctx, ostArtImg, ostArtImg.naturalWidth, ostArtImg.naturalHeight, acx - artR, acy - artR, artR * 2, artR * 2);
+    } else {
+      ctx.fillStyle = 'rgba(225,29,72,0.18)';
+      ctx.fillRect(acx - artR, acy - artR, artR * 2, artR * 2);
+      ctx.fillStyle = theme.accent;
+      ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('♪', acx, acy + 1);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+    }
+    ctx.restore();
+
+    const ox = acx + artR + 12;
+    ctx.fillStyle = theme.textPrimary;
+    ctx.font = '700 16px system-ui, -apple-system, sans-serif';
+    ctx.fillText(payload.ost.title, ox, ostRect.y + 28, ostRect.w - (ox - ostRect.x) - 16);
+    ctx.fillStyle = theme.textTertiary;
+    ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+    const sub = payload.ost.durationSec ? `${payload.ost.artist} · ${formatTrackDuration(payload.ost.durationSec)}` : `${payload.ost.artist} · OST`;
+    ctx.fillText(sub, ox, ostRect.y + 48, ostRect.w - (ox - ostRect.x) - 16);
+  }
+
+  photoRects.forEach((rect, idx) => {
+    const img = photoImgs[idx];
+    ctx.save();
+    drawRoundedRectPath(ctx, rect.x, rect.y, rect.w, rect.h, 14);
+    ctx.clip();
+    ctx.fillStyle = theme.surface;
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    if (img) drawCoverImage(ctx, img, img.naturalWidth, img.naturalHeight, rect.x, rect.y, rect.w, rect.h);
+    ctx.restore();
+  });
+
+  if (pollRect && payload.poll) {
+    ctx.fillStyle = theme.surface;
+    ctx.strokeStyle = theme.border;
+    ctx.lineWidth = 1;
+    drawRoundedRectPath(ctx, pollRect.x, pollRect.y, pollRect.w, pollRect.h, 14);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = theme.textPrimary;
+    ctx.font = '700 16px system-ui, -apple-system, sans-serif';
+    ctx.fillText(payload.poll.question, pollRect.x + 14, pollRect.y + 28, pollRect.w - 28);
+    payload.poll.options.slice(0, 4).forEach((opt, idx) => {
+      const py = pollRect!.y + 54 + idx * 30;
+      ctx.fillStyle = theme.textSecondary;
+      ctx.font = '500 14px system-ui, -apple-system, sans-serif';
+      ctx.fillText(opt.label, pollRect!.x + 14, py, pollRect!.w - 80);
+      if (payload.poll && payload.poll.totalVotes > 0) {
+        ctx.fillStyle = theme.textTertiary;
+        ctx.textAlign = 'right';
+        ctx.fillText(`${opt.pct}%`, pollRect!.x + pollRect!.w - 14, py);
+        ctx.textAlign = 'left';
+      }
+    });
+  }
+
+  if (dramaY !== null && payload.dramaLabel) {
+    ctx.fillStyle = theme.surface;
+    ctx.strokeStyle = theme.border;
+    ctx.lineWidth = 1;
+    drawRoundedRectPath(ctx, pad, dramaY, contentWidth, 42, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = theme.textPrimary;
+    ctx.font = '600 15px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`🎬  ${payload.dramaLabel}`, pad + 14, dramaY + 26, contentWidth - 28);
+  }
+
+  ctx.strokeStyle = theme.border;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(pad, footerY);
+  ctx.lineTo(width - pad, footerY);
+  ctx.stroke();
+
+  ctx.fillStyle = theme.textTertiary;
+  ctx.font = '500 14px system-ui, -apple-system, sans-serif';
+  ctx.fillText(payload.dateLabel, pad, footerY + 26);
+  if (payload.statsLabel) {
+    ctx.fillStyle = theme.textSecondary;
+    ctx.font = '600 14px system-ui, -apple-system, sans-serif';
+    ctx.fillText(payload.statsLabel, pad, footerY + 46);
+  }
+
+  ctx.fillStyle = theme.textPrimary;
+  ctx.font = '800 17px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('HALLYU', width - pad - 12, footerY + 32);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = theme.accent;
+  ctx.beginPath();
+  ctx.arc(width - pad - 3, footerY + 26, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
+  if (blob) {
+    triggerBrowserDownload(blob, `${payload.filenameStem}.png`);
+  } else {
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `${payload.filenameStem}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   }
 }

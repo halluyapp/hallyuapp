@@ -17,7 +17,6 @@ import { ShortsRail } from '../../components/feed/ShortCard';
 import { useTabBarMotion } from '../../components/navigation/TabBarMotion';
 import { UserCard } from '../../components/people/UserRow';
 import { Button } from '../../components/ui/Button';
-import { CoachMarks } from '../../components/ui/CoachMarks';
 import { IconButton } from '../../components/ui/IconButton';
 import { useRefresh } from '../../components/ui/Refresh';
 import { Screen, useColumn, useListPadding } from '../../components/ui/Screen';
@@ -751,28 +750,6 @@ function Home() {
             </View>
           ) : null
         }
-      />
-      <CoachMarks
-        id="home"
-        when={rows.length > 0 && tab === 'forYou'}
-        bottomOffset={wc === 'compact' ? sizes.tabBar + space.x6 : space.x4}
-        steps={[
-          {
-            icon: 'chatbubbles-outline',
-            title: 'Your social feed comes first',
-            body: 'Reviews, live episode reactions, polls, and member clips appear right at the top.',
-          },
-          {
-            icon: 'flame-outline',
-            title: 'Live Watch Parties & Events',
-            body: 'Tap the Live strip anytime to RSVP, vote on predictions, and enter synchronized episode rooms.',
-          },
-          {
-            icon: 'compass-outline',
-            title: 'Shows & rankings live in Explore',
-            body: 'Explore tracks airing K-Dramas, Anime, C-Dramas, and Cinema with spoiler-safe progress.',
-          },
-        ]}
       />
       {newCount > 0 ? (
         <Animated.View

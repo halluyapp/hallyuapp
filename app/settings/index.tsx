@@ -11,6 +11,7 @@ import { TopBar } from '../../components/ui/TopBar';
 import { VideoAccessSheet } from '../../components/video/VideoAccessSheet';
 import { VerificationApplySheet } from '../../components/recognition/VerificationApplyModal';
 import { VerificationSeal } from '../../components/recognition/VerificationSeal';
+import { MotionAdsModal } from '../../components/promo/MotionAdsModal';
 import { space } from '../../constants/theme';
 import { hasModeratorAccess } from '../../lib/roles';
 import { getInstalledVersionLabel } from '../../lib/appUpdater';
@@ -32,6 +33,7 @@ export default function Settings() {
   const [confirmOut, setConfirmOut] = useState(false);
   const [creatorSheet, setCreatorSheet] = useState(false);
   const [verifSheet, setVerifSheet] = useState(false);
+  const [adsOpen, setAdsOpen] = useState(false);
   const signedIn = auth.status === 'signedIn';
   const isStaff = hasModeratorAccess(me.role);
   const version = getInstalledVersionLabel();
@@ -210,6 +212,23 @@ export default function Settings() {
             onPress={() => router.push('/settings/data')}
           />
           <SettingsRow
+            icon="sparkles-outline"
+            label="Replay Live Screen Guide"
+            detail="Spotlight walkthrough with typewriter tips & voice across every screen"
+            onPress={() => {
+              const { triggerLiveGuide } = require('../../components/guide/LiveGuideOverlay');
+              triggerLiveGuide('manual');
+              toast.show({ message: 'Live screen guide activated! Visit any tab to see tips.', icon: 'sparkles', tone: 'success' });
+              router.replace('/(tabs)');
+            }}
+          />
+          <SettingsRow
+            icon="videocam-outline"
+            label="Official Motion Ads Studio"
+            detail="Watch & save Awards 2026 & World of Entertainment motion reels"
+            onPress={() => setAdsOpen(true)}
+          />
+          <SettingsRow
             icon="rocket-outline"
             label={t('settings.updates')}
             value={`v${version}`}
@@ -267,6 +286,7 @@ export default function Settings() {
 
       <VideoAccessSheet visible={creatorSheet} onClose={() => setCreatorSheet(false)} />
       <VerificationApplySheet open={verifSheet} onClose={() => setVerifSheet(false)} />
+      <MotionAdsModal visible={adsOpen} onClose={() => setAdsOpen(false)} initialAd="hallyu-app" />
       <Dialog
         visible={confirmOut}
         title="Sign out?"

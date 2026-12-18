@@ -223,9 +223,10 @@ export function AnimatedPctBar({
   );
 }
 
-export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, onSecondary, secondaryLabel, topInset = 0, scrollY, awardCount = 48 }: {
+export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, onSecondary, secondaryLabel, onPromoAds, promoLabel, topInset = 0, scrollY, awardCount = 48 }: {
   edition: AwardEdition | null; stage: EventStage; turnout: { votes: number; voters: number };
-  onPrimary: () => void; primaryLabel: string; onSecondary?: () => void; secondaryLabel?: string; topInset?: number;
+  onPrimary: () => void; primaryLabel: string; onSecondary?: () => void; secondaryLabel?: string;
+  onPromoAds?: () => void; promoLabel?: string; topInset?: number;
   scrollY?: Animated.Value; awardCount?: number;
 }) {
   const intro = useRef(new Animated.Value(0)).current;
@@ -250,8 +251,8 @@ export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, on
   const posterW = isWide ? 440 : winW;
   const posterH = Math.round(posterW * 1.79);
   const heroPaddingTop = isWide
-    ? Math.max(topInset + 72, 300)
-    : Math.max(topInset + 72, Math.round(winW * 1.02));
+    ? Math.max(topInset + 68, 280)
+    : Math.max(topInset + 64, Math.min(268, Math.round(winW * 0.68)));
   const target = stage === 'voting' || stage === 'closing' ? edition?.closes_at : stage === 'countdown' ? edition?.ceremony_at : null;
   const targetLabel = stage === 'countdown' ? 'Ceremony begins in' : 'Voting closes in';
   return (
@@ -301,6 +302,12 @@ export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, on
         {onSecondary && secondaryLabel ? (
           <Pressable onPress={onSecondary} accessibilityRole="button" style={styles.ghostCta}>
             <Text variant="label" style={{ color: palette.white }}>{secondaryLabel}</Text>
+          </Pressable>
+        ) : null}
+        {onPromoAds ? (
+          <Pressable onPress={onPromoAds} accessibilityRole="button" style={[styles.ghostCta, { borderColor: 'rgba(217,178,95,0.45)', backgroundColor: 'rgba(217,178,95,0.08)', flexDirection: 'row', gap: 8 }]}>
+            <Ionicons name="videocam" size={15} color={GOLD_SOFT} />
+            <Text variant="label" style={{ color: GOLD_SOFT }}>{promoLabel ?? 'Watch Official Motion Ad · Cinema Reels'}</Text>
           </Pressable>
         ) : null}
       </Reveal>
@@ -516,17 +523,19 @@ export function WorldSwitcher({ value, onChange, counts, backdrops, totalCount }
   value: AwardsWorldFilter; onChange: (w: AwardsWorldFilter) => void;
   counts: Record<string, number>; backdrops: Record<string, string | null>; totalCount: number;
 }) {
+  const { width } = useWindowDimensions();
+  const compact = width < 520;
   const items: { key: AwardsWorldFilter; label: string; accent: string; count: number }[] = [
     { key: 'all', label: 'All Awards', accent: GOLD_SOFT, count: totalCount },
     ...AWARDS_WORLDS.filter((w) => (counts[w.key] ?? 0) > 0).map((w) => ({ key: w.key as AwardsWorldFilter, label: w.short, accent: w.accent, count: counts[w.key] ?? 0 })),
   ];
   return (
-    <View style={styles.wsRow}>
+    <View style={[styles.wsRow, compact && { flexWrap: 'wrap' }]}>
       {items.map((it, i) => {
         const active = value === it.key;
         const bg = it.key === 'all' ? null : backdrops[it.key] ?? null;
         return (
-          <Reveal key={it.key} index={i} distance={10} style={{ flex: 1 }}>
+          <Reveal key={it.key} index={i} distance={10} style={compact ? { width: '48.5%' } : { flex: 1 }}>
             <Pressable onPress={() => onChange(it.key)} accessibilityRole="button" accessibilityState={{ selected: active }}
               accessibilityLabel={`${it.label}, ${it.count} awards`}
               style={({ pressed }) => [styles.wsCard, active && { borderColor: it.accent, borderWidth: 1.5 }, pressed && { transform: [{ scale: 0.97 }] }]}>

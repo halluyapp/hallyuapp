@@ -1,5 +1,6 @@
+import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import type { OstTrack } from './api/ost';
-import { pickSupportedVideoMimeType } from './videoCardExport';
+import { pickSupportedVideoMimeType } from './videoFormat';
 
 export type CutLut = 'original' | 'kdrama_warm' | 'seoul_noir' | 'vintage' | 'dreamy';
 export type CutTransition = 'cut' | 'fade' | 'flash';
@@ -288,14 +289,198 @@ export function drawCutSubtitleOnCanvas(
   ctx.restore();
 }
 
+type VideoWithVfc = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: () => void) => number;
+  cancelVideoFrameCallback?: (id: number) => void;
+};
+
+async function waitDecodedVideoFrame(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState < 2) return;
+  const vfc = (video as VideoWithVfc).requestVideoFrameCallback;
+  if (typeof vfc === 'function') {
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let cbId = 0;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (cbId && typeof (video as VideoWithVfc).cancelVideoFrameCallback === 'function') {
+          try {
+            (video as VideoWithVfc).cancelVideoFrameCallback!(cbId);
+          } catch {
+            /* ignore */
+          }
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, 90);
+      try {
+        cbId = vfc.call(video, finish);
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 16);
+  });
+}
+
+async function seekVideoPrecise(video: HTMLVideoElement, targetSec: number, forceWait = false): Promise<void> {
+  if (!Number.isFinite(targetSec) || video.readyState < 1) return;
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : targetSec + 1;
+  const clamped = Math.max(0, Math.min(Math.max(0, dur - 0.02), targetSec));
+  if (Math.abs(video.currentTime - clamped) <= 0.015) {
+    if (forceWait) await waitDecodedVideoFrame(video);
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeEventListener('seeked', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 320);
+    video.addEventListener('seeked', finish, { once: true });
+    try {
+      video.currentTime = clamped;
+    } catch {
+      finish();
+    }
+  });
+  await waitDecodedVideoFrame(video);
+}
+
+async function renderCutAudioOffline(project: CutProject, totalSec: number): Promise<AudioBuffer | null> {
+  const sampleRate = 48_000;
+  const length = Math.max(sampleRate, Math.ceil(totalSec * sampleRate));
+  const OfflineCtx =
+    typeof OfflineAudioContext !== 'undefined'
+      ? OfflineAudioContext
+      : (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+  if (!OfflineCtx) return null;
+
+  const off = new OfflineCtx(2, length, sampleRate);
+  if (project.sound?.previewUrl && project.musicVolume > 0) {
+    try {
+      const resp = await fetch(project.sound.previewUrl, { mode: 'cors' });
+      if (resp.ok) {
+        const raw = await resp.arrayBuffer();
+        const decoded = await off.decodeAudioData(raw);
+        const startOffset = Math.max(0, Math.min(Math.max(0, decoded.duration - 0.5), project.sound.trimStartSec ?? 0));
+        const trimEnd = project.sound.trimEndSec && project.sound.trimEndSec > startOffset + 0.5
+          ? Math.min(decoded.duration, project.sound.trimEndSec)
+          : decoded.duration;
+        const loopSpan = Math.max(0.5, trimEnd - startOffset);
+
+        const src = off.createBufferSource();
+        src.buffer = decoded;
+        src.loop = totalSec > loopSpan;
+        src.loopStart = startOffset;
+        src.loopEnd = startOffset + loopSpan;
+        const gain = off.createGain();
+        gain.gain.value = Math.max(0, Math.min(1.5, project.musicVolume));
+        src.connect(gain);
+        gain.connect(off.destination);
+        src.start(0, startOffset);
+      }
+    } catch {
+      /* remote CORS rejection falls back to silent track in MP4 */
+    }
+  }
+  return off.startRendering();
+}
+
+function paintCutFrame(
+  ctx: CanvasRenderingContext2D,
+  project: CutProject,
+  elapsedSec: number,
+  width: number,
+  height: number,
+  loadedImages: Map<string, HTMLImageElement>,
+  loadedVideos: Map<string, HTMLVideoElement>,
+) {
+  ctx.fillStyle = '#070709';
+  ctx.fillRect(0, 0, width, height);
+
+  const active = getActiveClipAtTime(project.clips, elapsedSec);
+  if (!active) return;
+
+  const { clip, localSec } = active;
+  ctx.save();
+  ctx.filter = getLutCanvasFilter(clip.filter);
+
+  if (clip.kind === 'image') {
+    const img = loadedImages.get(clip.id);
+    if (img) {
+      const zoom = 1 + active.progress * 0.06;
+      ctx.translate(width / 2, height / 2);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-width / 2, -height / 2);
+      drawCover(ctx, img, img.naturalWidth, img.naturalHeight, width, height);
+    }
+  } else if (clip.kind === 'video') {
+    const vid = loadedVideos.get(clip.id);
+    if (vid && vid.readyState >= 2) {
+      drawCover(ctx, vid, vid.videoWidth || width, vid.videoHeight || height, width, height);
+    }
+  } else {
+    const g = ctx.createLinearGradient(0, 0, width, height);
+    g.addColorStop(0, clip.accentColor || '#2B0E1A');
+    g.addColorStop(1, '#07070A');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+    if (clip.title) {
+      ctx.fillStyle = '#F5F5F7';
+      ctx.font = '800 42px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(clip.title, width / 2, height / 2, width - 80);
+    }
+  }
+  ctx.restore();
+
+  const lutTint = CUT_LUTS.find((l) => l.key === clip.filter)?.tint;
+  if (lutTint) {
+    ctx.fillStyle = lutTint;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  if (clip.transition === 'fade' && localSec < 0.35) {
+    ctx.fillStyle = `rgba(0,0,0,${Math.max(0, 1 - localSec / 0.35)})`;
+    ctx.fillRect(0, 0, width, height);
+  } else if (clip.transition === 'flash' && localSec < 0.22) {
+    ctx.fillStyle = `rgba(255,255,255,${Math.max(0, 0.85 * (1 - localSec / 0.22))})`;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  const sub = getActiveSubtitleAtTime(project.subtitles, elapsedSec);
+  if (sub) {
+    drawCutSubtitleOnCanvas(ctx, sub, width, height);
+  }
+
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.font = '800 18px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('HALLYU CUT', width - 28, 42);
+}
+
 /**
- * Exports a complete multi-clip Hallyu Cut project on Web via Canvas + MediaRecorder + Web Audio mix.
+ * Exports a complete multi-clip Hallyu Cut project on Web via WebCodecs MP4 (fast, frame-accurate)
+ * with an automatic frame-verified MediaRecorder fallback.
  */
 export async function exportHallyuCutWeb(
   project: CutProject,
   opts?: { onProgress?: (pct: number) => void; signal?: AbortSignal },
 ): Promise<HallyuCutExportResult> {
-  if (typeof document === 'undefined' || typeof MediaRecorder === 'undefined') {
+  if (typeof document === 'undefined') {
     throw new Error('Hallyu Cut video export requires a modern browser.');
   }
   const totalSec = computeCutDuration(project.clips);
@@ -305,7 +490,6 @@ export async function exportHallyuCutWeb(
 
   const width = project.aspect === '9:16' ? 720 : 1280;
   const height = project.aspect === '9:16' ? 1280 : 720;
-  const format = pickSupportedVideoMimeType();
 
   const loadedImages = new Map<string, HTMLImageElement>();
   const loadedVideos = new Map<string, HTMLVideoElement>();
@@ -323,9 +507,165 @@ export async function exportHallyuCutWeb(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('Canvas 2D unavailable.');
 
+  const cleanupVideos = () => {
+    for (const v of loadedVideos.values()) {
+      v.pause();
+      v.removeAttribute('src');
+    }
+  };
+
+  // Fast, frame-accurate WebCodecs MP4 path
+  const hasWebCodecs =
+    typeof VideoEncoder !== 'undefined' &&
+    typeof AudioEncoder !== 'undefined' &&
+    typeof VideoFrame !== 'undefined' &&
+    typeof AudioData !== 'undefined';
+
+  if (hasWebCodecs) {
+    let chosenVideo: string | null = null;
+    for (const vc of ['avc1.4d002a', 'avc1.4d001f', 'avc1.42001f']) {
+      try {
+        const sup = await VideoEncoder.isConfigSupported({
+          codec: vc,
+          width,
+          height,
+          bitrate: 3_600_000,
+          framerate: 30,
+        });
+        if (sup.supported) {
+          chosenVideo = vc;
+          break;
+        }
+      } catch {
+        /* next */
+      }
+    }
+    const audioBuf = await renderCutAudioOffline(project, totalSec).catch(() => null);
+    let chosenAudio: string | null = null;
+    if (audioBuf) {
+      try {
+        const aSup = await AudioEncoder.isConfigSupported({
+          codec: 'mp4a.40.2',
+          sampleRate: audioBuf.sampleRate,
+          numberOfChannels: 2,
+          bitrate: 128_000,
+        });
+        if (aSup.supported) chosenAudio = 'mp4a.40.2';
+      } catch {
+        /* ignore */
+      }
+    }
+
+    if (chosenVideo && audioBuf && chosenAudio) {
+      try {
+        const fps = 30;
+        const target = new ArrayBufferTarget();
+        const muxer = new Muxer({
+          target,
+          video: { codec: 'avc', width, height },
+          audio: { codec: 'aac', sampleRate: audioBuf.sampleRate, numberOfChannels: 2 },
+          fastStart: 'in-memory',
+        });
+
+        let encodeErr: Error | null = null;
+        const vEnc = new VideoEncoder({
+          output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+          error: (e) => {
+            encodeErr = e instanceof Error ? e : new Error(String(e));
+          },
+        });
+        const aEnc = new AudioEncoder({
+          output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+          error: (e) => {
+            encodeErr = e instanceof Error ? e : new Error(String(e));
+          },
+        });
+
+        vEnc.configure({ codec: chosenVideo, width, height, bitrate: 3_600_000, framerate: fps });
+        aEnc.configure({ codec: chosenAudio, sampleRate: audioBuf.sampleRate, numberOfChannels: 2, bitrate: 128_000 });
+
+        const ch0 = audioBuf.getChannelData(0);
+        const ch1 = audioBuf.numberOfChannels > 1 ? audioBuf.getChannelData(1) : ch0;
+        const chunkFrames = 1024;
+        for (let off = 0; off < audioBuf.length; off += chunkFrames) {
+          if (opts?.signal?.aborted) throw new Error('ABORTED');
+          const frames = Math.min(chunkFrames, audioBuf.length - off);
+          const planar = new Float32Array(frames * 2);
+          planar.set(ch0.subarray(off, off + frames), 0);
+          planar.set(ch1.subarray(off, off + frames), frames);
+          const ad = new AudioData({
+            format: 'f32-planar',
+            sampleRate: audioBuf.sampleRate,
+            numberOfFrames: frames,
+            numberOfChannels: 2,
+            timestamp: Math.round((off / audioBuf.sampleRate) * 1_000_000),
+            data: planar,
+          });
+          aEnc.encode(ad);
+          ad.close();
+          if (aEnc.encodeQueueSize > 16) await new Promise<void>((r) => setTimeout(r, 4));
+        }
+
+        const frameCount = Math.max(1, Math.ceil(totalSec * fps));
+        const durUs = Math.round(1_000_000 / fps);
+        for (let i = 0; i < frameCount; i++) {
+          if (opts?.signal?.aborted) {
+            vEnc.close();
+            aEnc.close();
+            throw new Error('ABORTED');
+          }
+          if (encodeErr) throw encodeErr;
+          const elapsedSec = Math.min(totalSec, i / fps);
+          const active = getActiveClipAtTime(project.clips, elapsedSec);
+          if (active?.clip.kind === 'video') {
+            const vid = loadedVideos.get(active.clip.id);
+            if (vid) {
+              const targetTime = active.clip.trimStartSec + active.localSec * active.clip.speed;
+              await seekVideoPrecise(vid, targetTime, i === 0);
+            }
+          }
+          paintCutFrame(ctx, project, elapsedSec, width, height, loadedImages, loadedVideos);
+          const vf = new VideoFrame(canvas, { timestamp: i * durUs, duration: durUs });
+          vEnc.encode(vf, { keyFrame: i === 0 || i % (fps * 2) === 0 });
+          vf.close();
+          if (i % 4 === 0 || vEnc.encodeQueueSize > 8) {
+            opts?.onProgress?.(Math.min(96, Math.max(3, Math.round(((i + 1) / frameCount) * 95))));
+            await new Promise<void>((r) => setTimeout(r, vEnc.encodeQueueSize > 8 ? 8 : 0));
+          }
+        }
+
+        await vEnc.flush();
+        await aEnc.flush();
+        vEnc.close();
+        aEnc.close();
+        if (encodeErr) throw encodeErr;
+        muxer.finalize();
+
+        const blob = new Blob([target.buffer], { type: 'video/mp4' });
+        if (blob.size > 0) {
+          opts?.onProgress?.(100);
+          cleanupVideos();
+          return { blob, url: URL.createObjectURL(blob), ext: 'mp4', durationSec: totalSec };
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message === 'ABORTED') {
+          cleanupVideos();
+          throw err;
+        }
+        // Fall back to MediaRecorder seamlessly
+      }
+    }
+  }
+
+  if (typeof MediaRecorder === 'undefined') {
+    cleanupVideos();
+    throw new Error('Hallyu Cut video export requires WebCodecs or MediaRecorder.');
+  }
+
+  const format = pickSupportedVideoMimeType();
   const canvasStream = canvas.captureStream(30);
   const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
@@ -365,77 +705,32 @@ export async function exportHallyuCutWeb(
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
 
-  const renderAt = (elapsedSec: number) => {
-    ctx.fillStyle = '#070709';
-    ctx.fillRect(0, 0, width, height);
-
+  let activeVideoId: string | null = null;
+  const syncLiveVideosAt = (elapsedSec: number) => {
     const active = getActiveClipAtTime(project.clips, elapsedSec);
-    if (!active) return;
-
-    const { clip, localSec } = active;
-    ctx.save();
-    ctx.filter = getLutCanvasFilter(clip.filter);
-
-    if (clip.kind === 'image') {
-      const img = loadedImages.get(clip.id);
-      if (img) {
-        // Gentle Ken Burns slow push-in
-        const zoom = 1 + active.progress * 0.06;
-        ctx.translate(width / 2, height / 2);
-        ctx.scale(zoom, zoom);
-        ctx.translate(-width / 2, -height / 2);
-        drawCover(ctx, img, img.naturalWidth, img.naturalHeight, width, height);
-      }
-    } else if (clip.kind === 'video') {
-      const vid = loadedVideos.get(clip.id);
-      if (vid) {
-        const target = clip.trimStartSec + localSec * clip.speed;
-        if (Math.abs(vid.currentTime - target) > 0.25) {
-          vid.currentTime = target;
+    for (const [id, vid] of loadedVideos) {
+      if (active?.clip.id === id && active.clip.kind === 'video') {
+        const expected = active.clip.trimStartSec + active.localSec * active.clip.speed;
+        if (activeVideoId !== id || vid.paused) {
+          try {
+            if (Math.abs(vid.currentTime - expected) > 0.25) vid.currentTime = expected;
+            vid.playbackRate = Math.max(0.25, Math.min(4, active.clip.speed));
+            void vid.play().catch(() => {});
+          } catch {
+            /* ignore */
+          }
+          activeVideoId = id;
+        } else if (Math.abs(vid.currentTime - expected) > 0.4) {
+          try {
+            vid.currentTime = expected;
+          } catch {
+            /* ignore */
+          }
         }
-        drawCover(ctx, vid, vid.videoWidth || width, vid.videoHeight || height, width, height);
-      }
-    } else {
-      const g = ctx.createLinearGradient(0, 0, width, height);
-      g.addColorStop(0, clip.accentColor || '#2B0E1A');
-      g.addColorStop(1, '#07070A');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, width, height);
-      if (clip.title) {
-        ctx.fillStyle = '#F5F5F7';
-        ctx.font = '800 42px system-ui, -apple-system, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(clip.title, width / 2, height / 2, width - 80);
+      } else if (!vid.paused) {
+        vid.pause();
       }
     }
-    ctx.restore();
-
-    const lutTint = CUT_LUTS.find((l) => l.key === clip.filter)?.tint;
-    if (lutTint) {
-      ctx.fillStyle = lutTint;
-      ctx.fillRect(0, 0, width, height);
-    }
-
-    // Transitions on clip entry
-    if (clip.transition === 'fade' && localSec < 0.35) {
-      ctx.fillStyle = `rgba(0,0,0,${Math.max(0, 1 - localSec / 0.35)})`;
-      ctx.fillRect(0, 0, width, height);
-    } else if (clip.transition === 'flash' && localSec < 0.22) {
-      ctx.fillStyle = `rgba(255,255,255,${Math.max(0, 0.85 * (1 - localSec / 0.22))})`;
-      ctx.fillRect(0, 0, width, height);
-    }
-
-    const sub = getActiveSubtitleAtTime(project.subtitles, elapsedSec);
-    if (sub) {
-      drawCutSubtitleOnCanvas(ctx, sub, width, height);
-    }
-
-    // Subtle Hallyu Cut corner stamp
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.font = '800 18px system-ui, -apple-system, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText('HALLYU CUT', width - 28, 42);
   };
 
   const cleanup = () => {
@@ -446,14 +741,18 @@ export async function exportHallyuCutWeb(
     if (audioCtx) {
       void audioCtx.close().catch(() => {});
     }
-    for (const v of loadedVideos.values()) {
-      v.pause();
-      v.removeAttribute('src');
-    }
+    cleanupVideos();
   };
 
   try {
-    renderAt(0);
+    // Pre-seek initial clip at t=0 before recording begins so frame 0 is crisp.
+    const firstActive = getActiveClipAtTime(project.clips, 0);
+    if (firstActive?.clip.kind === 'video') {
+      const vid = loadedVideos.get(firstActive.clip.id);
+      if (vid) await seekVideoPrecise(vid, firstActive.clip.trimStartSec, true);
+    }
+    paintCutFrame(ctx, project, 0, width, height, loadedImages, loadedVideos);
+
     const done = new Promise<Blob>((resolve, reject) => {
       recorder.onstop = () => resolve(new Blob(chunks, { type: format.mimeType }));
       recorder.onerror = () => reject(new Error('Could not record Hallyu Cut video.'));
@@ -470,7 +769,8 @@ export async function exportHallyuCutWeb(
           return;
         }
         const elapsed = (performance.now() - started) / 1000;
-        renderAt(elapsed);
+        syncLiveVideosAt(elapsed);
+        paintCutFrame(ctx, project, elapsed, width, height, loadedImages, loadedVideos);
         opts?.onProgress?.(Math.min(99, Math.max(2, Math.round((elapsed / totalSec) * 100))));
         if (elapsed >= totalSec) {
           if (recorder.state !== 'inactive') recorder.stop();

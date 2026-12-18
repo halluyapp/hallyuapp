@@ -3,8 +3,8 @@
  * explicit world-choice ballot gating, categories grouped by tier as responsive desktop grids or
  * mobile poster rails, the ceremony card and the Hall of Fame.
  */
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Animated, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Modal, Pressable, RefreshControl, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,28 +15,23 @@ import { AwardsEmpty, shareAwardsUrl } from '../../components/awards/kit';
 import {
   BallotProgress, CategoryPosterCard, EventHero, Eyebrow, GOLD, GOLD_SOFT, Reveal, SectionTitle, Serif, StageTimeline, WorldSwitcher,
 } from '../../components/awards/event';
+import { MotionAdsModal } from '../../components/promo/MotionAdsModal';
 import {
-  AWARDS_WORLDS, filterCategoriesByWorld, formatWAT, parseWorldFilter, worldMeta, type AwardsWorldFilter,
+  AWARDS_WORLDS, filterCategoriesByWorld, formatWAT, worldMeta, type AwardsWorldFilter,
 } from '../../constants/awards';
 import { palette, radius, space } from '../../constants/theme';
 import {
   AWARD_TIERS, awardImageUrl, awardsPaths, awardsShareUrl, eventStage, fetchAwardsEvent, fetchMyBallot,
   type AwardsEvent, type MyBallot,
 } from '../../lib/api/awards';
+import {
+  readStoredAwardsWorld,
+  readStoredAwardsWorldSync,
+  writeStoredAwardsWorld,
+} from '../../lib/awardsStorage';
 import { useAuth } from '../../lib/auth';
 import { haptic, useApp } from '../../lib/hooks';
 import { hasAdminAccess } from '../../lib/roles';
-
-const WORLD_STORAGE_KEY = 'hallyu_awards_2026_world';
-
-function readStoredWorld(): AwardsWorldFilter | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = parseWorldFilter(window.localStorage?.getItem(WORLD_STORAGE_KEY));
-    if (raw && raw !== 'Global') return raw;
-  } catch {}
-  return null;
-}
 
 export default function AwardsHome() {
   const router = useRouter();
@@ -52,10 +47,20 @@ export default function AwardsHome() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [worldFilter, setWorldFilter] = useState<AwardsWorldFilter>(() => readStoredWorld() ?? 'all');
-  const [worldChoiceSet, setWorldChoiceSet] = useState<boolean>(() => readStoredWorld() !== null);
+  const [worldFilter, setWorldFilter] = useState<AwardsWorldFilter>(() => readStoredAwardsWorldSync() ?? 'all');
+  const [worldChoiceSet, setWorldChoiceSet] = useState<boolean>(() => readStoredAwardsWorldSync() !== null);
   const [chooseWorldOpen, setChooseWorldOpen] = useState(false);
+  const [adsOpen, setAdsOpen] = useState(false);
   const scrollY = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    void readStoredAwardsWorld().then((stored) => {
+      if (stored) {
+        setWorldFilter(stored);
+        setWorldChoiceSet(true);
+      }
+    });
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -105,11 +110,10 @@ export default function AwardsHome() {
   const winnersList = useMemo(() => categories.filter((c) => event?.winners[c.id]), [categories, event]);
   const categoryCount = categories.length || 48;
 
-  const isDesktopGrid = width >= 720;
   const gridCols = width >= 1080 ? 3 : 2;
+  const gridGap = width >= 720 ? space.x4 : space.x3;
   const containerW = Math.min(width, 1180);
-  const gridCardW = Math.floor((containerW - space.x4 * 2 - space.x4 * (gridCols - 1)) / gridCols);
-  const railCardW = Math.min(280, Math.round(width * 0.68));
+  const gridCardW = Math.floor((containerW - space.x4 * 2 - gridGap * (gridCols - 1)) / gridCols);
   const activeWorldLabel = worldMeta(worldFilter)?.label ?? 'All Worlds';
 
   const selectVotingWorld = useCallback(
@@ -118,11 +122,7 @@ export default function AwardsHome() {
       setWorldFilter(world);
       setWorldChoiceSet(true);
       setChooseWorldOpen(false);
-      if (typeof window !== 'undefined') {
-        try {
-          window.localStorage?.setItem(WORLD_STORAGE_KEY, world);
-        } catch {}
-      }
+      void writeStoredAwardsWorld(world);
       if (navigateToFirst) {
         const scoped = filterCategoriesByWorld(categories, world);
         const target = scoped.find((c) => !ballot.today[c.id] && c.status === 'open') ?? scoped.find((c) => c.status === 'open') ?? scoped[0];
@@ -147,9 +147,7 @@ export default function AwardsHome() {
     haptic.select();
     setWorldFilter(key);
     setWorldChoiceSet(true);
-    if (typeof window !== 'undefined') {
-      try { window.localStorage?.setItem(WORLD_STORAGE_KEY, key); } catch {}
-    }
+    void writeStoredAwardsWorld(key);
   }, []);
 
   if (loading && !event) {
@@ -182,6 +180,8 @@ export default function AwardsHome() {
           onPrimary={primary.go}
           secondaryLabel="Share the event"
           onSecondary={() => void shareAwardsUrl(awardsShareUrl(awardsPaths.home()), 'The Hallyu Awards 2026 are live — fans decide the winners. Vote now:')}
+          onPromoAds={() => setAdsOpen(true)}
+          promoLabel="Watch Official Motion Ad · Cinema Reels"
           topInset={insets.top}
           scrollY={scrollY}
           awardCount={categoryCount}
@@ -234,12 +234,12 @@ export default function AwardsHome() {
           {stage === 'results' || winnersList.length > 0 ? (
             <>
               <SectionTitle eyebrow="The winners" title="Hallyu Awards 2026" />
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rail}>
+              <View style={[styles.posterGrid, { gap: gridGap }]}>
                 {winnersList.map((c) => {
                   const w = event!.winners[c.id];
                   const img = awardImageUrl(w.nominee ?? null);
                   return (
-                    <Pressable key={c.id} onPress={() => router.push(awardsPaths.category(c.id, worldFilter))} style={[styles.winnerCard, { width: Math.round(railCardW * 0.72) }]}>
+                    <Pressable key={c.id} onPress={() => router.push(awardsPaths.category(c.id, worldFilter))} style={[styles.winnerCard, { width: gridCardW, height: Math.round(gridCardW * 1.18) }]}>
                       {img ? <Image source={{ uri: img }} contentFit="cover" style={StyleSheet.absoluteFill} /> : null}
                       <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.95)']} style={StyleSheet.absoluteFill} />
                       <View style={{ position: 'absolute', left: 10, right: 10, bottom: 10 }}>
@@ -250,7 +250,7 @@ export default function AwardsHome() {
                     </Pressable>
                   );
                 })}
-              </ScrollView>
+              </View>
             </>
           ) : null}
 
@@ -264,43 +264,20 @@ export default function AwardsHome() {
                   title={tier.title}
                   right={<Text variant="caption" tone="secondary">{list.length} award{list.length === 1 ? '' : 's'}</Text>}
                 />
-                {isDesktopGrid ? (
-                  <View style={styles.posterGrid}>
-                    {list.map((c, i) => (
-                      <CategoryPosterCard
-                        key={c.id}
-                        index={i}
-                        width={gridCardW}
-                        category={c}
-                        leader={event?.leaders[c.id]}
-                        winner={event?.winners[c.id]}
-                        votedToday={Boolean(ballot.today[c.id])}
-                        onPress={() => router.push(awardsPaths.category(c.id, worldFilter))}
-                      />
-                    ))}
-                  </View>
-                ) : (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.rail}
-                    decelerationRate="fast"
-                    snapToInterval={railCardW + space.x3}
-                  >
-                    {list.map((c, i) => (
-                      <CategoryPosterCard
-                        key={c.id}
-                        index={i}
-                        width={railCardW}
-                        category={c}
-                        leader={event?.leaders[c.id]}
-                        winner={event?.winners[c.id]}
-                        votedToday={Boolean(ballot.today[c.id])}
-                        onPress={() => router.push(awardsPaths.category(c.id, worldFilter))}
-                      />
-                    ))}
-                  </ScrollView>
-                )}
+                <View style={[styles.posterGrid, { gap: gridGap }]}>
+                  {list.map((c, i) => (
+                    <CategoryPosterCard
+                      key={c.id}
+                      index={i}
+                      width={gridCardW}
+                      category={c}
+                      leader={event?.leaders[c.id]}
+                      winner={event?.winners[c.id]}
+                      votedToday={Boolean(ballot.today[c.id])}
+                      onPress={() => router.push(awardsPaths.category(c.id, worldFilter))}
+                    />
+                  ))}
+                </View>
               </View>
             );
           })}
@@ -351,6 +328,10 @@ export default function AwardsHome() {
             <Pressable onPress={() => router.push(awardsPaths.hallOfFame())} style={styles.linkBtn}>
               <Ionicons name="trophy-outline" size={15} color={GOLD} />
               <Text variant="label" style={{ color: palette.white }}>Hall of Fame</Text>
+            </Pressable>
+            <Pressable onPress={() => setAdsOpen(true)} style={[styles.linkBtn, { borderColor: 'rgba(217,178,95,0.45)' }]}>
+              <Ionicons name="videocam-outline" size={15} color={GOLD_SOFT} />
+              <Text variant="label" style={{ color: GOLD_SOFT }}>Official Motion Ads</Text>
             </Pressable>
             {isAdmin ? (
               <Pressable onPress={() => router.push(awardsPaths.admin())} style={styles.linkBtn}>
@@ -441,6 +422,7 @@ export default function AwardsHome() {
           </Reveal>
         </View>
       </Modal>
+      <MotionAdsModal visible={adsOpen} onClose={() => setAdsOpen(false)} initialAd="awards-2026" />
     </View>
   );
 }

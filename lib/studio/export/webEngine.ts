@@ -53,14 +53,30 @@ async function prepareAssets(project: StudioProject): Promise<{
   const loadVideo = (uri: string, muted: boolean) =>
     new Promise<HTMLVideoElement>((resolve) => {
       const video = document.createElement('video');
-      video.src = uri;
+      video.crossOrigin = 'anonymous';
       video.preload = 'auto';
       video.playsInline = true;
       video.muted = muted;
-      video.crossOrigin = 'anonymous';
-      video.onloadeddata = () => resolve(video);
-      video.onerror = () => resolve(video);
-      setTimeout(() => resolve(video), 9000);
+      video.src = uri;
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        video.removeEventListener('loadeddata', done);
+        video.removeEventListener('canplay', done);
+        video.removeEventListener('error', done);
+        resolve(video);
+      };
+      const timer = setTimeout(done, 10_000);
+      video.addEventListener('loadeddata', done, { once: true });
+      video.addEventListener('canplay', done, { once: true });
+      video.addEventListener('error', done, { once: true });
+      try {
+        video.load();
+      } catch {
+        /* ignore */
+      }
     });
 
   await Promise.all([
@@ -88,27 +104,78 @@ async function prepareAssets(project: StudioProject): Promise<{
   return { assets: map, overlayVideos, clipVideos };
 }
 
-/** Seek an HTMLVideoElement accurately for deterministic WebCodecs frame capture. */
-async function seekVideoPrecise(video: HTMLVideoElement, targetSec: number): Promise<void> {
+type VideoWithVfc = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: () => void) => number;
+  cancelVideoFrameCallback?: (id: number) => void;
+};
+
+/** Wait until the browser's video decoder has committed the current frame for Canvas2D `drawImage`. */
+async function waitDecodedVideoFrame(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState < 2) return;
+  const vfc = (video as VideoWithVfc).requestVideoFrameCallback;
+  if (typeof vfc === 'function') {
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let cbId = 0;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (cbId && typeof (video as VideoWithVfc).cancelVideoFrameCallback === 'function') {
+          try {
+            (video as VideoWithVfc).cancelVideoFrameCallback!(cbId);
+          } catch {
+            /* ignore */
+          }
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, 90);
+      try {
+        cbId = vfc.call(video, finish);
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => resolve());
+    } else {
+      setTimeout(resolve, 16);
+    }
+  });
+}
+
+/** Seek an HTMLVideoElement accurately and wait for decoded frame readiness. */
+async function seekVideoPrecise(video: HTMLVideoElement, targetSec: number, forceFrameWait = false): Promise<void> {
   if (!Number.isFinite(targetSec) || video.readyState < 1) return;
-  const clamped = Math.max(0, Math.min(Number.isFinite(video.duration) && video.duration > 0 ? video.duration - 0.02 : targetSec, targetSec));
-  if (Math.abs(video.currentTime - clamped) <= 0.015) return;
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : targetSec + 1;
+  const clamped = Math.max(0, Math.min(Math.max(0, dur - 0.02), targetSec));
+  if (Math.abs(video.currentTime - clamped) <= 0.015) {
+    if (forceFrameWait) await waitDecodedVideoFrame(video);
+    return;
+  }
   await new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       video.removeEventListener('seeked', finish);
       resolve();
     };
+    const timer = setTimeout(finish, 320);
     video.addEventListener('seeked', finish, { once: true });
     try {
       video.currentTime = clamped;
     } catch {
       finish();
     }
-    setTimeout(finish, 260);
   });
+  await waitDecodedVideoFrame(video);
 }
 
 /** Probe actual H.264/HEVC + AAC support for WebCodecs MP4 export. */
@@ -375,6 +442,24 @@ async function runMediaRecorderFallback(
   canvas.height = height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new ExportError('Canvas 2D context is unavailable in this browser.', 'env');
+
+  // Pre-seek initial clip & overlay videos to frame 0 so the opening frame is never blank.
+  const initSeeks: Promise<void>[] = [];
+  for (const [id, v] of clipVideos) {
+    const w = timeline.windows.find((x) => x.clip.id === id);
+    if (w) {
+      initSeeks.push(seekVideoPrecise(v, sourceTimeAt(w.clip, 0) / 1000, true));
+    }
+  }
+  const initOverlays = new Map<string, OverlayModel>(project.overlays.map((o) => [o.id, o]));
+  for (const [oid, v] of overlayVideos) {
+    const ov = initOverlays.get(oid);
+    if (ov && !ov.hidden) {
+      initSeeks.push(seekVideoPrecise(v, (ov.sourceInMs ?? 0) / 1000, true));
+    }
+  }
+  if (initSeeks.length) await Promise.all(initSeeks);
+
   drawFrame(ctx, width, height, project, timeline, 0, assets);
 
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;

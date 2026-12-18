@@ -13,11 +13,12 @@ import { refreshSignedUrl } from '../../lib/api/media';
 import { extractOstFromBody, formatTrackDuration } from '../../lib/api/ost';
 import { compact } from '../../lib/format';
 import { haptic } from '../../lib/hooks';
-import { saveVideo } from '../../lib/media';
+import { saveImage, saveVideo } from '../../lib/media';
 import type { Drama, Post, User } from '../../lib/model';
 import {
   buildExportFilename,
   exportBrandedAudioPostVideoWeb,
+  exportBrandedImagePostWeb,
   exportBrandedPostVideoWeb,
   resolvePostVideoUri,
 } from '../../lib/videoCardExport';
@@ -346,42 +347,75 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
   };
 
   const saveImageCard = async () => {
-    if (!cardRef.current || busy) return;
+    if (busy) return;
     setBusy(true);
     try {
       if (Platform.OS === 'web') {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const h2c = require('html2canvas');
-        const html2canvas = (h2c.default ?? h2c) as typeof import('html2canvas').default;
-        const scale = Math.min(3, Math.max(2, window.devicePixelRatio || 2));
-        let canvas: HTMLCanvasElement;
+        const stem = buildExportFilename(author?.handle, post.id, 'png').replace(/\.png$/, '');
+        const totalVotes = post.poll?.totalVotes || 0;
         try {
-          canvas = await html2canvas(cardRef.current as unknown as HTMLElement, {
-            useCORS: true,
-            allowTaint: false,
-            backgroundColor: theme.canvasBg,
-            scale,
-            logging: false,
+          await exportBrandedImagePostWeb({
+            authorName: author?.displayName ?? 'Hallyu member',
+            authorHandle: author?.handle ?? 'member',
+            authorAvatarUrl: author?.avatarUrl ?? null,
+            verified: Boolean(author?.verified || author?.verificationTier),
+            rating: post.rating ?? null,
+            heading: heading ?? null,
+            body: cleanSnapshotBody || null,
+            photos,
+            posterUri: videoPoster,
+            ost: snapshotOst ?? null,
+            poll: post.poll
+              ? {
+                  question: post.poll.question,
+                  totalVotes,
+                  options: post.poll.options.slice(0, 4).map((opt, idx) => {
+                    const v = post.poll?.counts?.[idx] ?? 0;
+                    return { label: opt, pct: totalVotes > 0 ? Math.round((v / totalVotes) * 100) : 0 };
+                  }),
+                }
+              : null,
+            dramaLabel: drama ? `${drama.title} (${drama.year})` : null,
+            dateLabel: formatSnapshotDate(post.createdAt),
+            statsLabel: statsLabel || null,
+            filenameStem: stem,
+            theme: { ...theme, accent: colors.accent, warm: colors.warm },
           });
         } catch {
-          // Fallback if a cross-origin image refuses CORS headers: re-capture cleanly without tainted nodes.
-          canvas = await html2canvas(cardRef.current as unknown as HTMLElement, {
-            useCORS: true,
-            backgroundColor: theme.canvasBg,
-            scale,
-            logging: false,
-            ignoreElements: (el) => el.tagName === 'IMG' || el.tagName === 'VIDEO',
-          });
+          if (!cardRef.current) throw new Error('Snapshot view unavailable');
+          // eslint-disable-next-line @typescript-eslint/no-var-requires
+          const h2c = require('html2canvas');
+          const html2canvas = (h2c.default ?? h2c) as typeof import('html2canvas').default;
+          const scale = Math.min(3, Math.max(2, window.devicePixelRatio || 2));
+          let canvas: HTMLCanvasElement;
+          try {
+            canvas = await html2canvas(cardRef.current as unknown as HTMLElement, {
+              useCORS: true,
+              allowTaint: false,
+              backgroundColor: theme.canvasBg,
+              scale,
+              logging: false,
+            });
+          } catch {
+            canvas = await html2canvas(cardRef.current as unknown as HTMLElement, {
+              useCORS: true,
+              backgroundColor: theme.canvasBg,
+              scale,
+              logging: false,
+              ignoreElements: (el) => el.tagName === 'IMG' || el.tagName === 'VIDEO',
+            });
+          }
+          const dataUri = canvas.toDataURL('image/png');
+          const a = document.createElement('a');
+          a.href = dataUri;
+          a.download = buildExportFilename(author?.handle, post.id, 'png');
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
         }
-        const dataUri = canvas.toDataURL('image/png');
-        const a = document.createElement('a');
-        a.href = dataUri;
-        a.download = buildExportFilename(author?.handle, post.id, 'png');
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
         toast.show({ message: 'Post snapshot downloaded', icon: 'download-outline', tone: 'success' });
       } else {
+        if (!cardRef.current) throw new Error('Snapshot view unavailable');
         const perm = await MediaLibrary.requestPermissionsAsync(true);
         if (!perm.granted) throw new Error('Allow photo access to save images.');
         const uri = await captureRef(cardRef, { format: 'png', quality: 1, result: 'tmpfile' });
@@ -395,6 +429,64 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
       toast.show({ message: err instanceof Error ? err.message : 'Could not save the image', tone: 'danger' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** X-style instant save of the raw original photo or video file with zero re-encoding delay. */
+  const fastSaveOriginal = async () => {
+    if (busy) return;
+    setBusy(true);
+    setExportPct(10);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      if (hasVideo) {
+        let playableUri = resolvedVideoUri;
+        if ((!playableUri || !validUri(playableUri)) && post.video?.storagePath) {
+          const fresh = await refreshSignedUrl(post.video.storagePath, true);
+          if (fresh) {
+            playableUri = fresh;
+            setActiveVideoUri(fresh);
+          }
+        }
+        if (!playableUri || !validUri(playableUri)) {
+          throw new Error('Sign in to download this member video.');
+        }
+        const res = await saveVideo({
+          key: post.video?.key ?? `${post.id}-raw`,
+          url: playableUri,
+          postId: post.id,
+          onProgress: (p) => setExportPct(p.percent),
+          signal: controller.signal,
+        });
+        toast.show({
+          message: res.already ? 'Video already saved' : 'Original video saved fast',
+          icon: 'flash',
+          tone: 'success',
+        });
+        void recordPostShare(post.id, 'save_video').catch(() => {});
+      } else if (photos.length > 0) {
+        for (let i = 0; i < photos.length; i++) {
+          const stem = buildExportFilename(author?.handle, `${post.id}-${i + 1}`, 'png').replace(/\.png$/, '');
+          await saveImage(photos[i]!, stem);
+        }
+        toast.show({
+          message: photos.length > 1 ? `Saved ${photos.length} original photos` : 'Original photo saved fast',
+          icon: 'images-outline',
+          tone: 'success',
+        });
+        void recordPostShare(post.id, 'save_image').catch(() => {});
+      }
+      haptic.success();
+      onClose();
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'ABORTED' && err.message !== 'Cancelled') {
+        toast.show({ message: err.message || 'Could not save file', tone: 'danger' });
+      }
+    } finally {
+      abortRef.current = null;
+      setBusy(false);
+      setExportPct(0);
     }
   };
 
@@ -424,6 +516,7 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
         ? 'Download PNG image'
         : 'Save to photo library';
 
+  const canFastSaveOriginal = Boolean(hasVideo || photos.length > 0);
   const stickyFooter = (
     <View style={styles.footerWrap}>
       {busy && isVideoMode ? (
@@ -450,6 +543,16 @@ export function PostSnapshotSheet({ visible, onClose, post, author, drama }: Pos
         block
         onPress={() => void (isVideoMode ? saveVideoCard() : saveImageCard())}
       />
+      {canFastSaveOriginal && !busy ? (
+        <Button
+          label={hasVideo ? 'Fast Save Original Video' : photos.length > 1 ? `Fast Save ${photos.length} Photos` : 'Fast Save Original Photo'}
+          icon="flash-outline"
+          variant="secondary"
+          size="sm"
+          block
+          onPress={() => void fastSaveOriginal()}
+        />
+      ) : null}
     </View>
   );
 

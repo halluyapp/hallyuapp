@@ -21,7 +21,8 @@ import { cleanupUnpublishedPost, insertPost } from '../../lib/api/social';
 import { useAuth } from '../../lib/auth';
 import { extractHashtags, extractMentions, uid } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
-import { makePoster, saveImage } from '../../lib/media';
+import { ensureMediaPermission, makePoster } from '../../lib/media';
+import * as MediaLibrary from 'expo-media-library';
 import * as Sharing from 'expo-sharing';
 import type { Drama, SpoilerLevel } from '../../lib/model';
 import { runAtomicPostPublishPipeline } from '../../lib/publishPipeline';
@@ -34,6 +35,7 @@ import { ExportError, type ExportResult } from '../../lib/studio/export/engine';
 import { RenderSurface } from '../../components/studio/stage/RenderSurface';
 import { nativeEngine } from '../../lib/studio/export/nativeEngine';
 import { checkWebStorageEstimate, validateExportedVideo, type ExportValidationResult } from '../../lib/studio/export/validateExport';
+import { waitForExporter } from '../../lib/studio/renderHost/bridge';
 import { webEngine } from '../../lib/studio/export/webEngine';
 import { buildTimeline, estimateExportBytes } from '../../lib/studio/project';
 import { auditProjectFeatures } from '../../lib/studio/registry';
@@ -103,9 +105,35 @@ export default function StudioPublish() {
   }, [navState?.key, project, router]);
 
   const engine = Platform.OS === 'web' ? webEngine : nativeEngine;
-  const uploadSupport = useMemo(() => (project ? engine.supports(project, { allowWebmFallback: false }) : { ok: false, notes: [] }), [project, engine]);
-  const localSupport = useMemo(() => (project ? engine.supports(project, { allowWebmFallback: true }) : { ok: false, notes: [] }), [project, engine]);
   const budget = useMemo(() => (project ? estimateExportBytes(project) : null), [project]);
+  const uploadSupport = useMemo(() => {
+    if (!project) return { ok: false, notes: [] as string[] };
+    const base = engine.supports(project, { allowWebmFallback: false });
+    if (base.ok || Platform.OS === 'web') return base;
+    return {
+      ok: Boolean(budget?.ok ?? true),
+      canLocalDownload: true,
+      notes: [
+        budget && !budget.ok
+          ? 'This cut exceeds the 100 MB storage ceiling — trim clips or drop to 720p.'
+          : 'Mobile Render Host ready — exports MP4 with effects, transitions & music.',
+      ],
+    };
+  }, [project, engine, budget]);
+  const localSupport = useMemo(() => {
+    if (!project) return { ok: false, notes: [] as string[] };
+    const base = engine.supports(project, { allowWebmFallback: true });
+    if (base.ok || Platform.OS === 'web') return base;
+    return {
+      ok: Boolean(budget?.ok ?? true),
+      canLocalDownload: true,
+      notes: [
+        budget && !budget.ok
+          ? 'This cut exceeds the 100 MB storage ceiling — trim clips or drop to 720p.'
+          : 'Mobile Render Host ready — exports video with effects, transitions & music.',
+      ],
+    };
+  }, [project, engine, budget]);
   const compatReport = useMemo(
     () => (project ? auditProjectFeatures(project) : { webWarnings: [], nativeWarnings: [], previewOnlyIds: [] }),
     [project],
@@ -211,17 +239,45 @@ export default function StudioPublish() {
     setEtaSec(null);
     setExportNote(null);
 
-    const result = await engine.export(project, {
-      allowWebmFallback,
-      onProgress: (f) => {
-        setFraction(f);
-        setBytesSent(Math.round(budget.estimatedBytes * f));
-        const elapsed = (Date.now() - startedAt) / 1000;
-        if (f > 0.03) setEtaSec(Math.max(1, Math.round((elapsed / f) * (1 - f))));
-      },
-      onStage: (s) => setStageTitle(s),
-      signal,
-    });
+    const progressHandler = (f: number) => {
+      setFraction(f);
+      setBytesSent(Math.round(budget.estimatedBytes * f));
+      const elapsed = (Date.now() - startedAt) / 1000;
+      if (f > 0.03) setEtaSec(Math.max(1, Math.round((elapsed / f) * (1 - f))));
+    };
+
+    let result: ExportResult;
+    const directSupport = engine.supports(project, { allowWebmFallback });
+    if (Platform.OS !== 'web' && !directSupport.ok) {
+      setStageTitle('Preparing mobile render host…');
+      const exporter = await waitForExporter(9000);
+      if (!exporter) {
+        throw new ExportError('Mobile render engine did not initialize in time. Please try again.', 'env');
+      }
+      const out = await exporter.startExport(project, {
+        allowWebm: allowWebmFallback,
+        onProgress: progressHandler,
+        onStage: (s) => setStageTitle(s),
+        signal,
+      });
+      result = {
+        uri: out.uri,
+        mime: out.meta.mime,
+        bytes: out.meta.bytes,
+        durationMs: out.meta.durationMs,
+        width: out.meta.width,
+        height: out.meta.height,
+        container: out.meta.container,
+        encoder: 'mediarecorder',
+      };
+    } else {
+      result = await engine.export(project, {
+        allowWebmFallback,
+        onProgress: progressHandler,
+        onStage: (s) => setStageTitle(s),
+        signal,
+      });
+    }
     if (signal.aborted) throw new ExportError('Export cancelled.', 'cancelled');
 
     setStageTitle('Validating exported video');
@@ -258,16 +314,22 @@ export default function StudioPublish() {
         haptic.success();
         toast.show({ message: `Exported (${fmtBytes(result.bytes)} · ${result.container.toUpperCase()})`, icon: 'checkmark-circle', tone: 'success' });
       } else {
-        setStageTitle('Saving to your gallery');
+        setStageTitle('Saving video to your gallery');
         let saved = false;
         try {
-          saved = (await saveImage(result.uri, `cut-${project.id}-${result.bytes}`)).saved;
+          const perm = await ensureMediaPermission();
+          if (perm === 'denied') throw new Error('Storage permission denied');
+          const asset = await MediaLibrary.createAssetAsync(result.uri);
+          let album = await MediaLibrary.getAlbumAsync('Hallyu').catch(() => null);
+          if (!album) album = await MediaLibrary.createAlbumAsync('Hallyu', asset, false).catch(() => null);
+          else await MediaLibrary.addAssetsToAlbumAsync(asset, album, false).catch(() => {});
+          saved = true;
         } catch (err) {
           toast.show({ message: (err as Error)?.message || 'Could not save to the gallery', tone: 'danger' });
         }
         haptic.success();
         toast.show({
-          message: saved ? `Saved to your gallery (${fmtBytes(result.bytes)})` : `Exported (${fmtBytes(result.bytes)})`,
+          message: saved ? `Saved video to your gallery (${fmtBytes(result.bytes)})` : `Exported (${fmtBytes(result.bytes)})`,
           icon: 'checkmark-circle',
           tone: 'success',
           actionLabel: 'Share',

@@ -17,8 +17,9 @@ import { AppState as RNAppState, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { ErrorBoundary } from '../components/ui/ErrorBoundary';
+import { LiveGuideOverlay } from '../components/guide/LiveGuideOverlay';
 import { MilestoneWatcher } from '../components/moments/MilestoneWatcher';
+import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { ToastProvider, toast } from '../components/ui/Toast';
 import { colors } from '../constants/theme';
 import { reportError } from '../lib/analytics';
@@ -250,6 +251,9 @@ export default function RootLayout() {
                   }}
                 />
               </Stack>
+              <ErrorBoundary scope="LiveGuide" silent>
+                <LiveGuideOverlay />
+              </ErrorBoundary>
             </ErrorBoundary>
           </ToastProvider>
           </SeasonalProvider>
