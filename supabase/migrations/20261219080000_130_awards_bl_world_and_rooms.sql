@@ -1,4 +1,4 @@
--- 130 — Hallyu Awards 2026: Boys Love joins as the fourth ballot world, plus official BL fan rooms.
+-- 130 — Hallyu Awards 2026: Boys Love joins as the fourth ballot world, plus Nari-hosted BL fan rooms.
 --
 -- Adds 5 BL categories (35 nominations, world B) to the 2026 edition without touching the 48 existing
 -- categories or any votes. Nominees only: no pre-declared winners, no ratings or view counts.
@@ -116,7 +116,7 @@ begin
   ) as v(name, fandom, description, cover_tone, cover_url) loop
     if exists (select 1 from public.communities c where c.name = r.name and c.owner_id = host) then continue; end if;
     insert into public.communities (name, fandom, description, cover_tone, cover_url, owner_id, join_policy, is_locked, is_official, member_count)
-    values (r.name, r.fandom, r.description, r.cover_tone, r.cover_url, host, 'open', false, false, 1)
+    values (r.name, r.fandom, r.description, r.cover_tone, r.cover_url, host, 'open', false, false, 0)
     returning id into new_id;
     insert into public.community_members (community_id, user_id, role, status)
     values (new_id, host, 'moderator', 'active')
