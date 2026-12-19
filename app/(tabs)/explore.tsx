@@ -393,7 +393,7 @@ export default function Explore() {
               Vote in this year’s official fan awards
             </Text>
             <Text variant="caption" tone="secondary" numberOfLines={1}>
-              K-Drama, C-Drama & Fans’ Choice ballots open now
+              K-Drama, C-Drama, Anime & BL ballots open now
             </Text>
           </View>
           <View style={styles.awardsCtaPill}>

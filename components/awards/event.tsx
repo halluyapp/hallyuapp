@@ -269,7 +269,7 @@ export function AnimatedPctBar({
   );
 }
 
-export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, onSecondary, secondaryLabel, onPromoAds, promoLabel, topInset = 0, scrollY, awardCount = 48 }: {
+export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, onSecondary, secondaryLabel, onPromoAds, promoLabel, topInset = 0, scrollY, awardCount = 53 }: {
   edition: AwardEdition | null; stage: EventStage; turnout: { votes: number; voters: number };
   onPrimary: () => void; primaryLabel: string; onSecondary?: () => void; secondaryLabel?: string;
   onPromoAds?: () => void; promoLabel?: string; topInset?: number;
@@ -324,7 +324,7 @@ export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, on
         </View>
         <Serif size={isWide ? 48 : 40} style={{ textAlign: 'center', marginTop: space.x3 }}>{edition?.title ?? 'Hallyu Awards 2026'}</Serif>
         <Text variant="bodySmall" style={{ color: GOLD_SOFT, textAlign: 'center', letterSpacing: 1.6, marginTop: 6 }}>
-          {(edition?.tagline ?? 'The Official 2026 Honors · K-Drama, C-Drama, Anime & Film').toUpperCase()}
+          {(edition?.tagline ?? 'The Official 2026 Honors · K-Drama, C-Drama, Anime, BL & Film').toUpperCase()}
         </Text>
         <View style={styles.heroRule} />
         {target ? <BigCountdown iso={target} label={targetLabel} /> : null}
@@ -335,7 +335,7 @@ export function EventHero({ edition, stage, turnout, onPrimary, primaryLabel, on
           </Text>
         ) : stage === 'voting' || stage === 'closing' ? (
           <Text variant="caption" style={{ color: 'rgba(255,255,255,0.75)', textAlign: 'center', marginTop: space.x3 }}>
-            {awardCount} awards across K-Drama, C-Drama, Anime &amp; Film. Cast your ballot now.
+            {awardCount} awards across K-Drama, C-Drama, Anime, BL &amp; Film. Cast your ballot now.
           </Text>
         ) : null}
         <Pressable onPress={onPrimary} accessibilityRole="button" style={({ pressed }) => [styles.goldCta, pressed && { opacity: 0.9, transform: [{ scale: 0.985 }] }]}>

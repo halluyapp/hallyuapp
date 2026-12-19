@@ -25,7 +25,8 @@ export const DEFAULT_WEB_BASE_URL = 'https://halluyapp.github.io/hallyuapp';
 export const PRODUCTION_WEB_ORIGIN = 'https://halluyapp.github.io';
 export const PRODUCTION_WEB_BASE_PATH = '/hallyuapp';
 export const PRODUCTION_WEB_URL = DEFAULT_WEB_BASE_URL;
-export const CANONICAL_WEB_ORIGIN = 'https://hallyuapp.com';
+/** Live Vercel production host. Switch to https://hallyuapp.com once that domain's DNS points at Vercel. */
+export const CANONICAL_WEB_ORIGIN = 'https://hallyuapp.vercel.app';
 
 /**
  * The Rork Cloud backend this build talks to (managed by Rork — migrations live in
@@ -90,7 +91,7 @@ export const buildHallyuUrl = buildWebUrl;
 /**
  * Canonical production web origin (spec §17). ONE central configuration for every externally
  * visible Hallyu URL: the configured `EXPO_PUBLIC_CANONICAL_ORIGIN` (when set to a custom
- * deployment domain) wins; otherwise the canonical production CNAME domain (`https://hallyuapp.com`).
+ * deployment domain) wins; otherwise the live production host (`https://hallyuapp.vercel.app`).
  * Never hand-assemble public URLs — build them through `canonicalUrl()` / `awardsUrl()`.
  */
 export function canonicalOrigin(): string {

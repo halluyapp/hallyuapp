@@ -27,12 +27,12 @@ import {
 import { useAuth } from '../../../lib/auth';
 import { haptic } from '../../../lib/hooks';
 
-type World = 'all' | 'K' | 'C' | 'J';
+type World = 'all' | 'K' | 'C' | 'J' | 'B';
 
 export default function CategoryScreen() {
   const { id, world: worldParam } = useLocalSearchParams<{ id: string; world?: string }>();
   const categoryId = String(id ?? '');
-  const activeScope: AwardsWorldFilter = worldParam === 'K' || worldParam === 'C' || worldParam === 'J' ? worldParam : 'all';
+  const activeScope: AwardsWorldFilter = worldParam === 'K' || worldParam === 'C' || worldParam === 'J' || worldParam === 'B' ? worldParam : 'all';
   const scrollY = useRef(new Animated.Value(0)).current;
   const [celebrate, setCelebrate] = useState<string | null>(null);
   const endCelebrate = useCallback(() => setCelebrate(null), []);
@@ -120,8 +120,8 @@ export default function CategoryScreen() {
     [allCategories, categoryId, ballot.today, activeScope],
   );
   const { otherWorld, otherWorldNextId } = useMemo(() => {
-    if (activeScope !== 'K' && activeScope !== 'C' && activeScope !== 'J') return { otherWorld: null, otherWorldNextId: null };
-    const order: ('K' | 'C' | 'J')[] = ['K', 'C', 'J'];
+    if (activeScope !== 'K' && activeScope !== 'C' && activeScope !== 'J' && activeScope !== 'B') return { otherWorld: null, otherWorldNextId: null };
+    const order: ('K' | 'C' | 'J' | 'B')[] = ['K', 'C', 'J', 'B'];
     const start = order.indexOf(activeScope);
     for (let i = 1; i < order.length; i++) {
       const w = order[(start + i) % order.length];
@@ -361,9 +361,9 @@ export default function CategoryScreen() {
                   You voted for <Text variant="caption" style={{ color: GOLD_SOFT, fontFamily: fonts.bold }}>{nominees.find((n) => n.id === myToday)?.display_name}</Text> today · vote again tomorrow
                 </Text>
                 <View style={{ flexDirection: 'row', gap: space.x2 }}>
-                  <Pressable onPress={onShare} style={[styles.dockBtn, styles.dockGhost]}>
+                  <Pressable onPress={() => router.push(awardsPaths.myPicks())} accessibilityLabel="Share my picks card" style={[styles.dockBtn, styles.dockGhost]}>
                     <Ionicons name="share-social-outline" size={16} color={palette.white} />
-                    <Text variant="button" style={{ color: palette.white }}>Share</Text>
+                    <Text variant="button" style={{ color: palette.white }}>My picks</Text>
                   </Pressable>
                   {nextId ? (
                     <Pressable onPress={() => router.replace(awardsPaths.category(nextId, activeScope))} style={[styles.dockBtn, styles.dockBtnActive, { flex: 1.6 }]}>

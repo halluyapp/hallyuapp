@@ -5,7 +5,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Modal, Pressable, RefreshControl, StyleSheet, View, useWindowDimensions } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -47,8 +47,10 @@ export default function AwardsHome() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [worldFilter, setWorldFilter] = useState<AwardsWorldFilter>(() => readStoredAwardsWorldSync() ?? 'all');
-  const [worldChoiceSet, setWorldChoiceSet] = useState<boolean>(() => readStoredAwardsWorldSync() !== null);
+  const { world: worldParam } = useLocalSearchParams<{ world?: string }>();
+  const linkedWorld = worldParam === 'K' || worldParam === 'C' || worldParam === 'J' || worldParam === 'B' ? worldParam : null;
+  const [worldFilter, setWorldFilter] = useState<AwardsWorldFilter>(() => linkedWorld ?? readStoredAwardsWorldSync() ?? 'all');
+  const [worldChoiceSet, setWorldChoiceSet] = useState<boolean>(() => linkedWorld !== null || readStoredAwardsWorldSync() !== null);
   const [chooseWorldOpen, setChooseWorldOpen] = useState(false);
   const [adsOpen, setAdsOpen] = useState(false);
   const scrollY = useRef(new Animated.Value(0)).current;
@@ -84,7 +86,7 @@ export default function AwardsHome() {
   const categories = useMemo(() => event?.categories ?? [], [event]);
   const worldCounts = useMemo(() => {
     const m: Record<string, number> = {};
-    for (const w of ['K', 'C', 'J', 'Global'] as const) m[w] = filterCategoriesByWorld(categories, w).length;
+    for (const w of ['K', 'C', 'J', 'B', 'Global'] as const) m[w] = filterCategoriesByWorld(categories, w).length;
     return m;
   }, [categories]);
   const worldBackdrops = useMemo(() => {
@@ -108,7 +110,7 @@ export default function AwardsHome() {
   const votedToday = activeBallotCategories.filter((c) => ballot.today[c.id]).length;
   const nextUnvoted = activeBallotCategories.find((c) => !ballot.today[c.id] && c.status === 'open');
   const winnersList = useMemo(() => categories.filter((c) => event?.winners[c.id]), [categories, event]);
-  const categoryCount = categories.length || 48;
+  const categoryCount = categories.length || 53;
 
   const gridCols = width >= 1080 ? 3 : 2;
   const gridGap = width >= 720 ? space.x4 : space.x3;
@@ -219,6 +221,22 @@ export default function AwardsHome() {
                       : undefined
               }
             />
+          ) : null}
+
+          {signedIn && Object.keys(ballot.picks ?? ballot.today).length > 0 ? (
+            <Pressable
+              onPress={() => router.push(awardsPaths.myPicks())}
+              accessibilityRole="button"
+              accessibilityLabel="Share my picks"
+              style={({ pressed }) => [styles.sharePicks, { opacity: pressed ? 0.85 : 1 }]}
+            >
+              <Ionicons name="share-social" size={18} color={GOLD} />
+              <View style={{ flex: 1 }}>
+                <Text variant="label">Share my picks</Text>
+                <Text variant="caption" tone="secondary">Turn your ballot into a Story card for Instagram and WhatsApp</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={GOLD_SOFT} />
+            </Pressable>
           ) : null}
 
           {categories.length > 0 ? (
@@ -382,13 +400,13 @@ export default function AwardsHome() {
                     world: w.key as AwardsWorldFilter,
                     title: w.label,
                     desc: `${worldCounts[w.key]} categories`,
-                    icon: (w.key === 'K' ? 'sparkles' : w.key === 'C' ? 'flame' : 'planet') as keyof typeof Ionicons.glyphMap,
+                    icon: (w.key === 'K' ? 'sparkles' : w.key === 'C' ? 'flame' : w.key === 'B' ? 'heart' : 'planet') as keyof typeof Ionicons.glyphMap,
                     accent: w.accent,
                   })),
                   {
                     world: 'all' as AwardsWorldFilter,
                     title: 'Every World',
-                    desc: `All ${categoryCount} categories · K-Drama, C-Drama & Anime`,
+                    desc: `All ${categoryCount} categories · K-Drama, C-Drama, Anime & BL`,
                     icon: 'trophy' as keyof typeof Ionicons.glyphMap,
                     accent: GOLD_SOFT,
                   },
@@ -451,4 +469,5 @@ const styles = StyleSheet.create({
   modalOption: { flexDirection: 'row', alignItems: 'center', gap: space.x3, padding: space.x4, minHeight: 74, borderRadius: radius.lg, backgroundColor: 'rgba(255,255,255,0.04)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.16)' },
   modalOptionActive: { borderColor: GOLD, backgroundColor: 'rgba(217,178,95,0.10)', borderWidth: 1.5 },
   modalIconWrap: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, backgroundColor: 'rgba(0,0,0,0.45)' },
+  sharePicks: { flexDirection: 'row', alignItems: 'center', gap: space.x3, marginHorizontal: space.x4, marginTop: space.x3, padding: space.x3, borderRadius: radius.lg, borderWidth: 1, borderColor: 'rgba(232,193,112,0.35)', backgroundColor: 'rgba(232,193,112,0.06)' },
 });

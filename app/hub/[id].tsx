@@ -8,6 +8,7 @@ import { Text } from '../../components/ui/Text';
 import { TopBar } from '../../components/ui/TopBar';
 import { colors, radius, space } from '../../constants/theme';
 import { DramaRail } from '../../components/drama/DramaCard';
+import { supabase } from '../../lib/api/client';
 import { tropeCatalogTitles } from '../../lib/api/features';
 import { FANDOMS, HUBS, TROPES, hubById } from '../../lib/fandoms';
 import type { Drama } from '../../lib/model';
@@ -33,6 +34,10 @@ const HUB_TROPES: Record<string, string[]> = {
 };
 
 // Which tagger trope feeds each hub shelf. Only shelves with a real tag appear here.
+/** Official fan rooms and award ballots that belong to a hub. */
+const HUB_ROOMS: Record<string, string[]> = { bl: ['BL Lounge', 'Thai BL'] };
+const HUB_AWARDS_WORLD: Record<string, string> = { bl: 'B' };
+
 const HUB_TROPE_ID: Record<string, string> = {
   bl: 'bl',
   gl: 'gl',
@@ -55,6 +60,29 @@ export default function HubScreen() {
   const tropes = (hub ? HUB_TROPES[hub.id] ?? [] : []).filter((t) => (TROPES as readonly string[]).includes(t));
   const tropeId = hub ? HUB_TROPE_ID[hub.id] : undefined;
   const [tagged, setTagged] = useState<Drama[]>([]);
+  const [rooms, setRooms] = useState<{ id: string; name: string; member_count: number }[]>([]);
+  const roomNames = hub ? HUB_ROOMS[hub.id] : undefined;
+  const awardsWorld = hub ? HUB_AWARDS_WORLD[hub.id] : undefined;
+
+  useEffect(() => {
+    let alive = true;
+    if (!roomNames?.length || !supabase) {
+      setRooms([]);
+      return;
+    }
+    void supabase
+      .from('communities')
+      .select('id, name, member_count')
+      .eq('is_official', true)
+      .in('name', roomNames)
+      .then(({ data }) => {
+        if (!alive || !data) return;
+        setRooms([...data].sort((a, b) => roomNames.indexOf(a.name) - roomNames.indexOf(b.name)));
+      }, () => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [roomNames]);
 
   useEffect(() => {
     let alive = true;
@@ -115,6 +143,51 @@ export default function HubScreen() {
             </Text>
           </Pressable>
         </View>
+
+        {rooms.length || awardsWorld ? (
+          <View style={styles.section}>
+            <Text variant="caption" tone="tertiary" style={styles.label}>
+              Your space
+            </Text>
+            {rooms.map((r) => (
+              <Pressable
+                key={r.id}
+                onPress={() => router.push(`/community/${r.id}`)}
+                accessibilityRole="button"
+                accessibilityLabel={`Open the ${r.name} room`}
+                style={({ pressed }) => [styles.spaceRow, { borderColor: `${hub.tint}55`, opacity: pressed ? 0.85 : 1 }]}
+              >
+                <View style={[styles.spaceIcon, { backgroundColor: `${hub.tint}22` }]}>
+                  <Ionicons name="chatbubbles-outline" size={18} color={hub.tint} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text variant="label">{r.name}</Text>
+                  <Text variant="caption" tone="secondary">
+                    Official room{r.member_count > 0 ? ` · ${r.member_count} member${r.member_count === 1 ? '' : 's'}` : ' · be one of the first to join'}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+              </Pressable>
+            ))}
+            {awardsWorld ? (
+              <Pressable
+                onPress={() => router.push(`/awards?world=${awardsWorld}`)}
+                accessibilityRole="button"
+                accessibilityLabel={`Vote in the ${hub.label} awards`}
+                style={({ pressed }) => [styles.spaceRow, { borderColor: `${hub.tint}55`, opacity: pressed ? 0.85 : 1 }]}
+              >
+                <View style={[styles.spaceIcon, { backgroundColor: `${hub.tint}22` }]}>
+                  <Ionicons name="trophy-outline" size={18} color={hub.tint} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text variant="label">Vote in the BL Awards 2026</Text>
+                  <Text variant="caption" tone="secondary">Series, couple, actor and hidden gem of the year</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
 
         {tagged.length ? (
           <View style={styles.section}>
@@ -208,6 +281,8 @@ const styles = StyleSheet.create({
     marginTop: space.x1,
   },
   section: { gap: space.x2 },
+  spaceRow: { flexDirection: 'row', alignItems: 'center', gap: space.x3, padding: space.x3, borderRadius: radius.lg, borderWidth: 1, backgroundColor: colors.surface1 },
+  spaceIcon: { width: 40, height: 40, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center' },
   rowHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   label: { textTransform: 'uppercase', letterSpacing: 0.6 },
 });

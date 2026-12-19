@@ -49,7 +49,7 @@ export interface AwardNominee {
   display_name: string; subtitle: string | null; editorial: string | null;
   tmdb_id: number | null; tmdb_media_type: 'tv' | 'movie' | 'person' | null;
   image_path: string | null; sort: number; external_ref: string | null; archived: boolean;
-  world?: 'K' | 'C' | 'J' | 'Global' | null;
+  world?: 'K' | 'C' | 'J' | 'B' | 'Global' | null;
 }
 export interface AwardStanding {
   nominee_id: string; display_name: string; votes: number; pct: number;
@@ -341,7 +341,12 @@ export async function fetchAwardsEvent(): Promise<AwardsEvent> {
 }
 
 /** The signed-in member's votes: today's pick per category + lifetime vote count per category. */
-export interface MyBallot { today: Record<string, string>; total: Record<string, number> }
+export interface MyBallot {
+  today: Record<string, string>;
+  total: Record<string, number>;
+  /** Your most recent pick in each category (category id → nominee id). */
+  picks?: Record<string, string>;
+}
 export function lagosDay(d = new Date()): string {
   try {
     return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
@@ -358,10 +363,17 @@ export async function fetchMyBallot(signedIn: boolean): Promise<MyBallot> {
     .select('category_id, nominee_id, vote_day');
   if (error) return empty;
   const day = lagosDay();
+  const picks: Record<string, string> = {};
+  const pickDay: Record<string, string> = {};
   for (const v of (data ?? []) as { category_id: string; nominee_id: string; vote_day: string }[]) {
     empty.total[v.category_id] = (empty.total[v.category_id] ?? 0) + 1;
     if (v.vote_day === day) empty.today[v.category_id] = v.nominee_id;
+    if (!pickDay[v.category_id] || v.vote_day >= pickDay[v.category_id]) {
+      pickDay[v.category_id] = v.vote_day;
+      picks[v.category_id] = v.nominee_id;
+    }
   }
+  empty.picks = picks;
   return empty;
 }
 
@@ -433,8 +445,16 @@ export const awardsPaths = {
   nominee: (id: string) => `/awards/nominee/${id}`,
   hallOfFame: () => '/awards/hall-of-fame',
   ceremony: () => '/awards/ceremony',
+  myPicks: () => '/awards/my-picks',
   admin: () => '/awards/admin',
 };
+
+/** Public link a shared picks card points to, tagged so visits from shares are countable. */
+export function awardsInviteUrl(source: string, world?: AwardsWorldFilter | null): string {
+  const q = new URLSearchParams({ utm_source: source, utm_medium: 'social', utm_campaign: 'awards2026' });
+  if (world && world !== 'all' && world !== 'Global') q.set('world', world);
+  return `${awardsUrl('/awards')}?${q.toString()}`;
+}
 export function awardsShareUrl(path: string): string {
   return awardsUrl(path);
 }
