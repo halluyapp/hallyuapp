@@ -97,15 +97,29 @@ begin
     'Migration 130: added the Boys Love world (5 categories, 35 nominations) to the 2026 edition');
 end $$;
 
--- Official BL fan rooms in Communities.
-insert into public.communities (name, fandom, description, cover_tone, cover_url, is_official, join_policy)
-select v.name, v.fandom, v.description, v.cover_tone, v.cover_url, true, 'open'
-from (values
-  ('BL Lounge', 'international',
-   'Boys Love from every world: Thai, Korean, Japanese, Chinese, Taiwanese and more. Ships, theories, OSTs and watch-alongs.',
-   '#FF9AD5', 'https://image.tmdb.org/t/p/w780/AqAGgoAlvWGBVAlEvIXTvcETzVG.jpg'),
-  ('Thai BL', 'thai',
-   'GMMTV, GagaOOLala, WeTV and every Thai BL in between. New episodes, couples and fan edits.',
-   '#F472B6', 'https://image.tmdb.org/t/p/w780/4LV2UcsHXxJXjjp8ryeP0qijrl2.jpg')
-) as v(name, fandom, description, cover_tone, cover_url)
-where not exists (select 1 from public.communities c where c.name = v.name and c.is_official);
+-- BL fan rooms in Communities, hosted by Nari (hallyu.ai). They are regular open rooms, not the one
+-- official room per world, so the Thai and International official slots stay free.
+do $$
+declare
+  host uuid := 'a1111111-1111-4111-8111-111111111111';
+  r record;
+  new_id uuid;
+begin
+  if not exists (select 1 from public.profiles where id = host) then return; end if;
+  for r in select * from (values
+    ('BL Lounge', 'international',
+     'Boys Love from every world: Thai, Korean, Japanese, Chinese, Taiwanese and more. Ships, theories, OSTs and watch-alongs.',
+     '#FF9AD5', 'https://image.tmdb.org/t/p/w780/AqAGgoAlvWGBVAlEvIXTvcETzVG.jpg'),
+    ('Thai BL', 'thai',
+     'GMMTV, GagaOOLala, WeTV and every Thai BL in between. New episodes, couples and fan edits.',
+     '#F472B6', 'https://image.tmdb.org/t/p/w780/4LV2UcsHXxJXjjp8ryeP0qijrl2.jpg')
+  ) as v(name, fandom, description, cover_tone, cover_url) loop
+    if exists (select 1 from public.communities c where c.name = r.name and c.owner_id = host) then continue; end if;
+    insert into public.communities (name, fandom, description, cover_tone, cover_url, owner_id, join_policy, is_locked, is_official, member_count)
+    values (r.name, r.fandom, r.description, r.cover_tone, r.cover_url, host, 'open', false, false, 1)
+    returning id into new_id;
+    insert into public.community_members (community_id, user_id, role, status)
+    values (new_id, host, 'moderator', 'active')
+    on conflict (community_id, user_id) do update set role = 'moderator', status = 'active';
+  end loop;
+end $$;

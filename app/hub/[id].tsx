@@ -36,6 +36,8 @@ const HUB_TROPES: Record<string, string[]> = {
 // Which tagger trope feeds each hub shelf. Only shelves with a real tag appear here.
 /** Official fan rooms and award ballots that belong to a hub. */
 const HUB_ROOMS: Record<string, string[]> = { bl: ['BL Lounge', 'Thai BL'] };
+/** Nari (hallyu.ai) hosts the BL rooms. */
+const BL_ROOM_HOST = 'a1111111-1111-4111-8111-111111111111';
 const HUB_AWARDS_WORLD: Record<string, string> = { bl: 'B' };
 
 const HUB_TROPE_ID: Record<string, string> = {
@@ -73,7 +75,7 @@ export default function HubScreen() {
     void supabase
       .from('communities')
       .select('id, name, member_count')
-      .eq('is_official', true)
+      .eq('owner_id', BL_ROOM_HOST)
       .in('name', roomNames)
       .then(({ data }) => {
         if (!alive || !data) return;
@@ -163,7 +165,7 @@ export default function HubScreen() {
                 <View style={{ flex: 1 }}>
                   <Text variant="label">{r.name}</Text>
                   <Text variant="caption" tone="secondary">
-                    Official room{r.member_count > 0 ? ` · ${r.member_count} member${r.member_count === 1 ? '' : 's'}` : ' · be one of the first to join'}
+                    Hosted by Nari{r.member_count > 0 ? ` · ${r.member_count} member${r.member_count === 1 ? '' : 's'}` : ' · be one of the first to join'}
                   </Text>
                 </View>
                 <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
