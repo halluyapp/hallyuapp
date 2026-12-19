@@ -26,6 +26,7 @@ import { Sheet } from '../../components/ui/Sheet';
 import { PostSkeleton } from '../../components/ui/Skeleton';
 import { EmptyState, InlineNotice } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
+import { Reveal } from '../../components/ui/Reveal';
 import { LiveIndicator, TopBar, Wordmark } from '../../components/ui/TopBar';
 import { useToast } from '../../components/ui/Toast';
 import { WebAppInstallBanner } from '../../components/web/WebAppInstallBanner';
@@ -385,10 +386,14 @@ function Home() {
   );
 
   const renderItem = useCallback(
-    ({ item }: { item: Row }) => {
+    ({ item, index }: { item: Row; index: number }) => {
       switch (item.kind) {
         case 'post':
-          return <PostCard post={item.post} reason={item.reason} />;
+          return (
+            <Reveal id={item.key} index={index}>
+              <PostCard post={item.post} reason={item.reason} />
+            </Reveal>
+          );
         case 'guest':
           return (
             <View style={styles.guest}>
