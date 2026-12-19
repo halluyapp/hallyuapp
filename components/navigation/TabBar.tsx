@@ -4,7 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts, motion, radius, shadows, sizes, space } from '../../constants/theme';
 import { haptic, useApp, useLayout, useReduceMotion, useRequireMember } from '../../lib/hooks';
@@ -191,9 +191,13 @@ function TabItem({
         ) : null}
       </Animated.View>
       {rail ? null : (
-        <Text variant="tabLabel" style={{ color: tint }} maxFontSizeMultiplier={1.4} numberOfLines={1}>
-          {label}
-        </Text>
+        <>
+          <Text variant="tabLabel" style={{ color: tint }} maxFontSizeMultiplier={1.4} numberOfLines={1}>
+            {label}
+          </Text>
+          {/* The Signal under the active tab — the same crimson dot as the logo. */}
+          <Animated.View pointerEvents="none" style={[styles.activeDot, { opacity: glow, transform: [{ scale: glow }] }]} />
+        </>
       )}
     </Pressable>
   );
@@ -240,7 +244,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'stretch',
     borderRadius: radius.full,
-    backgroundColor: 'rgba(15, 15, 19, 0.92)',
+    backgroundColor: Platform.OS === 'web' ? 'rgba(15, 15, 19, 0.72)' : 'rgba(15, 15, 19, 0.92)',
+    // Real frosted glass where the platform can blur behind a view (web); native keeps the dense fill.
+    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(22px) saturate(160%)' } as object) : null),
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.11)',
     overflow: 'visible',
@@ -253,6 +259,7 @@ const styles = StyleSheet.create({
   railItems: { alignItems: 'center', gap: space.x3 },
   railIndicator: { position: 'absolute', top: 8, width: 48, height: 36, borderRadius: radius.md, backgroundColor: colors.surface2 },
   item: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  activeDot: { position: 'absolute', bottom: 5, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.accentGlow, shadowColor: colors.accentGlow, shadowOpacity: 0.9, shadowRadius: 4, shadowOffset: { width: 0, height: 0 } },
   railItem: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', width: 60, height: 52, minHeight: 52, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingVertical: 6 },
   railCreateItem: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', width: 64, minHeight: 78, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingVertical: 4 },
   flashPill: { ...StyleSheet.absoluteFillObject, borderRadius: radius.full, backgroundColor: colors.accent },

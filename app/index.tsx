@@ -2,8 +2,8 @@ import { usePathname, useRouter, useRootNavigationState } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Animated, Platform, Pressable, StyleSheet, View } from 'react-native';
-import { Image } from 'expo-image';
 import { Text } from '../components/ui/Text';
+import { HallyuMark } from '../components/brand/HallyuMark';
 import { colors, motion } from '../constants/theme';
 import { lastCrash } from '../lib/crash';
 import { bootTrail, markBoot } from '../lib/boot';
@@ -274,7 +274,7 @@ export default function Index() {
   return (
     <View style={styles.root} accessibilityLabel="Hallyu is starting">
       <Animated.View style={{ opacity: fade, alignItems: 'center' }}>
-        <Image source={require('../assets/branding/splash-mark.png')} style={{ width: 160, height: 160 }} contentFit="contain" />
+        <HallyuMark box={160} variant="intro" />
       </Animated.View>
       {gateLine(conn) ? (
         <Text variant="caption" tone="secondary" style={styles.gate}>
