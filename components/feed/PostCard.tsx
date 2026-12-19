@@ -13,6 +13,7 @@ import { Avatar } from '../ui/Avatar';
 import { Poster } from '../ui/Poster';
 import { Sheet, SheetRow } from '../ui/Sheet';
 import { Text } from '../ui/Text';
+import { Tap } from '../ui/Tap';
 import { useToast } from '../ui/Toast';
 import { ReactionButton, ReactionSummary } from './Reactions';
 import { PollBlock } from './PollBlock';
@@ -415,7 +416,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
               accessibilityRole="link"
               accessibilityLabel={`${drama.title}${epLabel ? ` ${epLabel}` : ''}`}
             >
-              <Poster drama={drama} width={28} rounded={4} />
+              <Poster drama={drama} width={22} rounded={6} />
               {/* World first, then the title: "Anime · Frieren" — the context the brief asks for. */}
               <Text variant="caption" tone="secondary" numberOfLines={1}>
                 {dramaLabel(drama)}
@@ -483,18 +484,18 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
         <ReactionSummary counts={post.reactions} style={styles.reactionSummary} minKinds={2} />
         <View style={styles.actions}>
           <ReactionButton targetId={post.id} counts={post.reactions} />
-          <Pressable onPress={onOpenComments ?? open} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={`${post.commentCount} comments`}>
+          <Tap scaleTo={0.86} onPress={onOpenComments ?? open} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={`${post.commentCount} comments`}>
             <Ionicons name="chatbubble-outline" size={19} color={colors.textSecondary} />
             {post.commentCount ? (
               <Text variant="label" tone="secondary" numeric>
                 {compact(post.commentCount)}
               </Text>
             ) : null}
-          </Pressable>
-          <Pressable onPress={save} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={saved ? 'Remove bookmark' : 'Bookmark post'}>
+          </Tap>
+          <Tap scaleTo={0.86} onPress={save} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={saved ? 'Remove bookmark' : 'Bookmark post'}>
             <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={19} color={saved ? colors.accentText : colors.textSecondary} />
-          </Pressable>
-          <Pressable
+          </Tap>
+          <Tap scaleTo={0.86}
             onPress={() => {
               haptic.light();
               setSnapshotOpen(true);
@@ -505,9 +506,9 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
             accessibilityLabel={hasVideoOrOst ? 'Save post as video' : 'Save post as image'}
           >
             <Ionicons name={hasVideoOrOst ? 'videocam-outline' : 'camera-outline'} size={20} color={colors.textSecondary} />
-          </Pressable>
+          </Tap>
           {(post.video || post.images?.length) ? (
-            <Pressable onPress={download} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={toDevice ? 'Saved to device' : 'Download media'} accessibilityState={{ busy: saving }}>
+            <Tap scaleTo={0.86} onPress={download} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={toDevice ? 'Saved to device' : 'Download media'} accessibilityState={{ busy: saving }}>
               {saving ? (
                 <Text variant="label" tone="accent" numeric>
                   {savePct > 0 ? `${savePct}%` : '…'}
@@ -515,11 +516,11 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
               ) : (
                 <Ionicons name={toDevice ? 'download' : 'download-outline'} size={19} color={toDevice ? colors.accentText : colors.textSecondary} />
               )}
-            </Pressable>
+            </Tap>
           ) : null}
-          <Pressable onPress={share} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel="Share post">
+          <Tap scaleTo={0.86} onPress={share} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel="Share post">
             <Ionicons name="share-outline" size={19} color={colors.textSecondary} />
-          </Pressable>
+          </Tap>
         </View>
       </View>
 
@@ -675,7 +676,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
 }
 
 const styles = StyleSheet.create({
-  card: { paddingHorizontal: space.margin, paddingVertical: space.x4, gap: space.x3, borderBottomWidth: 1, borderBottomColor: colors.borderSubtle, backgroundColor: colors.canvas },
+  card: { paddingHorizontal: space.margin, paddingTop: space.x5, paddingBottom: space.x3, gap: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.08)', backgroundColor: colors.canvas },
   tombstone: { flexDirection: 'row', alignItems: 'center', gap: space.x2 },
   reason: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: -4 },
   author: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
@@ -686,16 +687,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.x2,
-    backgroundColor: colors.surface1,
-    borderRadius: radius.sm,
-    paddingVertical: 6,
-    paddingHorizontal: 10,
+    backgroundColor: colors.glass,
+    borderRadius: radius.full,
+    paddingVertical: 5,
+    paddingLeft: 5,
+    paddingRight: 12,
     alignSelf: 'flex-start',
     maxWidth: '100%',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
+    borderColor: 'rgba(255,255,255,0.10)',
   },
-  epChip: { backgroundColor: colors.accentSoft, paddingHorizontal: 6, height: 20, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  epChip: { backgroundColor: colors.accentSoft, paddingHorizontal: 7, height: 20, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center' },
   kindRow: { flexDirection: 'row' },
   ratingRow: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
   ratingBox: {

@@ -8,6 +8,8 @@ import { IconButton } from './IconButton';
 import { Text } from './Text';
 import { SantaHat } from '../seasonal/SantaHat';
 import { useSeasonal } from '../../lib/seasonal';
+import { useReduceMotion } from '../../lib/hooks';
+import { curves, springs } from '../../lib/motion';
 
 interface TopBarProps {
   title?: string;
@@ -64,16 +66,94 @@ export function TopBar({ title, subtitle, mode = 'stack', onBack, right, left, t
   );
 }
 
-/** The wordmark for Home's top bar: "Hallyu" + the Signal. */
+/**
+ * The wordmark for Home's top bar: "Hallyu" + the Signal.
+ *
+ * On first mount the letters rise in one after another, then the Signal dot drops onto the baseline
+ * with a spring and broadcasts a ring. After that the dot pings quietly every few seconds — the app
+ * is "on air". The entrance plays once per session; reduced motion renders it still.
+ */
+let wordmarkPlayed = false;
 export function Wordmark({ size = 24 }: { size?: number }) {
   const { themeKey } = useSeasonal();
+  const reduce = useReduceMotion();
+  const letters = 'Hallyu'.split('');
+  const skip = reduce || wordmarkPlayed;
+  const rise = useRef(letters.map(() => new Animated.Value(skip ? 1 : 0))).current;
+  const dot = useRef(new Animated.Value(skip ? 1 : 0)).current;
+  const ring = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (reduce) return;
+    const ping = Animated.sequence([
+      Animated.timing(ring, { toValue: 1, duration: 1200, easing: curves.enter, useNativeDriver: true }),
+      Animated.timing(ring, { toValue: 0, duration: 0, useNativeDriver: true }),
+    ]);
+    const entrance = wordmarkPlayed
+      ? Animated.delay(0)
+      : Animated.sequence([
+          Animated.stagger(55, rise.map((v) => Animated.spring(v, { toValue: 1, ...springs.gentle }))),
+          Animated.spring(dot, { toValue: 1, ...springs.bouncy }),
+        ]);
+    wordmarkPlayed = true;
+    const seq = Animated.sequence([entrance, Animated.loop(Animated.sequence([ping, Animated.delay(5200)]))]);
+    seq.start();
+    return () => seq.stop();
+  }, [reduce, rise, dot, ring]);
+
+  const d = size * 0.28;
   return (
     <View style={styles.wordmark} accessibilityRole="header" accessibilityLabel="Hallyu">
       {themeKey === 'christmas' ? (
         <SantaHat size={size * 0.95} style={{ position: 'absolute', left: -size * 0.32, top: -size * 0.52, zIndex: 2, transform: [{ rotate: '-18deg' }] }} />
       ) : null}
-      <Text style={{ fontFamily: 'Pretendard-ExtraBold', fontSize: size, lineHeight: size + 6, letterSpacing: -size * 0.03, color: colors.textPrimary }}>Hallyu</Text>
-      <View style={{ width: size * 0.28, height: size * 0.28, borderRadius: size, backgroundColor: colors.accent, marginLeft: 2, marginTop: size * 0.42 }} />
+      <View style={{ flexDirection: 'row' }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        {letters.map((ch, i) => (
+          <Animated.Text
+            key={i}
+            style={{
+              fontFamily: 'Pretendard-ExtraBold',
+              fontSize: size,
+              lineHeight: size + 6,
+              letterSpacing: -size * 0.035,
+              color: colors.textPrimary,
+              opacity: rise[i],
+              transform: [{ translateY: rise[i]!.interpolate({ inputRange: [0, 1], outputRange: [size * 0.45, 0] }) }],
+            }}
+          >
+            {ch}
+          </Animated.Text>
+        ))}
+      </View>
+      <View style={{ width: d, height: d, marginLeft: 2, marginTop: size * 0.42 }}>
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            width: d,
+            height: d,
+            borderRadius: d,
+            borderWidth: 1.5,
+            borderColor: colors.accentGlow,
+            opacity: ring.interpolate({ inputRange: [0, 0.1, 1], outputRange: [0, 0.8, 0] }),
+            transform: [{ scale: ring.interpolate({ inputRange: [0, 1], outputRange: [1, 3.2] }) }],
+          }}
+        />
+        <Animated.View
+          style={{
+            width: d,
+            height: d,
+            borderRadius: d,
+            backgroundColor: colors.accent,
+            shadowColor: colors.accentGlow,
+            shadowOpacity: 0.85,
+            shadowRadius: 6,
+            shadowOffset: { width: 0, height: 0 },
+            opacity: dot.interpolate({ inputRange: [0, 0.2, 1], outputRange: [0, 1, 1] }),
+            transform: [{ translateY: dot.interpolate({ inputRange: [0, 1], outputRange: [-size * 0.9, 0] }) }, { scale: dot }],
+          }}
+        />
+      </View>
     </View>
   );
 }
