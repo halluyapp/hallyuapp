@@ -42,12 +42,45 @@ module.exports = ({ config }) => {
     : [];
 
   const appUrl = (process.env.APP_URL || process.env.EXPO_PUBLIC_APP_URL || '').trim();
+  const easProjectId = (
+    process.env.EAS_PROJECT_ID ||
+    process.env.EXPO_PROJECTID ||
+    config.extra?.eas?.projectId ||
+    ''
+  ).trim();
+  const updateChannel = (process.env.EXPO_PUBLIC_UPDATE_CHANNEL || 'production').trim();
+  // Dedicated native layer version: bump ONLY when native modules/permissions/SDK change,
+  // so routine JS/UI releases share the same runtimeVersion and deliver seamlessly via OTA.
+  const otaRuntimeVersion = (process.env.EXPO_PUBLIC_OTA_RUNTIME_VERSION || 'sdk-51-native-1').trim();
 
   return {
     ...config,
     version: appVersion,
+    runtimeVersion: otaRuntimeVersion,
+    updates: easProjectId
+      ? {
+          enabled: true,
+          url: `https://u.expo.dev/${easProjectId}`,
+          checkAutomatically: 'ON_LOAD',
+          fallbackToCacheTimeout: 0,
+          requestHeaders: {
+            'expo-channel-name': updateChannel,
+          },
+        }
+      : {
+          enabled: false,
+          checkAutomatically: 'NEVER',
+        },
     extra: {
       ...config.extra,
+      ...(easProjectId
+        ? {
+            eas: {
+              ...config.extra?.eas,
+              projectId: easProjectId,
+            },
+          }
+        : {}),
       ...(appUrl
         ? {
             router: {
@@ -59,7 +92,11 @@ module.exports = ({ config }) => {
     },
     ios: {
       ...config.ios,
-      associatedDomains: ['applinks:halluyapp.github.io', 'applinks:hallyuapp.github.io'],
+      associatedDomains: [
+        'applinks:hallyuapp.vercel.app',
+        'applinks:halluyapp.github.io',
+        'applinks:hallyuapp.github.io',
+      ],
     },
     android: {
       ...config.android,
@@ -76,6 +113,18 @@ module.exports = ({ config }) => {
               scheme: 'https',
               host: 'halluyapp.github.io',
               pathPrefix: '/hallyuapp',
+            },
+          ],
+          category: ['BROWSABLE', 'DEFAULT'],
+        },
+        {
+          action: 'VIEW',
+          autoVerify: true,
+          data: [
+            {
+              scheme: 'https',
+              host: 'hallyuapp.vercel.app',
+              pathPrefix: '/',
             },
           ],
           category: ['BROWSABLE', 'DEFAULT'],

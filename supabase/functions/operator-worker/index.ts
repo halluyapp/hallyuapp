@@ -339,7 +339,19 @@ async function processTask(args: ProcessArgs): Promise<Record<string, unknown>> 
   }
 
   if (task.task_type === 'reply_sweep') {
-    return runAutonomousReplySweep({ admin, task, staff, policy, catalog, toolRows, toolByName });
+    try {
+      return await runAutonomousReplySweep({ admin, task, staff, policy, catalog, toolRows, toolByName });
+    } catch (err) {
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      await admin
+        .rpc('operator_fail_task', {
+          p_task: task.id,
+          p_error_code: 'engine_error',
+          p_error_detail: redactSecrets(msg).slice(0, 300),
+        })
+        .catch(() => undefined);
+      return { task_id: task.id, outcome: 'failed', error_code: 'engine_error' };
+    }
   }
 
   const rawChannel = (
@@ -1011,7 +1023,7 @@ async function completeTask(
 }
 
 async function runAutonomousReplySweep(args: ProcessArgs): Promise<Record<string, unknown>> {
-  const { admin, task, staff, catalog } = args;
+  const { admin, task, staff, catalog, toolRows, toolByName } = args;
   const maxReplies = Math.min(Math.max(Number(asRecord(task.input).max_replies ?? 6), 1), 12);
   const sinceIso = new Date(Date.now() - 24 * 3600_000).toISOString();
 
@@ -1058,6 +1070,8 @@ async function runAutonomousReplySweep(args: ProcessArgs): Promise<Record<string
       `select=id&author_id=eq.${staff.profile_id}&order=created_at.desc&limit=40`,
     ),
   ]);
+  const dmScanError = Boolean(dmRes.error || outboundRes.error);
+  const commentScanError = Boolean(commentsRes.error || staffRepliesRes.error || staffPostsRes.error);
   const staffCommentIds = new Set(asArray<Record<string, unknown>>(staffRepliesRes.data).map((r) => String(r.id ?? '')));
   const repliedCommentIds = new Set(asArray<Record<string, unknown>>(staffRepliesRes.data).map((r) => String(r.parent_id ?? '')));
   const staffPostIds = new Set(asArray<Record<string, unknown>>(staffPostsRes.data).map((r) => String(r.id ?? '')));
@@ -1205,7 +1219,7 @@ async function runAutonomousReplySweep(args: ProcessArgs): Promise<Record<string
               author_id: staff.profile_id,
               body: redactSecrets(cleanReply).slice(0, 1200),
               parent_id: commentId,
-              reply_to_user_id: c.author_id,
+              reply_to_user_id: typeof c.author_id === 'string' ? c.author_id : null,
             })
             .select('id')
             .limit(1);
@@ -1215,15 +1229,32 @@ async function runAutonomousReplySweep(args: ProcessArgs): Promise<Record<string
     }
   }
 
+  const degraded = !routingDecision.ok || dmScanError || commentScanError;
   const summary = {
-    content: `Reply sweep completed: ${dmRepliesSent} DM repl${dmRepliesSent === 1 ? 'y' : 'ies'} and ${commentRepliesSent} comment repl${commentRepliesSent === 1 ? 'y' : 'ies'} sent.`,
+    content: !routingDecision.ok
+      ? 'Reply sweep paused: no healthy tool-capable model route is currently available.'
+      : `Reply sweep completed: ${dmRepliesSent} DM repl${dmRepliesSent === 1 ? 'y' : 'ies'} and ${commentRepliesSent} comment repl${commentRepliesSent === 1 ? 'y' : 'ies'} sent.`,
     department: 'community_management',
     provider: routingDecision.servedProvider,
     model: routingDecision.servedModel,
-    verification_status: 'verified',
-    verification_summary: { dm_replies: dmRepliesSent, comment_replies: commentRepliesSent },
+    verification_status: degraded ? 'degraded' : 'verified',
+    verification_summary: {
+      dm_candidates: unansweredSenders.size,
+      comment_candidates: unansweredComments.length,
+      dm_replies: dmRepliesSent,
+      comment_replies: commentRepliesSent,
+      route_ok: routingDecision.ok,
+      dm_scan_error: dmScanError,
+      comment_scan_error: commentScanError,
+    },
     steps: [],
   };
   await completeTask(admin, task, staff, summary);
-  return { task_id: task.id, outcome: 'completed', dm_replies: dmRepliesSent, comment_replies: commentRepliesSent };
+  return {
+    task_id: task.id,
+    outcome: degraded ? 'degraded' : 'completed',
+    dm_replies: dmRepliesSent,
+    comment_replies: commentRepliesSent,
+    route_ok: routingDecision.ok,
+  };
 }

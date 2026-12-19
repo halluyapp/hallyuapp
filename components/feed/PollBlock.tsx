@@ -47,15 +47,15 @@ export function PollBlock({ postId, poll }: { postId: string; poll: PostPoll }) 
   return (
     <View style={styles.card} accessibilityLabel={`Poll: ${poll.question}`}>
       <View style={styles.head}>
-        <View style={styles.badge}>
-          <Ionicons name="stats-chart" size={11} color={colors.accent} />
-          <Text variant="overline" tone="accent">
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Ionicons name="stats-chart" size={12} color={colors.accent} />
+          <Text variant="overline" tone="accent" style={{ letterSpacing: 1.0 }}>
             POLL
           </Text>
         </View>
-        <Text variant="caption" tone="tertiary">
+        <Text variant="caption" tone="tertiary" numeric>
           {compact(poll.totalVotes)} {poll.totalVotes === 1 ? 'vote' : 'votes'}
-          {isClosed ? ' · Final' : hasVoted ? ' · Tap another to switch' : ''}
+          {isClosed ? ' · Final' : hasVoted ? ' · Tap to switch' : ''}
         </Text>
       </View>
 
@@ -82,7 +82,7 @@ export function PollBlock({ postId, poll }: { postId: string; poll: PostPoll }) 
               accessibilityLabel={`${opt}${showResults ? `, ${pct}%` : ''}`}
               style={({ pressed }) => [
                 styles.option,
-                selected ? styles.optionSelected : null,
+                selected ? { borderColor: colors.accent } : null,
                 pressed ? { opacity: 0.85 } : null,
               ]}
             >
@@ -123,6 +123,7 @@ export function PollBlock({ postId, poll }: { postId: string; poll: PostPoll }) 
                 {showResults ? (
                   <Text
                     variant="label"
+                    numeric
                     style={{
                       color: selected ? colors.accent : leading ? colors.textPrimary : colors.textSecondary,
                     }}
@@ -142,35 +143,23 @@ export function PollBlock({ postId, poll }: { postId: string; poll: PostPoll }) 
 const styles = StyleSheet.create({
   card: {
     marginTop: space.x3,
-    padding: space.x3,
+    padding: space.x3 + 2,
     borderRadius: radius.md,
-    backgroundColor: colors.surface1,
+    backgroundColor: 'rgba(255,255,255,0.03)',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderStrong,
+    borderColor: 'rgba(255,255,255,0.09)',
     gap: space.x3,
   },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  badge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: space.x2,
-    paddingVertical: 3,
-    borderRadius: radius.full,
-    backgroundColor: colors.accentSoft,
-  },
   option: {
     position: 'relative',
     minHeight: 42,
     borderRadius: radius.sm,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    backgroundColor: colors.surface2,
+    borderColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.025)',
     overflow: 'hidden',
     justifyContent: 'center',
-  },
-  optionSelected: {
-    borderColor: colors.accent,
   },
   fill: {
     position: 'absolute',

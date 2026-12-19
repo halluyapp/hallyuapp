@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, SectionList, StyleSheet, View } from 'react-native';
@@ -23,6 +24,7 @@ import { fetchFollowRequests, respondFollowRequest, type IncomingFollowRequest }
 import { useAuth } from '../../lib/auth';
 import { dayLabel, timeAgo } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
+import { withAlpha } from '../../lib/motion';
 import { Notification, NotificationGroup } from '../../lib/model';
 import { buildFullPostExcerpt, resolveNotificationFullBody } from '../../lib/notificationFormat';
 import { getState } from '../../lib/store';
@@ -255,15 +257,49 @@ export default function Activity() {
   const openedFullBody = opened ? resolveNotificationFullBody(opened, openedInfo?.sub, openedInfo?.fullSub) : undefined;
 
   if (guest) {
+    const previewRows = [
+      { icon: 'radio-outline' as const, title: 'Episode night alerts', sub: 'Know the moment a new episode goes live' },
+      { icon: 'chatbubble-ellipses-outline' as const, title: 'Replies & mentions', sub: 'Spoiler-safe threads around your exact episode' },
+      { icon: 'heart-outline' as const, title: 'Fandom reactions', sub: 'See who loved your reviews, clips and lists' },
+    ];
     return (
       <Screen header={<TopBar mode="root" title="Activity" large />}>
-        <EmptyState
-          icon="notifications-outline"
-          title="Your activity lives here"
-          body="Reactions, replies, episode nights and mentions — once you join."
-          actionLabel="Join Hallyu"
-          onAction={() => router.push('/(auth)/welcome')}
-        />
+        <View style={styles.guestWrap}>
+          <LinearGradient
+            pointerEvents="none"
+            colors={[withAlpha(colors.accent, 0.13), 'rgba(0,0,0,0)', '#000000']}
+            locations={[0, 0.5, 1]}
+            style={styles.ambientGlow}
+          />
+          <View style={styles.guestInner}>
+            <View style={styles.previewCard}>
+              <Text variant="overline" tone="tertiary" style={{ marginBottom: space.x2 }}>
+                WHAT SHOWS UP HERE
+              </Text>
+              {previewRows.map((row, idx) => (
+                <View key={row.title} style={[styles.previewRow, idx > 0 ? styles.previewDivider : null]}>
+                  <View style={[styles.previewIcon, { backgroundColor: withAlpha(colors.accent, 0.12) }]}>
+                    <Ionicons name={row.icon} size={17} color={colors.accent} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text variant="label" style={{ color: colors.textPrimary }}>{row.title}</Text>
+                    <Text variant="caption" tone="tertiary">{row.sub}</Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+            <Text variant="headline" align="center" style={{ marginTop: space.x6 }}>
+              Your activity lives here
+            </Text>
+            <Text variant="body" tone="secondary" align="center" style={{ marginTop: space.x2 }}>
+              Reactions, replies, episode nights and mentions — once you join.
+            </Text>
+            <View style={{ gap: space.x2 + 2, marginTop: space.x6, width: '100%' }}>
+              <Button label="Join Hallyu" size="lg" block onPress={() => router.push('/(auth)/sign-up')} />
+              <Button label="Sign in" variant="secondary" size="lg" block onPress={() => router.push('/(auth)/sign-in')} />
+            </View>
+          </View>
+        </View>
       </Screen>
     );
   }
@@ -295,6 +331,29 @@ export default function Activity() {
         value={tab}
         onChange={setTab}
       />
+      {counts.all > 0 ? (
+        <View style={styles.unreadBar}>
+          <Text variant="caption" tone="secondary">
+            {counts.all === 1 ? '1 unread notification' : `${counts.all} unread notifications`}
+          </Text>
+          <Pressable
+            onPress={() => {
+              haptic.light();
+              dispatch({ type: 'readNotifications', group: 'all' });
+              toast.show({ message: 'All marked as read' });
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Mark all notifications as read"
+            style={({ pressed }) => [styles.markReadBtn, pressed ? { opacity: 0.7 } : null]}
+          >
+            <Ionicons name="checkmark-done-outline" size={14} color={colors.accentText} />
+            <Text variant="caption" tone="accent" style={{ fontWeight: '600' }}>
+              Mark all read
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
       <SectionList
         refreshControl={refresh.control}
         onScroll={tabBar.onScroll}
@@ -305,11 +364,18 @@ export default function Activity() {
         stickySectionHeadersEnabled={false}
         ListHeaderComponent={
           followReqError ? (
-            <View style={{ paddingHorizontal: space.margin, paddingTop: space.x3 }}>
+            <View style={{ paddingHorizontal: space.margin, paddingTop: space.x3, gap: space.x2 }}>
               <InlineNotice
                 tone="warning"
                 icon="warning-outline"
                 text={`Could not check pending follow requests: ${followReqError}`}
+              />
+              <Button
+                label="Retry follow requests"
+                variant="secondary"
+                size="sm"
+                icon="refresh-outline"
+                onPress={() => void loadFollowReqs()}
               />
             </View>
           ) : followReqs.length > 0 ? (
@@ -414,9 +480,19 @@ export default function Activity() {
                   </View>
                 )}
                 <View style={{ flex: 1, gap: 2 }}>
-                  <Text variant="bodySmall" numberOfLines={3} style={!n.read ? { color: colors.textPrimary } : undefined}>
-                    {d.text}
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    {!n.read ? <View style={styles.unreadDot} accessibilityElementsHidden /> : null}
+                    <Text
+                      variant="bodySmall"
+                      numberOfLines={3}
+                      style={[
+                        { flex: 1 },
+                        !n.read ? { color: colors.textPrimary, fontWeight: '600' } : undefined,
+                      ]}
+                    >
+                      {d.text}
+                    </Text>
+                  </View>
                   {d.sub ? (
                     <Text variant="caption" tone="secondary" numberOfLines={2}>
                       {d.sub}
@@ -543,6 +619,23 @@ export default function Activity() {
 }
 
 const styles = StyleSheet.create({
+  unreadBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: space.margin,
+    paddingVertical: space.x2 + 2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.065)',
+    backgroundColor: colors.canvas,
+  },
+  markReadBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 4,
+    paddingHorizontal: 2,
+  },
   sectionTitle: { paddingHorizontal: space.margin, paddingTop: space.x5, paddingBottom: space.x2 },
   row: {
     flexDirection: 'row',
@@ -551,7 +644,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.margin,
     paddingVertical: space.x3 + 2,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.borderSubtle,
+    borderBottomColor: 'rgba(255,255,255,0.06)',
   },
   rowMain: {
     flex: 1,
@@ -559,7 +652,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: space.x3,
   },
-  unread: { backgroundColor: colors.surface1 },
+  unread: {
+    backgroundColor: 'rgba(255,255,255,0.032)',
+  },
+  unreadDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: colors.accent,
+    flexShrink: 0,
+  },
   sysIcon: {
     width: 40,
     height: 40,
@@ -574,13 +676,27 @@ const styles = StyleSheet.create({
     gap: space.x1,
   },
   rowMoreBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surface2,
+    backgroundColor: 'transparent',
   },
   detailScroll: { maxHeight: 320 },
   detailContent: { paddingHorizontal: space.margin, paddingBottom: space.x4 },
+  guestWrap: { flex: 1, justifyContent: 'center' },
+  ambientGlow: { position: 'absolute', left: 0, right: 0, top: 0, height: 320 },
+  guestInner: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.margin, paddingBottom: space.x12, maxWidth: 440, alignSelf: 'center', width: '100%' },
+  previewCard: {
+    width: '100%',
+    borderRadius: radius.lg,
+    backgroundColor: 'rgba(255,255,255,0.035)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.1)',
+    padding: space.x4,
+  },
+  previewRow: { flexDirection: 'row', alignItems: 'center', gap: space.x3, paddingVertical: space.x2 + 2 },
+  previewDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(255,255,255,0.055)' },
+  previewIcon: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
 });

@@ -143,5 +143,5 @@ export function Backdrop({
 const styles = StyleSheet.create({
   fallback: { flex: 1, padding: 10, paddingTop: 14, justifyContent: 'flex-start' },
   rule: { width: 18, height: 2, backgroundColor: colors.accent, marginBottom: 8, borderRadius: 1 },
-  edge: { borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
+  edge: { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.06)' },
 });

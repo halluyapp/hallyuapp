@@ -17,7 +17,7 @@ export function ActorPortrait({ actor, size = 72, square }: { actor: Actor; size
   const tones = ['#3B2F4A', '#2F3A2A', '#3A2A2A', '#2A3A3A', '#3F352A', '#2A3340', '#4A2F3A'];
   return (
     <View
-      style={{ width: size, height: square ? size * 1.25 : size, borderRadius: r, backgroundColor: tones[seed], overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}
+      style={{ width: size, height: square ? size * 1.25 : size, borderRadius: r, backgroundColor: tones[seed], borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.1)', overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}
       accessibilityRole="image"
       accessibilityLabel={actor.name}
     >
@@ -90,6 +90,7 @@ export function ActorCard({ actor, role, size = 72, style, layout = 'rail', righ
 }
 
 export function ActorRail({ actors, roles, size = 72 }: { actors: Actor[]; roles?: Record<string, string>; size?: number }) {
+  const stride = size + space.x4;
   return (
     <FlatList
       horizontal
@@ -98,6 +99,10 @@ export function ActorRail({ actors, roles, size = 72 }: { actors: Actor[]; roles
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={{ paddingHorizontal: space.margin, gap: space.x4 }}
       renderItem={({ item }) => <ActorCard actor={item} role={roles?.[item.id]} size={size} />}
+      getItemLayout={(_, index) => ({ length: stride, offset: space.margin + stride * index, index })}
+      maxToRenderPerBatch={6}
+      updateCellsBatchingPeriod={40}
+      removeClippedSubviews
     />
   );
 }

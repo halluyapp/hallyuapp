@@ -718,6 +718,8 @@ function Home() {
         onEndReached={loadMore}
         onEndReachedThreshold={0.6}
         initialNumToRender={windowing.initialNumToRender}
+        maxToRenderPerBatch={8}
+        updateCellsBatchingPeriod={40}
         windowSize={windowing.windowSize}
         removeClippedSubviews
         ListFooterComponent={
@@ -1012,16 +1014,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    height: 32,
-    paddingHorizontal: 10,
-    borderRadius: radius.sm,
-    backgroundColor: colors.surface1,
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: radius.full,
+    backgroundColor: 'rgba(255,255,255,0.04)',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderStrong,
+    borderColor: 'rgba(255,255,255,0.12)',
   },
   dropdownTriggerActive: {
-    borderColor: colors.accent,
-    backgroundColor: colors.accentSoft,
+    borderColor: 'rgba(225,29,72,0.45)',
+    backgroundColor: 'rgba(225,29,72,0.12)',
   },
   snoozeCountDot: {
     flexDirection: 'row',
@@ -1121,18 +1123,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     marginHorizontal: space.margin,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     borderRadius: radius.lg,
-    backgroundColor: colors.surface1,
-    borderWidth: 1,
-    borderColor: 'rgba(225,29,72,0.28)',
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(225,29,72,0.22)',
   },
   liveDotWrap: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(225,29,72,0.14)',
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(225,29,72,0.12)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1146,10 +1148,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radius.full,
-    backgroundColor: 'rgba(225,29,72,0.12)',
+    paddingLeft: 6,
   },
   socialInsertCard: {
     marginVertical: space.x2,

@@ -169,27 +169,37 @@ export function parseVibeQuery(raw: string): VibeQuery {
 export function worldOf(drama: Pick<Drama, 'format'>): FandomId | null {
   switch (drama.format) {
     case 'kdrama':
+    case 'kdrama-movie':
       return 'kdrama';
     case 'cdrama':
+    case 'cdrama-movie':
       return 'cdrama';
     case 'anime':
+    case 'anime-movie':
       return 'anime';
     case 'hollywood-series':
     case 'hollywood-movie':
       return 'hollywood';
     case 'thai-drama':
+    case 'thai-movie':
       return 'thai';
     case 'japanese-drama':
+    case 'japanese-movie':
       return 'japanese';
     case 'taiwanese-drama':
+    case 'taiwanese-movie':
       return 'taiwanese';
     case 'philippine-drama':
+    case 'philippine-movie':
       return 'philippine';
     case 'indian-series':
+    case 'indian-movie':
       return 'indian';
     case 'turkish-drama':
+    case 'turkish-movie':
       return 'turkish';
     case 'latin-drama':
+    case 'latin-movie':
       return 'latin';
     case 'european-series':
     case 'european-movie':

@@ -1,0 +1,69 @@
+name: PR & Branch Validation
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master, 'arena/**']
+  workflow_dispatch:
+
+concurrency:
+  group: pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Typecheck, Lint, Tests & SQL
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Verify no leaked secrets
+        run: node scripts/verify-no-secrets.mjs .
+
+      - name: TypeScript check
+        run: npm run typecheck
+
+      - name: Lint check
+        run: npm run lint
+
+      - name: SQL & DB schema verification
+        run: |
+          node scripts/verify-sql.mjs
+          node scripts/verify-db-types.mjs
+          node scripts/test-db-signatures.mjs
+          node scripts/test-apply-migrations.mjs
+
+      - name: Operator worker & bundle verification
+        run: node scripts/verify-operator.mjs
+
+      - name: Unit & regression tests
+        run: |
+          npm run test:prerelease
+          npm run test:audit
+          npm run test:stabilization
+          npm run test:auth-repairs
+          npm run test:web-update-build
+          npx --yes tsx --test scripts/tests/*.test.ts
+
+      - name: Upload test summary on failure
+        if: failure()
+        run: echo "::error title=PR validation failed::Check failing step logs above before merging or publishing OTA/APK."

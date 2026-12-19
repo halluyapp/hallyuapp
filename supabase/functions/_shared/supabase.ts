@@ -20,11 +20,11 @@ export interface PostgrestResponse<T = unknown> {
 }
 
 class QueryBuilder<T = Record<string, unknown>> implements PromiseLike<PostgrestResponse<T>> {
-  private method: 'GET' | 'HEAD' | 'PATCH' = 'GET';
+  private method: 'GET' | 'HEAD' | 'PATCH' | 'POST' = 'GET';
   private selectCols = '*';
   private wantCount = false;
   private singleRow = false;
-  private patchBody: Record<string, unknown> | null = null;
+  private patchBody: Record<string, unknown> | Record<string, unknown>[] | null = null;
   private filters: [string, string][] = [];
 
   constructor(private readonly table: string) {}
@@ -32,12 +32,18 @@ class QueryBuilder<T = Record<string, unknown>> implements PromiseLike<Postgrest
   select(columns = '*', opts?: { count?: 'exact'; head?: boolean }): this {
     this.selectCols = columns;
     this.wantCount = opts?.count === 'exact';
-    if (opts?.head) this.method = 'HEAD';
+    if (opts?.head && this.method === 'GET') this.method = 'HEAD';
     return this;
   }
 
   update(values: Record<string, unknown>): this {
     this.method = 'PATCH';
+    this.patchBody = values;
+    return this;
+  }
+
+  insert(values: Record<string, unknown> | Record<string, unknown>[]): this {
+    this.method = 'POST';
     this.patchBody = values;
     return this;
   }
@@ -102,12 +108,14 @@ class QueryBuilder<T = Record<string, unknown>> implements PromiseLike<Postgrest
       url.searchParams.set('select', this.selectCols);
     }
     for (const [k, v] of this.filters) {
+      if (this.method === 'POST' && (k === 'limit' || k === 'order')) continue;
       url.searchParams.append(k, v);
     }
 
     const prefer: string[] = [];
     if (this.wantCount) prefer.push('count=exact');
     if (this.method === 'PATCH') prefer.push('return=minimal');
+    if (this.method === 'POST') prefer.push('return=representation');
 
     const headers: Record<string, string> = {
       apikey: SERVICE_ROLE_KEY,

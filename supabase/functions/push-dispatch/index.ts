@@ -433,6 +433,36 @@ async function encryptWebPushPayload(
   return concatBytes(salt, rs, idlen, asPublicBytes, ciphertext);
 }
 
+function sanitizeBase64Url(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/\s+/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+function resolveVapidPublicKey(vapidPublicKey: string, vapidJwkPrivate: JsonWebKey | null): string {
+  const cleaned = sanitizeBase64Url(vapidPublicKey);
+  try {
+    if (cleaned) {
+      const decoded = b64urlDecode(cleaned);
+      if (decoded.length === 65 && decoded[0] === 4) return cleaned;
+    }
+  } catch {
+    // Fall through to JWK derivation
+  }
+  if (vapidJwkPrivate?.x && vapidJwkPrivate?.y) {
+    const x = b64urlDecode(sanitizeBase64Url(vapidJwkPrivate.x));
+    const y = b64urlDecode(sanitizeBase64Url(vapidJwkPrivate.y));
+    if (x.length === 32 && y.length === 32) {
+      return b64urlEncode(concatBytes(new Uint8Array([4]), x, y));
+    }
+  }
+  return cleaned;
+}
+
 async function createVapidAuthHeader(
   endpoint: string,
   vapidSubject: string,
@@ -441,13 +471,15 @@ async function createVapidAuthHeader(
 ): Promise<string> {
   const origin = new URL(endpoint).origin;
   const now = Math.floor(Date.now() / 1000);
+  const cleanSub = vapidSubject.trim().replace(/^['"]+|['"]+$/g, '') || 'mailto:fixhallyu@gmail.com';
+  const cleanKey = resolveVapidPublicKey(vapidPublicKey, vapidJwkPrivate);
   const header = b64urlEncode(te.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
   const payload = b64urlEncode(
     te.encode(
       JSON.stringify({
         aud: origin,
         exp: now + 12 * 3600,
-        sub: vapidSubject,
+        sub: cleanSub,
       }),
     ),
   );
@@ -462,7 +494,7 @@ async function createVapidAuthHeader(
   const sig = new Uint8Array(
     await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, ecKey, te.encode(unsigned)),
   );
-  return `vapid t=${unsigned}.${b64urlEncode(sig)}, k=${vapidPublicKey}`;
+  return `vapid t=${unsigned}.${b64urlEncode(sig)}, k=${cleanKey}`;
 }
 
 async function sendWebPushSingle(

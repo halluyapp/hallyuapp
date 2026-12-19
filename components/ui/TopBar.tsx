@@ -42,10 +42,12 @@ export function TopBar({ title, subtitle, mode = 'stack', onBack, right, left, t
     <View style={[styles.wrap, { paddingTop: safeTop ? insets.top : 0 }, transparent ? styles.transparent : null, style]}>
       {backgroundOpacity ? <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.canvas, opacity: backgroundOpacity }]} /> : null}
       <View style={styles.bar}>
-        <View style={styles.side}>
-          {left ?? (mode === 'stack' ? <IconButton icon="chevron-back" label="Back" onPress={back} tone={transparent ? 'onMedia' : 'default'} filled={transparent} /> : mode === 'modal' ? <IconButton icon="close" label="Close" onPress={back} tone={transparent ? 'onMedia' : 'default'} filled={transparent} /> : null)}
-        </View>
-        <View style={styles.center} pointerEvents="box-none">
+        {left || mode !== 'root' ? (
+          <View style={styles.side}>
+            {left ?? (mode === 'stack' ? <IconButton icon="chevron-back" label="Back" onPress={back} tone={transparent ? 'onMedia' : 'default'} filled={transparent} /> : mode === 'modal' ? <IconButton icon="close" label="Close" onPress={back} tone={transparent ? 'onMedia' : 'default'} filled={transparent} /> : null)}
+          </View>
+        ) : null}
+        <View style={[styles.center, mode === 'root' && !left ? styles.centerRoot : null]} pointerEvents="box-none">
           {center ??
             (title ? (
               <Animated.View style={[{ alignItems: mode === 'root' && !left ? 'flex-start' : 'center', flex: 1 }, titleOpacity ? { opacity: titleOpacity } : null, titleRise ? { transform: [{ translateY: titleRise }] } : null]}>
@@ -60,7 +62,7 @@ export function TopBar({ title, subtitle, mode = 'stack', onBack, right, left, t
               </Animated.View>
             ) : null)}
         </View>
-        <View style={[styles.side, { justifyContent: 'flex-end' }]}>{right}</View>
+        {right ? <View style={[styles.side, { justifyContent: 'flex-end' }]}>{right}</View> : mode !== 'root' ? <View style={styles.side} /> : null}
       </View>
     </View>
   );
@@ -209,6 +211,7 @@ const styles = StyleSheet.create({
   bar: { height: sizes.topBar, flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.x1 },
   side: { minWidth: sizes.touch, flexDirection: 'row', alignItems: 'center' },
   center: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.x2 },
+  centerRoot: { paddingLeft: space.margin - space.x1, paddingRight: space.x2 },
   wordmark: { flexDirection: 'row', alignItems: 'flex-start' },
   livePill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingLeft: 10, paddingRight: 12, borderRadius: radius.full, backgroundColor: colors.glass, borderWidth: 1, borderColor: colors.glassBorder },
   liveHost: { width: 16, height: 16, alignItems: 'center', justifyContent: 'center' },

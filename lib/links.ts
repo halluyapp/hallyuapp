@@ -21,12 +21,12 @@ export const ADMIN_CONTACT_EMAIL = 'jgdevv10@gmail.com';
 
 export const ANDROID_PACKAGE_ID = 'com.hallyu.app';
 
-export const DEFAULT_WEB_BASE_URL = 'https://halluyapp.github.io/hallyuapp';
+/** Live Vercel production host. Switch to https://hallyuapp.com once that domain's DNS points at Vercel. */
+export const CANONICAL_WEB_ORIGIN = 'https://hallyuapp.vercel.app';
+export const DEFAULT_WEB_BASE_URL = CANONICAL_WEB_ORIGIN;
 export const PRODUCTION_WEB_ORIGIN = 'https://halluyapp.github.io';
 export const PRODUCTION_WEB_BASE_PATH = '/hallyuapp';
 export const PRODUCTION_WEB_URL = DEFAULT_WEB_BASE_URL;
-/** Live Vercel production host. Switch to https://hallyuapp.com once that domain's DNS points at Vercel. */
-export const CANONICAL_WEB_ORIGIN = 'https://hallyuapp.vercel.app';
 
 /**
  * The Rork Cloud backend this build talks to (managed by Rork — migrations live in

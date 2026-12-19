@@ -56,8 +56,11 @@ export const FANDOMS: Fandom[] = [
     tagline: 'Romance, revenge and the best-written families on television',
     blurb: 'Sixteen episodes, one soundtrack you will never escape, and a fandom that watches live at 2am.',
     tint: '#FB7185',
-    formats: ['kdrama'],
-    queries: [{ media: 'tv', params: { with_origin_country: 'KR', include_null_first_air_dates: SERIES } }],
+    formats: ['kdrama', 'kdrama-movie'],
+    queries: [
+      { media: 'tv', params: { with_origin_country: 'KR', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_original_language: 'ko' } },
+    ],
     hints: ['slow burn', 'second lead syndrome', 'sageuk', 'chaebol'],
     featured: true,
   },
@@ -70,8 +73,11 @@ export const FANDOMS: Fandom[] = [
     tagline: 'Wuxia, xianxia and slow-burn romances with forty-episode patience',
     blurb: 'Historical epics, immortals, palace intrigue — and costume design that deserves its own fan account.',
     tint: '#F2B84B',
-    formats: ['cdrama'],
-    queries: [{ media: 'tv', params: { with_original_language: 'zh', include_null_first_air_dates: SERIES } }],
+    formats: ['cdrama', 'cdrama-movie'],
+    queries: [
+      { media: 'tv', params: { with_original_language: 'zh', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_original_language: 'zh' } },
+    ],
     hints: ['wuxia', 'xianxia', 'historical', 'palace intrigue'],
     featured: true,
   },
@@ -84,8 +90,11 @@ export const FANDOMS: Fandom[] = [
     tagline: 'Shōnen tournaments, slice-of-life comfort and everything in between',
     blurb: 'Seasonal simulcasts, decade-old classics and the best fight choreography in any medium.',
     tint: '#60A5FA',
-    formats: ['anime'],
-    queries: [{ media: 'tv', params: { with_genres: '16', with_original_language: 'ja', include_null_first_air_dates: SERIES } }],
+    formats: ['anime', 'anime-movie'],
+    queries: [
+      { media: 'tv', params: { with_genres: '16', with_original_language: 'ja', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_genres: '16', with_original_language: 'ja' } },
+    ],
     hints: ['shōnen', 'shoujo', 'isekai', 'slice of life'],
     featured: true,
   },
@@ -115,8 +124,11 @@ export const FANDOMS: Fandom[] = [
     tagline: 'The home of modern BL, campus romance and glorious chaos',
     blurb: 'Lakorn intensity, university romances, and the BL wave that changed the whole industry.',
     tint: '#F472B6',
-    formats: ['thai-drama'],
-    queries: [{ media: 'tv', params: { with_original_language: 'th', include_null_first_air_dates: SERIES } }],
+    formats: ['thai-drama', 'thai-movie'],
+    queries: [
+      { media: 'tv', params: { with_original_language: 'th', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_original_language: 'th' } },
+    ],
     hints: ['BL', 'lakorn', 'university', 'enemies to lovers'],
     featured: true,
   },
@@ -129,9 +141,10 @@ export const FANDOMS: Fandom[] = [
     tagline: 'Quiet workplace stories, midnight comfort shows and live-action BL',
     blurb: 'Short seasons, sharp writing, and a tone no other industry gets right.',
     tint: '#A78BFA',
-    formats: ['japanese-drama'],
+    formats: ['japanese-drama', 'japanese-movie'],
     queries: [
       { media: 'tv', params: { with_original_language: 'ja', without_genres: '16', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_original_language: 'ja', without_genres: '16' } },
     ],
     hints: ['office romance', 'midnight drama', 'BL', 'slice of life'],
     featured: true,
@@ -145,8 +158,11 @@ export const FANDOMS: Fandom[] = [
     tagline: 'HIStory, campus love and the BL boom that started it all',
     blurb: 'Short, warm seasons and the dramas that built the modern BL audience.',
     tint: '#38BDF8',
-    formats: ['taiwanese-drama'],
-    queries: [{ media: 'tv', params: { with_origin_country: 'TW', include_null_first_air_dates: SERIES } }],
+    formats: ['taiwanese-drama', 'taiwanese-movie'],
+    queries: [
+      { media: 'tv', params: { with_origin_country: 'TW', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_origin_country: 'TW', with_original_language: 'zh' } },
+    ],
     hints: ['HIStory', 'BL', 'campus', 'time travel'],
   },
   {
@@ -158,8 +174,11 @@ export const FANDOMS: Fandom[] = [
     tagline: 'Teleserye drama, BL romance and the loudest fandoms online',
     blurb: 'Long-running teleseryes, musical romance and a fandom that trends every night.',
     tint: '#FBBF24',
-    formats: ['philippine-drama'],
-    queries: [{ media: 'tv', params: { with_original_language: 'tl', include_null_first_air_dates: SERIES } }],
+    formats: ['philippine-drama', 'philippine-movie'],
+    queries: [
+      { media: 'tv', params: { with_original_language: 'tl', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_original_language: 'tl' } },
+    ],
     hints: ['teleserye', 'BL', 'romance', 'family'],
   },
   {
@@ -171,10 +190,12 @@ export const FANDOMS: Fandom[] = [
     tagline: 'Film-scale series, family sagas and a dozen languages',
     blurb: 'Hindi, Tamil, Telugu and more — epics, thrillers and the biggest streaming audience on earth.',
     tint: '#FB923C',
-    formats: ['indian-series'],
+    formats: ['indian-series', 'indian-movie'],
     queries: [
       { media: 'tv', params: { with_original_language: 'hi', include_null_first_air_dates: SERIES } },
       { media: 'tv', params: { with_original_language: 'ta', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_original_language: 'hi' } },
+      { media: 'movie', params: { with_original_language: 'ta' } },
     ],
     hints: ['family saga', 'thriller', 'romance', 'mythology'],
   },
@@ -187,8 +208,11 @@ export const FANDOMS: Fandom[] = [
     tagline: 'Slow-burn romance, powerful families and cliffhangers that travel',
     blurb: 'Two-hour episodes, unforgettable leads, and the most-watched dramas outside Asia.',
     tint: '#22D3EE',
-    formats: ['turkish-drama'],
-    queries: [{ media: 'tv', params: { with_original_language: 'tr', include_null_first_air_dates: SERIES } }],
+    formats: ['turkish-drama', 'turkish-movie'],
+    queries: [
+      { media: 'tv', params: { with_original_language: 'tr', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_original_language: 'tr' } },
+    ],
     hints: ['romance', 'family', 'revenge', 'slow burn'],
   },
   {
@@ -200,10 +224,12 @@ export const FANDOMS: Fandom[] = [
     tagline: 'Telenovela heart, streaming-era edge',
     blurb: 'Passion, revenge and remakes that run for a hundred episodes and still leave you wanting more.',
     tint: '#F87171',
-    formats: ['latin-drama'],
+    formats: ['latin-drama', 'latin-movie'],
     queries: [
       { media: 'tv', params: { with_original_language: 'es', include_null_first_air_dates: SERIES } },
       { media: 'tv', params: { with_original_language: 'pt', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_original_language: 'es' } },
+      { media: 'movie', params: { with_original_language: 'pt' } },
     ],
     hints: ['telenovela', 'romance', 'revenge', 'family'],
   },
@@ -220,6 +246,8 @@ export const FANDOMS: Fandom[] = [
     queries: [
       { media: 'tv', params: { with_original_language: 'fr', include_null_first_air_dates: SERIES } },
       { media: 'tv', params: { with_original_language: 'de', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { with_original_language: 'fr' } },
+      { media: 'movie', params: { with_original_language: 'de' } },
     ],
     hints: ['nordic noir', 'crime', 'romance', 'historical'],
   },
@@ -233,7 +261,10 @@ export const FANDOMS: Fandom[] = [
     blurb: 'The open shelf: titles from anywhere that do not fit a single industry yet.',
     tint: '#C084FC',
     formats: ['intl-series', 'intl-movie'],
-    queries: [{ media: 'tv', params: { sort_by: 'popularity.desc', include_null_first_air_dates: SERIES } }],
+    queries: [
+      { media: 'tv', params: { sort_by: 'popularity.desc', include_null_first_air_dates: SERIES } },
+      { media: 'movie', params: { sort_by: 'popularity.desc' } },
+    ],
     hints: ['world cinema', 'new voices', 'festival', 'hidden gem'],
   },
 ];
@@ -387,21 +418,22 @@ export function classifyWorldFormat(input: {
   const isAnimated = genres.some((g) => g.toLowerCase() === 'animation');
   const movie = input.media === 'movie';
 
-  if (lang === 'ko' || countries.includes('KR')) return 'kdrama';
-  if (lang === 'th' || countries.includes('TH')) return 'thai-drama';
-  if (lang === 'tl' || lang === 'fil' || countries.includes('PH')) return 'philippine-drama';
-  if (lang === 'tr' || countries.includes('TR')) return 'turkish-drama';
-  if (INDIAN_LANGUAGES.has(lang) || countries.includes('IN')) return 'indian-series';
+  if (lang === 'ko' || countries.includes('KR')) return movie ? 'kdrama-movie' : 'kdrama';
+  if (lang === 'th' || countries.includes('TH')) return movie ? 'thai-movie' : 'thai-drama';
+  if (lang === 'tl' || lang === 'fil' || countries.includes('PH')) return movie ? 'philippine-movie' : 'philippine-drama';
+  if (lang === 'tr' || countries.includes('TR')) return movie ? 'turkish-movie' : 'turkish-drama';
+  if (INDIAN_LANGUAGES.has(lang) || countries.includes('IN')) return movie ? 'indian-movie' : 'indian-series';
   if (CHINESE_LANGUAGES.has(lang) || hasCountry(CHINESE_COUNTRIES)) {
-    if (countries.includes('TW')) return 'taiwanese-drama';
-    return 'cdrama';
+    if (countries.includes('TW')) return movie ? 'taiwanese-movie' : 'taiwanese-drama';
+    return movie ? 'cdrama-movie' : 'cdrama';
   }
   // English wins over a co-production country (a US/JP English film is a Hollywood film).
   if (lang === 'en') return movie ? 'hollywood-movie' : 'hollywood-series';
   if (lang === 'ja' || countries.includes('JP')) {
-    return isAnimated ? 'anime' : 'japanese-drama';
+    if (isAnimated) return movie ? 'anime-movie' : 'anime';
+    return movie ? 'japanese-movie' : 'japanese-drama';
   }
-  if (LATIN_LANGUAGES.has(lang) || hasCountry(LATIN_COUNTRIES)) return 'latin-drama';
+  if (LATIN_LANGUAGES.has(lang) || hasCountry(LATIN_COUNTRIES)) return movie ? 'latin-movie' : 'latin-drama';
   if (hasCountry(WESTERN_COUNTRIES)) {
     return movie ? 'hollywood-movie' : 'hollywood-series';
   }
@@ -419,7 +451,7 @@ export function isMislabelledWorld(d: Pick<Drama, 'mediaType' | 'format' | 'orig
   if (!d.format) return false;
   const lang = (d.originalLanguage ?? '').toLowerCase();
   const region = (d.region ?? '').toUpperCase();
-  if (d.format === 'anime') {
+  if (d.format === 'anime' || d.format === 'anime-movie') {
     return !d.genres.some((g) => g.toLowerCase() === 'animation');
   }
   if (d.format === 'hollywood-movie' || d.format === 'hollywood-series') {
@@ -474,17 +506,27 @@ export function dramaFormat(d: Drama): Format {
 
 const FORMAT_TO_FANDOM: Record<Format, FandomId> = {
   kdrama: 'kdrama',
+  'kdrama-movie': 'kdrama',
   cdrama: 'cdrama',
+  'cdrama-movie': 'cdrama',
   anime: 'anime',
+  'anime-movie': 'anime',
   'hollywood-series': 'hollywood',
   'hollywood-movie': 'hollywood',
   'thai-drama': 'thai',
+  'thai-movie': 'thai',
   'japanese-drama': 'japanese',
+  'japanese-movie': 'japanese',
   'taiwanese-drama': 'taiwanese',
+  'taiwanese-movie': 'taiwanese',
   'philippine-drama': 'philippine',
+  'philippine-movie': 'philippine',
   'indian-series': 'indian',
+  'indian-movie': 'indian',
   'turkish-drama': 'turkish',
+  'turkish-movie': 'turkish',
   'latin-drama': 'latin',
+  'latin-movie': 'latin',
   'european-series': 'european',
   'european-movie': 'european',
   'intl-series': 'international',
@@ -498,27 +540,27 @@ export function formatFandom(format: Format): FandomId {
 export function worldToFormat(world: string, mediaType: MediaType = 'tv'): Format {
   switch (world) {
     case 'kdrama':
-      return 'kdrama';
+      return mediaType === 'movie' ? 'kdrama-movie' : 'kdrama';
     case 'cdrama':
-      return 'cdrama';
+      return mediaType === 'movie' ? 'cdrama-movie' : 'cdrama';
     case 'anime':
-      return 'anime';
+      return mediaType === 'movie' ? 'anime-movie' : 'anime';
     case 'hollywood':
       return mediaType === 'movie' ? 'hollywood-movie' : 'hollywood-series';
     case 'thai':
-      return 'thai-drama';
+      return mediaType === 'movie' ? 'thai-movie' : 'thai-drama';
     case 'japanese':
-      return 'japanese-drama';
+      return mediaType === 'movie' ? 'japanese-movie' : 'japanese-drama';
     case 'taiwanese':
-      return 'taiwanese-drama';
+      return mediaType === 'movie' ? 'taiwanese-movie' : 'taiwanese-drama';
     case 'philippine':
-      return 'philippine-drama';
+      return mediaType === 'movie' ? 'philippine-movie' : 'philippine-drama';
     case 'indian':
-      return 'indian-series';
+      return mediaType === 'movie' ? 'indian-movie' : 'indian-series';
     case 'turkish':
-      return 'turkish-drama';
+      return mediaType === 'movie' ? 'turkish-movie' : 'turkish-drama';
     case 'latin':
-      return 'latin-drama';
+      return mediaType === 'movie' ? 'latin-movie' : 'latin-drama';
     case 'european':
       return mediaType === 'movie' ? 'european-movie' : 'european-series';
     case 'international':
@@ -547,17 +589,27 @@ export function inWorlds(d: Drama, worlds: FandomId[]): boolean {
 
 const FORMAT_LABEL: Record<Format, string> = {
   kdrama: 'K-Drama',
+  'kdrama-movie': 'K-Movie',
   cdrama: 'C-Drama',
+  'cdrama-movie': 'C-Movie',
   anime: 'Anime',
+  'anime-movie': 'Anime film',
   'hollywood-series': 'Series',
   'hollywood-movie': 'Film',
   'thai-drama': 'Thai',
+  'thai-movie': 'Thai film',
   'japanese-drama': 'J-Drama',
+  'japanese-movie': 'J-Movie',
   'taiwanese-drama': 'Taiwanese',
+  'taiwanese-movie': 'Taiwanese film',
   'philippine-drama': 'Pinoy',
+  'philippine-movie': 'Pinoy film',
   'indian-series': 'Indian',
+  'indian-movie': 'Indian film',
   'turkish-drama': 'Turkish',
+  'turkish-movie': 'Turkish film',
   'latin-drama': 'Latin',
+  'latin-movie': 'Latin film',
   'european-series': 'European',
   'european-movie': 'European film',
   'intl-series': 'Global',

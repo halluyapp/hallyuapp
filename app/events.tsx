@@ -3,7 +3,7 @@ import * as Clipboard from 'expo-clipboard';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
 import { Button } from '../components/ui/Button';
 import { Chip } from '../components/ui/Chip';
 import { IconButton } from '../components/ui/IconButton';
@@ -30,6 +30,8 @@ import { FANDOMS } from '../lib/fandoms';
 import { haptic, useApp, useRequireMember } from '../lib/hooks';
 import { shareEventsUrl } from '../lib/links';
 import type { Drama, FandomId } from '../lib/model';
+import { withAlpha } from '../lib/motion';
+import { useSeasonal } from '../lib/seasonal';
 
 function formatCountdown(startsAt: string, endsAt: string, nowMs: number): {
   isLive: boolean;
@@ -59,6 +61,7 @@ function formatCountdown(startsAt: string, endsAt: string, nowMs: number): {
 }
 
 export default function EventsScreen() {
+  useSeasonal();
   const router = useRouter();
   const toast = useToast();
   const requireMember = useRequireMember();
@@ -216,7 +219,7 @@ export default function EventsScreen() {
     <Screen
       header={
         <TopBar
-          title="Live Events & Watch Parties"
+          title="Events & Parties"
           right={
             <>
               {isStaff ? (
@@ -291,11 +294,11 @@ export default function EventsScreen() {
         {/* Official Motion Ads (Cinema Score & SFX) */}
         <Pressable
           onPress={() => setAdsOpen(true)}
-          style={({ pressed }) => [styles.awardsCard, { borderColor: 'rgba(225,29,72,0.42)', backgroundColor: '#130A10' }, pressed && { opacity: 0.88 }]}
+          style={({ pressed }) => [styles.awardsCard, { borderColor: withAlpha(colors.accent, 0.42), backgroundColor: withAlpha(colors.accent, 0.08) }, pressed && { opacity: 0.88 }]}
           accessibilityRole="button"
           accessibilityLabel="Open Official Motion Ads Studio with Cinema Score"
         >
-          <View style={[styles.awardsBadge, { backgroundColor: 'rgba(225,29,72,0.18)' }]}>
+          <View style={[styles.awardsBadge, { backgroundColor: withAlpha(colors.accent, 0.16), borderColor: withAlpha(colors.accent, 0.32) }]}>
             <Ionicons name="videocam" size={18} color={colors.accent} />
           </View>
           <View style={{ flex: 1 }}>
@@ -312,8 +315,13 @@ export default function EventsScreen() {
           <Ionicons name="play-circle" size={22} color={colors.accent} />
         </Pressable>
 
-        {/* World Filter Pills */}
-        <View style={styles.filterRow}>
+        {/* World Filter Strip */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.filterScroll}
+          contentContainerStyle={styles.filterRow}
+        >
           <Chip
             label="All Worlds"
             size="sm"
@@ -329,7 +337,7 @@ export default function EventsScreen() {
               onPress={() => setWorld(f.id)}
             />
           ))}
-        </View>
+        </ScrollView>
 
         {loading ? (
           <View style={{ paddingVertical: space.x10, alignItems: 'center' }}>
@@ -599,8 +607,8 @@ const styles = StyleSheet.create({
     marginTop: space.x2,
     padding: space.x5,
     borderRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: 'rgba(225,29,72,0.28)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.12)',
   },
   heroPill: {
     flexDirection: 'row',
@@ -608,9 +616,9 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     gap: 6,
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingVertical: 4,
     borderRadius: radius.full,
-    backgroundColor: 'rgba(225,29,72,0.16)',
+    backgroundColor: 'rgba(255,255,255,0.07)',
   },
   liveDot: {
     width: 7,
@@ -618,18 +626,23 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     backgroundColor: colors.live,
   },
+  filterScroll: {
+    marginHorizontal: -space.margin,
+    marginVertical: space.x4,
+    flexGrow: 0,
+  },
   filterRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: space.x2,
-    marginVertical: space.x4,
+    paddingHorizontal: space.margin,
   },
   card: {
-    backgroundColor: colors.surface1,
+    backgroundColor: 'rgba(255,255,255,0.03)',
     borderRadius: radius.xl,
     overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.09)',
   },
   coverTop: {
     position: 'absolute',
@@ -647,7 +660,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: radius.full,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   whiteDot: {
     width: 6,
@@ -660,8 +673,8 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: radius.full,
     backgroundColor: 'rgba(0,0,0,0.72)',
-    borderWidth: 1,
-    borderColor: colors.glassBorder,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.16)',
   },
   coverBottom: {
     position: 'absolute',
@@ -674,11 +687,11 @@ const styles = StyleSheet.create({
     gap: space.x3,
   },
   pollBox: {
-    padding: space.x3,
+    padding: space.x3 + 2,
     borderRadius: radius.lg,
-    backgroundColor: colors.surface2,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
+    backgroundColor: 'rgba(255,255,255,0.025)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.08)',
     gap: 8,
   },
   pollHeader: {
@@ -693,9 +706,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: radius.md,
-    backgroundColor: colors.surface1,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.09)',
     gap: 8,
   },
   actions: {
@@ -710,8 +723,8 @@ const styles = StyleSheet.create({
     padding: space.x4,
     borderRadius: radius.xl,
     backgroundColor: '#120C0E',
-    borderWidth: 1,
-    borderColor: 'rgba(217,178,95,0.42)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(230,194,117,0.36)',
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.x3,
@@ -720,7 +733,9 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: 'rgba(217,178,95,0.14)',
+    backgroundColor: 'rgba(230,194,117,0.12)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(230,194,117,0.3)',
     alignItems: 'center',
     justifyContent: 'center',
   },

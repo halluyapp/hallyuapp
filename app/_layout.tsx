@@ -24,7 +24,11 @@ import { ToastProvider, toast } from '../components/ui/Toast';
 import { colors } from '../constants/theme';
 import { reportError } from '../lib/analytics';
 import { downloadAndInstallApk } from '../lib/appUpdater';
-import { runAndroidAutoUpdateCycle, startWebAutoUpdater } from '../lib/autoUpdate';
+import {
+  runAndroidAutoUpdateCycle,
+  runNativeOtaUpdateCycle,
+  startWebAutoUpdater,
+} from '../lib/autoUpdate';
 import { nariBackgroundManager } from '../lib/nariBackground';
 import { installBackendAnalyticsSink } from '../lib/api/analyticsSink';
 import { registerCatalogLookup } from '../lib/api/social';
@@ -733,6 +737,23 @@ function AppAutoUpdater() {
     if (Platform.OS !== 'android' || !hydrated) return;
 
     const triggerAndroidCycle = (force = false) => {
+      void runNativeOtaUpdateCycle({
+        autoUpdateEnabled: autoRef.current,
+        dataSaver: dataSaverRef.current,
+        force,
+        onOtaReady: ({ applyNow }) => {
+          toast.show({
+            message: 'A quick update is ready — restarts on next open',
+            icon: 'sparkles',
+            tone: 'success',
+            actionLabel: 'Restart',
+            onAction: () => {
+              void applyNow();
+            },
+            duration: 8000,
+          });
+        },
+      });
       void runAndroidAutoUpdateCycle({
         autoUpdateEnabled: autoRef.current,
         dataSaver: dataSaverRef.current,

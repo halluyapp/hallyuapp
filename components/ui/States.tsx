@@ -33,8 +33,8 @@ export function EmptyState({ icon = 'sparkles-outline', title, body, actionLabel
           {body}
         </Text>
       ) : null}
-      {actionLabel && onAction ? <Button label={actionLabel} onPress={onAction} size={compact ? 'sm' : 'md'} style={{ marginTop: space.x4 }} /> : null}
-      {secondaryLabel && onSecondary ? <Button label={secondaryLabel} onPress={onSecondary} variant="ghost" size="sm" style={{ marginTop: space.x2 }} /> : null}
+      {actionLabel && onAction ? <Button label={actionLabel} onPress={onAction} size={compact ? 'sm' : 'md'} style={{ marginTop: space.x4, alignSelf: 'center' }} /> : null}
+      {secondaryLabel && onSecondary ? <Button label={secondaryLabel} onPress={onSecondary} variant="ghost" size="sm" style={{ marginTop: space.x2, alignSelf: 'center' }} /> : null}
     </View>
   );
 }

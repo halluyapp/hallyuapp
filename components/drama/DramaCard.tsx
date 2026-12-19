@@ -44,7 +44,7 @@ function DramaCardBase({ drama, size = 'm', reason, meta, showProgress = true, s
   const item = watch(drama.id);
   const rawTotal = item ? drama.seasons.find((s) => s.number === item.season)?.episodeCount ?? drama.episodeCount : 0;
   const total = item ? rawTotal || (drama.mediaType === 'movie' ? 1 : 16) : 0;
-  const line = meta ?? [drama.year, drama.genres[0]].filter(Boolean).join(' · ');
+  const line = meta ?? [drama.year, drama.rating ? `★ ${drama.rating.toFixed(1)}` : drama.genres[0]].filter(Boolean).join(' · ');
   return (
     <>
       <Tap
@@ -63,19 +63,19 @@ function DramaCardBase({ drama, size = 'm', reason, meta, showProgress = true, s
           {drama.status === 'airing' ? (
             <View style={styles.tag}>
               <View style={styles.dot} />
-              <Text variant="overline" style={{ color: colors.textPrimary, fontSize: 9, lineHeight: 11 }}>
-                Airing
+              <Text variant="overline" style={{ color: 'rgba(255,255,255,0.94)', fontSize: 8.5, lineHeight: 11, letterSpacing: 0.7 }}>
+                AIRING
               </Text>
             </View>
           ) : badge ? (
-            <View style={[styles.tag, { backgroundColor: 'rgba(0,0,0,0.6)' }]}>
-              <Text variant="overline" style={{ color: colors.textPrimary, fontSize: 9, lineHeight: 11 }}>
+            <View style={[styles.tag, { backgroundColor: 'rgba(8,8,10,0.72)' }]}>
+              <Text variant="overline" style={{ color: 'rgba(255,255,255,0.92)', fontSize: 8.5, lineHeight: 11, letterSpacing: 0.6 }}>
                 {badge}
               </Text>
             </View>
           ) : null}
           {selected ? (
-            <View style={styles.check}>
+            <View style={[styles.check, { backgroundColor: colors.accent }]}>
               <Ionicons name="checkmark" size={14} color={colors.onAccent} />
             </View>
           ) : null}
@@ -88,11 +88,11 @@ function DramaCardBase({ drama, size = 'm', reason, meta, showProgress = true, s
             </>
           ) : null}
         </Poster>
-        <Text variant={size === 's' ? 'caption' : 'title'} numberOfLines={1} style={{ marginTop: space.x2, color: colors.textPrimary }}>
+        <Text variant={size === 's' ? 'caption' : 'titleSmall'} numberOfLines={1} style={{ marginTop: space.x2, color: colors.textPrimary }}>
           {drama.title}
         </Text>
         {size !== 's' ? (
-          <Text variant="caption" tone="tertiary" numberOfLines={1}>
+          <Text variant="caption" tone="tertiary" numeric numberOfLines={1} style={{ marginTop: 1 }}>
             {reason ?? line}
           </Text>
         ) : null}
@@ -117,7 +117,7 @@ export function DramaQuickActions({ drama, visible, onClose }: { drama: Drama; v
         <SheetRow icon={following ? 'checkmark-circle' : 'add-circle-outline'} label={following ? 'Following' : 'Follow'} onPress={() => require('follow this drama', () => { dispatch({ type: 'follow', kind: 'dramas', id: drama.id }); onClose(); })} />
         <SheetRow icon="tv-outline" label={item ? STATUS_LABEL[item.status] : 'Add to watchlist'} detail={item ? 'Change status or progress' : undefined} onPress={() => require('track this drama', () => { onClose(); setTimeout(() => setStatus(true), 200); })} />
         <SheetRow icon="albums-outline" label="Add to collection" onPress={() => require('save to a collection', () => { onClose(); setTimeout(() => setCollect(true), 200); })} />
-        <SheetRow icon="share-outline" label="Share" onPress={() => { onClose(); Share.share({ message: `${drama.title} on Hallyu — https://hallyu.app/d/${drama.id}` }).catch(() => toast.show('Could not open share sheet')); }} />
+        <SheetRow icon="share-outline" label="Share" onPress={() => { onClose(); Share.share({ message: `${drama.title} on Hallyu — https://hallyuapp.vercel.app/d/${drama.id}` }).catch(() => toast.show('Could not open share sheet')); }} />
       </Sheet>
       <WatchStatusSheet drama={drama} visible={status} onClose={() => setStatus(false)} />
       <AddToCollectionSheet dramaId={drama.id} visible={collect} onClose={() => setCollect(false)} />
@@ -125,8 +125,9 @@ export function DramaQuickActions({ drama, visible, onClose }: { drama: Drama; v
   );
 }
 
-/** Horizontal rail of drama cards. */
+/** Horizontal rail of drama cards with fixed-width layout calculation for 60fps scrolling. */
 export function DramaRail({ dramas, size = 'm', reasons, style, onPressItem, badges }: { dramas: Drama[]; size?: DramaCardSize; reasons?: Record<string, string>; style?: StyleProp<ViewStyle>; onPressItem?: (d: Drama) => void; badges?: Record<string, string> }) {
+  const itemStride = sizes.poster[size] + space.gutter;
   return (
     <FlatList
       horizontal
@@ -135,8 +136,12 @@ export function DramaRail({ dramas, size = 'm', reasons, style, onPressItem, bad
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={[{ paddingHorizontal: space.margin, gap: space.gutter }, style]}
       renderItem={({ item }) => <DramaCard drama={item} size={size} reason={reasons?.[item.id]} onPress={onPressItem ? () => onPressItem(item) : undefined} badge={badges?.[item.id]} />}
+      getItemLayout={(_, index) => ({ length: itemStride, offset: space.margin + itemStride * index, index })}
       initialNumToRender={5}
+      maxToRenderPerBatch={6}
+      updateCellsBatchingPeriod={40}
       windowSize={5}
+      removeClippedSubviews
     />
   );
 }

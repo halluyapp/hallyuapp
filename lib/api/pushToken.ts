@@ -140,11 +140,22 @@ async function resolveWebPushToken(requestPermissionIfNeeded = false): Promise<{
   );
   await navigator.serviceWorker.ready;
 
+  const expectedKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
   let subscription = await registration.pushManager.getSubscription();
+  if (subscription?.options?.applicationServerKey) {
+    const existingBytes = new Uint8Array(subscription.options.applicationServerKey);
+    const matches =
+      existingBytes.length === expectedKey.length &&
+      existingBytes.every((b, i) => b === expectedKey[i]);
+    if (!matches) {
+      await subscription.unsubscribe().catch(() => {});
+      subscription = null;
+    }
+  }
   if (!subscription) {
     subscription = await registration.pushManager.subscribe({
       userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY) as BufferSource,
+      applicationServerKey: expectedKey as BufferSource,
     });
   }
 

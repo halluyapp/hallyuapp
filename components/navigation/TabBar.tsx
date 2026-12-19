@@ -33,6 +33,7 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const { unread, me } = useApp();
   const { wc } = useLayout();
+  useSeasonal();
   const require = useRequireMember();
   const [flash, setFlash] = useState<TabKey | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -101,7 +102,7 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
         <View style={[styles.rail, { paddingTop: insets.top + space.x4, paddingBottom: insets.bottom + space.x4 }]} accessibilityRole="tablist">
           <Pressable onPress={() => go('index')} accessibilityRole="button" accessibilityLabel="Hallyu, go Home" style={styles.railMark}>
             <Text style={styles.railMarkText}>H</Text>
-            <View style={styles.railMarkDot} />
+            <View style={[styles.railMarkDot, { backgroundColor: colors.accent }]} />
           </Pressable>
           <View style={styles.railItems}>{items}</View>
         </View>
@@ -166,13 +167,16 @@ function TabItem({
       style={[styles.item, rail ? styles.railItem : null]}
     >
       {!rail ? (
-        <Animated.View pointerEvents="none" style={[styles.flashPill, { opacity: Animated.multiply(flashA, 0.16) }]} />
+        <Animated.View pointerEvents="none" style={[styles.flashPill, { backgroundColor: colors.accent, opacity: Animated.multiply(flashA, 0.14) }]} />
       ) : (
-        <Animated.View style={[styles.railIndicator, { opacity: glow, transform: [{ scaleX: glow }] }]} />
+        <>
+          <Animated.View pointerEvents="none" style={[styles.railIndicator, { opacity: glow, transform: [{ scale: glow.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }) }] }]} />
+          <Animated.View pointerEvents="none" style={[styles.railActiveBar, { backgroundColor: colors.accent, opacity: glow, transform: [{ scaleY: glow }] }]} />
+        </>
       )}
       <Animated.View style={{ transform: [{ scale: pop }] }}>
         {avatar ? (
-          <View style={[styles.avatarRing, focused ? styles.avatarRingOn : null]}>
+          <View style={[styles.avatarRing, focused ? { borderColor: colors.accent } : null]}>
             <Avatar uri={avatar.uri} name={avatar.name} size={24} />
           </View>
         ) : (
@@ -185,8 +189,8 @@ function TabItem({
           </View>
         ) : null}
         {unread > 0 ? (
-          <View style={styles.unreadBadge}>
-            <Text style={styles.unreadText}>{unread > 99 ? '99+' : String(unread)}</Text>
+          <View style={[styles.unreadBadge, { backgroundColor: colors.accent }]}>
+            <Text style={[styles.unreadText, { color: colors.onAccent }]}>{unread > 99 ? '99+' : String(unread)}</Text>
           </View>
         ) : null}
       </Animated.View>
@@ -195,8 +199,8 @@ function TabItem({
           <Text variant="tabLabel" style={{ color: tint }} maxFontSizeMultiplier={1.4} numberOfLines={1}>
             {label}
           </Text>
-          {/* The Signal under the active tab — the same crimson dot as the logo. */}
-          <Animated.View pointerEvents="none" style={[styles.activeDot, { opacity: glow, transform: [{ scale: glow }] }]} />
+          {/* The Signal under the active tab — follows the active theme accent. */}
+          <Animated.View pointerEvents="none" style={[styles.activeDot, { backgroundColor: colors.accentGlow, shadowColor: colors.accentGlow, opacity: glow, transform: [{ scale: glow }] }]} />
         </>
       )}
     </Pressable>
@@ -220,7 +224,7 @@ function CreateTab({ rail, onPress, onLongPress }: { rail: boolean; onPress: () 
       style={[styles.item, rail ? styles.railCreateItem : null]}
     >
       <Animated.View style={[styles.createLift, rail ? null : { transform: [{ translateY: -12 }, { scale: press }] }]}>
-        <LinearGradient colors={[colors.accentGlow, colors.accent]} start={{ x: 0.3, y: 0 }} end={{ x: 0.7, y: 1 }} style={styles.create}>
+        <LinearGradient colors={[colors.accentGlow, colors.accent]} start={{ x: 0.3, y: 0 }} end={{ x: 0.7, y: 1 }} style={[styles.create, { shadowColor: colors.accent }]}>
           <Ionicons name="add" size={26} color={colors.onAccent} />
         </LinearGradient>
       </Animated.View>
@@ -244,20 +248,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'stretch',
     borderRadius: radius.full,
-    backgroundColor: Platform.OS === 'web' ? 'rgba(15, 15, 19, 0.72)' : 'rgba(15, 15, 19, 0.92)',
-    // Real frosted glass where the platform can blur behind a view (web); native keeps the dense fill.
-    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(22px) saturate(160%)' } as object) : null),
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.11)',
+    backgroundColor: Platform.OS === 'web' ? 'rgba(12, 12, 16, 0.72)' : 'rgba(12, 12, 16, 0.94)',
+    // Real Liquid-Glass frosted backdrop where supported (web); native keeps dense OLED fill.
+    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(28px) saturate(190%)' } as object) : null),
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
     overflow: 'visible',
     ...shadows.float,
   },
-  rail: { position: 'absolute', left: 0, top: 0, bottom: 0, width: sizes.rail, backgroundColor: colors.canvas, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.borderSubtle, alignItems: 'center' },
+  rail: { position: 'absolute', left: 0, top: 0, bottom: 0, width: sizes.rail, backgroundColor: colors.canvas, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: 'rgba(255,255,255,0.07)', alignItems: 'center' },
   railMark: { width: 44, height: 44, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', marginBottom: space.x6 },
   railMarkText: { fontFamily: 'Pretendard-ExtraBold', fontSize: 24, lineHeight: 28, color: colors.textPrimary, letterSpacing: -0.5 },
   railMarkDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent, marginLeft: 1, marginTop: 10 },
-  railItems: { alignItems: 'center', gap: space.x3 },
-  railIndicator: { position: 'absolute', top: 8, width: 48, height: 36, borderRadius: radius.md, backgroundColor: colors.surface2 },
+  railItems: { alignItems: 'center', gap: space.x2 + 2 },
+  railIndicator: { position: 'absolute', width: 48, height: 44, borderRadius: radius.md, backgroundColor: 'rgba(255,255,255,0.065)' },
+  railActiveBar: { position: 'absolute', left: -10, width: 3, height: 20, borderRadius: 2, backgroundColor: colors.accent },
   item: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
   activeDot: { position: 'absolute', bottom: 5, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.accentGlow, shadowColor: colors.accentGlow, shadowOpacity: 0.9, shadowRadius: 4, shadowOffset: { width: 0, height: 0 } },
   railItem: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', width: 60, height: 52, minHeight: 52, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingVertical: 6 },

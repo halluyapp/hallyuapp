@@ -142,10 +142,10 @@ export function SpoilerTag({ level, compact }: { level: SpoilerLevel; compact?: 
 }
 
 const styles = StyleSheet.create({
-  veil: { backgroundColor: colors.glass, borderWidth: 1, borderColor: colors.glassBorder, borderLeftWidth: 3, borderLeftColor: colors.spoiler, borderRadius: radius.md, padding: space.x3, gap: space.x3 },
-  veilCompact: { padding: space.x2, gap: space.x2 },
+  veil: { backgroundColor: 'rgba(245,158,11,0.055)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(245,158,11,0.28)', borderRadius: radius.md, padding: space.x3 + 2, gap: space.x3 },
+  veilCompact: { padding: space.x2 + 2, gap: space.x2 },
   veilHeader: { flexDirection: 'row', alignItems: 'center', gap: space.x2 },
   veilActions: { flexDirection: 'row', gap: space.x2, flexWrap: 'wrap' },
-  veilBtn: { height: 40, paddingHorizontal: 16, borderRadius: 20, backgroundColor: colors.glass, borderWidth: 1, borderColor: colors.glassBorder, alignItems: 'center', justifyContent: 'center' },
-  tag: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 22, paddingHorizontal: 8, borderRadius: 11, backgroundColor: 'rgba(245,158,11,0.12)', borderWidth: 1, borderColor: 'rgba(245,158,11,0.25)' },
+  veilBtn: { height: 38, paddingHorizontal: 15, borderRadius: radius.md, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center' },
+  tag: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 20, paddingHorizontal: 7, borderRadius: radius.xs, backgroundColor: 'rgba(245,158,11,0.10)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(245,158,11,0.24)' },
 });

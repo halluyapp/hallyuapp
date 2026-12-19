@@ -1,0 +1,101 @@
+name: Publish OTA Update (Expo Updates)
+
+# Publishes JS/asset-only over-the-air updates to `preview` or `production` channels.
+# Does NOT rebuild native Android APKs. Only native layer changes require `build-apk.yml`.
+#
+# Required repository secrets:
+#   EXPO_TOKEN (or EXPO_ACCESS_TOKEN)
+#   EAS_PROJECT_ID (or EXPO_PROJECTID)
+#
+# Free-tier note: Expo Update Free plan covers up to 1,000 MAUs / 100 GiB bandwidth per month
+# with no overage charges.
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Target OTA channel (never promote unverified preview changes to production)
+        type: choice
+        options: [preview, production]
+        default: preview
+      message:
+        description: Short release message shown in EAS dashboard
+        required: true
+        default: 'JS & UI update'
+      dry_run:
+        description: Validate and export JS bundle without publishing to devices
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: ota-${{ inputs.channel }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: OTA (${{ inputs.channel }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      CI: '1'
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
+      EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || secrets.EXPO_PROJECTID }}
+      EXPO_PUBLIC_UPDATE_CHANNEL: ${{ inputs.channel }}
+      EXPO_PUBLIC_OTA_RUNTIME_VERSION: 'sdk-51-native-1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Guard production channel branch
+        if: inputs.channel == 'production' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master'
+        run: |
+          echo "::error title=Channel guard::Production OTA updates may only be published from main/master (current ref: ${{ github.ref }})."
+          exit 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Pre-publish verification gates
+        run: |
+          node scripts/verify-no-secrets.mjs .
+          npm run typecheck
+          npm run lint
+          npx --yes tsx --test scripts/tests/operator-worker-sweep.test.ts scripts/tests/notification-delivery.test.ts
+
+      - name: Dry-run export check
+        if: inputs.dry_run == true
+        run: |
+          npx expo export --platform android --output-dir /tmp/ota-dry-run --clear
+          echo "::notice title=OTA dry-run passed::Exported JS bundle for channel '${{ inputs.channel }}' without publishing."
+
+      - name: Verify Expo credentials
+        if: inputs.dry_run == false
+        run: |
+          if [ -z "$EXPO_TOKEN" ] || [ -z "$EAS_PROJECT_ID" ]; then
+            echo "::error title=Missing OTA secrets::Set EXPO_TOKEN and EAS_PROJECT_ID repository secrets before publishing OTA updates."
+            exit 1
+          fi
+
+      - name: Publish OTA update to ${{ inputs.channel }}
+        if: inputs.dry_run == false
+        run: |
+          npx eas-cli@latest update \
+            --branch "${{ inputs.channel }}" \
+            --message "${{ inputs.message }}" \
+            --non-interactive
+          echo "::notice title=OTA published::Channel=${{ inputs.channel }} runtime=sdk-51-native-1 commit=${{ github.sha }}"

@@ -19,11 +19,16 @@ var QueryBuilder = class {
   select(columns = "*", opts) {
     this.selectCols = columns;
     this.wantCount = opts?.count === "exact";
-    if (opts?.head) this.method = "HEAD";
+    if (opts?.head && this.method === "GET") this.method = "HEAD";
     return this;
   }
   update(values) {
     this.method = "PATCH";
+    this.patchBody = values;
+    return this;
+  }
+  insert(values) {
+    this.method = "POST";
     this.patchBody = values;
     return this;
   }
@@ -76,11 +81,13 @@ var QueryBuilder = class {
       url.searchParams.set("select", this.selectCols);
     }
     for (const [k, v] of this.filters) {
+      if (this.method === "POST" && (k === "limit" || k === "order")) continue;
       url.searchParams.append(k, v);
     }
     const prefer = [];
     if (this.wantCount) prefer.push("count=exact");
     if (this.method === "PATCH") prefer.push("return=minimal");
+    if (this.method === "POST") prefer.push("return=representation");
     const headers = {
       apikey: SERVICE_ROLE_KEY,
       Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
@@ -4112,8 +4119,8 @@ Deno.serve(async (request) => {
     admin.from("operator_tool").select("name,description,family,input_schema,permission,read_only,approval_required,risk_class,rate_limit_per_min,timeout_ms,enabled").eq("enabled", true)
   ]);
   const policy = asRecord(asArray(policyResult.data)[0]);
-  const toolRows2 = asArray(toolsResult.data);
-  const toolByName2 = new Map(toolRows2.map((row) => [row.name, row]));
+  const toolRows = asArray(toolsResult.data);
+  const toolByName = new Map(toolRows.map((row) => [row.name, row]));
   const startedAt = Date.now();
   const processed = [];
   for (const task of tasks) {
@@ -4124,8 +4131,8 @@ Deno.serve(async (request) => {
       staff,
       policy,
       catalog: catalogBundle.catalog,
-      toolRows: toolRows2,
-      toolByName: toolByName2
+      toolRows,
+      toolByName
     });
     processed.push(outcome);
   }
@@ -4138,7 +4145,7 @@ Deno.serve(async (request) => {
   return jsonResponse({ ok: true, worker: WORKER_ID, version: WORKER_VERSION, claimed: tasks.length, processed });
 });
 async function processTask(args) {
-  const { admin, task, staff, policy, catalog, toolRows: toolRows2, toolByName: toolByName2 } = args;
+  const { admin, task, staff, policy, catalog, toolRows, toolByName } = args;
   const input = asRecord(task.input);
   if (await isTaskCancelled(task.id)) {
     return { task_id: task.id, outcome: "cancelled", reason: "cancelled_before_execution" };
@@ -4154,7 +4161,17 @@ async function processTask(args) {
     return { task_id: task.id, outcome: "blocked", error: "emergency_stop_active" };
   }
   if (task.task_type === "reply_sweep") {
-    return runAutonomousReplySweep({ admin, task, staff, policy, catalog, toolRows: toolRows2, toolByName: toolByName2 });
+    try {
+      return await runAutonomousReplySweep({ admin, task, staff, policy, catalog, toolRows, toolByName });
+    } catch (err) {
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      await admin.rpc("operator_fail_task", {
+        p_task: task.id,
+        p_error_code: "engine_error",
+        p_error_detail: redactSecrets(msg).slice(0, 300)
+      }).catch(() => void 0);
+      return { task_id: task.id, outcome: "failed", error_code: "engine_error" };
+    }
   }
   const rawChannel = task.conversation_id ? await conversationChannel(admin, task.conversation_id) : input.channel === "member_ai" ? "member_ai" : input.channel === "public_thread" || task.task_type === "reply_public_mention" ? "public_thread" : "admin_control";
   const channel = task.task_type === "reply_public_mention" ? "public_thread" : rawChannel;
@@ -4320,7 +4337,7 @@ async function processTask(args) {
       }))
     } : {}
   });
-  const toolSchemas = toToolSchemas(toolRows2);
+  const toolSchemas = toToolSchemas(toolRows);
   const approvedActionId = typeof input._approved_action_id === "string" ? input._approved_action_id : null;
   const toolCtx = {
     admin,
@@ -4423,7 +4440,7 @@ async function processTask(args) {
         if (await isTaskCancelled(task.id)) {
           return { task_id: task.id, outcome: "cancelled", reason: "cancelled_before_tool" };
         }
-        const tool = resolveToolByApiName(toolByName2, call.function.name);
+        const tool = resolveToolByApiName(toolByName, call.function.name);
         if (!tool) {
           messages.push({
             role: "tool",
@@ -4676,7 +4693,7 @@ async function completeTask(admin, task, staff, result) {
   });
 }
 async function runAutonomousReplySweep(args) {
-  const { admin, task, staff, catalog } = args;
+  const { admin, task, staff, catalog, toolRows, toolByName } = args;
   const maxReplies = Math.min(Math.max(Number(asRecord(task.input).max_replies ?? 6), 1), 12);
   const sinceIso = new Date(Date.now() - 24 * 36e5).toISOString();
   const dmRes = await restSelect(
@@ -4718,6 +4735,8 @@ async function runAutonomousReplySweep(args) {
       `select=id&author_id=eq.${staff.profile_id}&order=created_at.desc&limit=40`
     )
   ]);
+  const dmScanError = Boolean(dmRes.error || outboundRes.error);
+  const commentScanError = Boolean(commentsRes.error || staffRepliesRes.error || staffPostsRes.error);
   const staffCommentIds = new Set(asArray(staffRepliesRes.data).map((r) => String(r.id ?? "")));
   const repliedCommentIds = new Set(asArray(staffRepliesRes.data).map((r) => String(r.parent_id ?? "")));
   const staffPostIds = new Set(asArray(staffPostsRes.data).map((r) => String(r.id ?? "")));
@@ -4848,22 +4867,37 @@ async function runAutonomousReplySweep(args) {
             author_id: staff.profile_id,
             body: redactSecrets(cleanReply).slice(0, 1200),
             parent_id: commentId,
-            reply_to_user_id: c.author_id
+            reply_to_user_id: typeof c.author_id === "string" ? c.author_id : null
           }).select("id").limit(1);
           if (!ins.error) commentRepliesSent += 1;
         }
       }
     }
   }
+  const degraded = !routingDecision.ok || dmScanError || commentScanError;
   const summary = {
-    content: `Reply sweep completed: ${dmRepliesSent} DM repl${dmRepliesSent === 1 ? "y" : "ies"} and ${commentRepliesSent} comment repl${commentRepliesSent === 1 ? "y" : "ies"} sent.`,
+    content: !routingDecision.ok ? "Reply sweep paused: no healthy tool-capable model route is currently available." : `Reply sweep completed: ${dmRepliesSent} DM repl${dmRepliesSent === 1 ? "y" : "ies"} and ${commentRepliesSent} comment repl${commentRepliesSent === 1 ? "y" : "ies"} sent.`,
     department: "community_management",
     provider: routingDecision.servedProvider,
     model: routingDecision.servedModel,
-    verification_status: "verified",
-    verification_summary: { dm_replies: dmRepliesSent, comment_replies: commentRepliesSent },
+    verification_status: degraded ? "degraded" : "verified",
+    verification_summary: {
+      dm_candidates: unansweredSenders.size,
+      comment_candidates: unansweredComments.length,
+      dm_replies: dmRepliesSent,
+      comment_replies: commentRepliesSent,
+      route_ok: routingDecision.ok,
+      dm_scan_error: dmScanError,
+      comment_scan_error: commentScanError
+    },
     steps: []
   };
   await completeTask(admin, task, staff, summary);
-  return { task_id: task.id, outcome: "completed", dm_replies: dmRepliesSent, comment_replies: commentRepliesSent };
+  return {
+    task_id: task.id,
+    outcome: degraded ? "degraded" : "completed",
+    dm_replies: dmRepliesSent,
+    comment_replies: commentRepliesSent,
+    route_ok: routingDecision.ok
+  };
 }

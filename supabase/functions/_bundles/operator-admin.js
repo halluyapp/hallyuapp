@@ -19,11 +19,16 @@ var QueryBuilder = class {
   select(columns = "*", opts) {
     this.selectCols = columns;
     this.wantCount = opts?.count === "exact";
-    if (opts?.head) this.method = "HEAD";
+    if (opts?.head && this.method === "GET") this.method = "HEAD";
     return this;
   }
   update(values) {
     this.method = "PATCH";
+    this.patchBody = values;
+    return this;
+  }
+  insert(values) {
+    this.method = "POST";
     this.patchBody = values;
     return this;
   }
@@ -76,11 +81,13 @@ var QueryBuilder = class {
       url.searchParams.set("select", this.selectCols);
     }
     for (const [k, v] of this.filters) {
+      if (this.method === "POST" && (k === "limit" || k === "order")) continue;
       url.searchParams.append(k, v);
     }
     const prefer = [];
     if (this.wantCount) prefer.push("count=exact");
     if (this.method === "PATCH") prefer.push("return=minimal");
+    if (this.method === "POST") prefer.push("return=representation");
     const headers = {
       apikey: SERVICE_ROLE_KEY,
       Authorization: `Bearer ${SERVICE_ROLE_KEY}`,

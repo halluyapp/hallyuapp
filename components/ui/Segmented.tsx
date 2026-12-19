@@ -48,8 +48,8 @@ export function Segmented<T extends string>({
     const l = layouts[value];
     if (!l) return;
     Animated.parallel([
-      Animated.timing(x, { toValue: l.x, duration: motion.medium, useNativeDriver: false }),
-      Animated.timing(w, { toValue: l.w, duration: motion.medium, useNativeDriver: false }),
+      Animated.timing(x, { toValue: l.x, duration: motion.short, useNativeDriver: false }),
+      Animated.timing(w, { toValue: l.w, duration: motion.short, useNativeDriver: false }),
     ]).start();
     if (isScrollable) scrollRef.current?.scrollTo({ x: Math.max(0, l.x - 80), animated: true });
   }, [value, layouts, x, w, isScrollable]);
@@ -139,8 +139,8 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     minHeight: 45,
     backgroundColor: colors.canvas,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.borderSubtle,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.07)',
     zIndex: 2,
   },
   pillOuter: { flexShrink: 0, zIndex: 2 },

@@ -4,6 +4,7 @@ import { StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, space } from '../../constants/theme';
 import { useLayout } from '../../lib/hooks';
+import { useSeasonal } from '../../lib/seasonal';
 import { useStore } from '../../lib/store';
 import { Button } from '../ui/Button';
 import { ScrollScreen, Screen } from '../ui/Screen';
@@ -36,6 +37,7 @@ export function OnboardingFrame({ step, title, subtitle, eyebrow, children, onCo
   const insets = useSafeAreaInsets();
   const { dispatch } = useStore();
   const { margin } = useLayout();
+  useSeasonal();
   const skipAll = () => {
     dispatch({ type: 'onboarding', patch: { done: true } });
     router.replace('/(tabs)');
@@ -43,7 +45,7 @@ export function OnboardingFrame({ step, title, subtitle, eyebrow, children, onCo
   const body = (
     <>
       {eyebrow ? (
-        <Text variant="overline" tone="accent" style={{ marginBottom: space.x2 }}>
+        <Text variant="overline" style={{ marginBottom: space.x2, color: colors.accentText }}>
           {eyebrow}
         </Text>
       ) : null}
@@ -65,10 +67,13 @@ export function OnboardingFrame({ step, title, subtitle, eyebrow, children, onCo
         <TopBar
           mode={step === 1 ? 'root' : 'stack'}
           center={
-            <View style={styles.dots} accessibilityLabel={`Step ${step} of ${TOTAL}`}>
-              {Array.from({ length: TOTAL }).map((_, i) => (
-                <View key={i} style={[styles.dot, i + 1 === step ? styles.dotOn : i + 1 < step ? styles.dotDone : null]} />
-              ))}
+            <View style={styles.progressWrap} accessibilityLabel={`Step ${step} of ${TOTAL}`}>
+              <View style={styles.track}>
+                <View style={[styles.fill, { width: `${(step / TOTAL) * 100}%`, backgroundColor: colors.accent }]} />
+              </View>
+              <Text variant="overline" tone="tertiary" numeric>
+                {step}/{TOTAL}
+              </Text>
             </View>
           }
           right={skippable ? <Button label="Skip" variant="ghost" size="sm" onPress={onSkip ?? skipAll} /> : null}
@@ -95,9 +100,8 @@ export function OnboardingFrame({ step, title, subtitle, eyebrow, children, onCo
 }
 
 const styles = StyleSheet.create({
-  dots: { flexDirection: 'row', gap: 6, flex: 1, justifyContent: 'center' },
-  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.surface3 },
-  dotOn: { backgroundColor: colors.accent, width: 18 },
-  dotDone: { backgroundColor: colors.borderStrong },
-  footer: { paddingTop: space.x3, backgroundColor: colors.canvas, borderTopWidth: 1, borderTopColor: colors.borderSubtle, maxWidth: 640, width: '100%', alignSelf: 'center' },
+  progressWrap: { flexDirection: 'row', alignItems: 'center', gap: space.x3, flex: 1, maxWidth: 180, alignSelf: 'center', justifyContent: 'center' },
+  track: { flex: 1, height: 2, borderRadius: 1, backgroundColor: 'rgba(255,255,255,0.12)', overflow: 'hidden' },
+  fill: { height: 2, borderRadius: 1 },
+  footer: { paddingTop: space.x3, backgroundColor: 'rgba(0,0,0,0.92)', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(255,255,255,0.08)', maxWidth: 640, width: '100%', alignSelf: 'center' },
 });

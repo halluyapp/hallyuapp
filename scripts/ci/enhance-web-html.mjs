@@ -21,7 +21,7 @@ const assetPrefix = basePath || '';
 const ghOwner = (process.env.GITHUB_REPOSITORY_OWNER || 'halluyapp').trim().toLowerCase();
 const canonicalSiteUrl = basePath
   ? `https://${ghOwner}.github.io${basePath}`
-  : 'https://halluyapp.github.io/hallyuapp';
+  : (process.env.EXPO_PUBLIC_CANONICAL_ORIGIN || 'https://hallyuapp.vercel.app').trim().replace(/\/+$/, '');
 
 function readGitValue(cmd, fallback = 'unknown') {
   try {

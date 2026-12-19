@@ -65,7 +65,7 @@ test('World classification rejects Japanese live-action from Anime and non-Weste
   assert.equal(classifyWorldFormat({ media: 'tv', language: 'ko', countries: ['KR'], genres: ['Melodrama'] }), 'kdrama');
   assert.equal(classifyWorldFormat({ media: 'tv', language: 'zh', countries: ['CN'], genres: ['Fantasy'] }), 'cdrama');
   assert.equal(classifyWorldFormat({ media: 'tv', language: 'ja', countries: ['JP'], genres: ['Animation', 'Action'] }), 'anime');
-  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Animation', 'Fantasy'] }), 'anime');
+  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Animation', 'Fantasy'] }), 'anime-movie');
   assert.equal(classifyWorldFormat({ media: 'movie', language: 'en', countries: ['US'], genres: ['Sci-fi'] }), 'hollywood-movie');
   assert.equal(classifyWorldFormat({ media: 'tv', language: 'en', countries: ['GB'], genres: ['Crime'] }), 'hollywood-series');
   // US/JP English live-action co-production (e.g. Street Fighter) -> Hollywood film, NOT Anime
@@ -75,16 +75,16 @@ test('World classification rejects Japanese live-action from Anime and non-Weste
   // never in Anime or Hollywood.
   // 1) Japanese live-action series (Merry Berry Love) & live-action film (Look Back)
   assert.equal(classifyWorldFormat({ media: 'tv', language: 'ja', countries: ['JP'], genres: ['Comedy', 'Romance'] }), 'japanese-drama');
-  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Melodrama'] }), 'japanese-drama');
+  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Melodrama'] }), 'japanese-movie');
   // 2) Foreign non-Western titles previously dumped into Hollywood (Tamil, Spanish, Portuguese)
-  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }), 'indian-series');
+  assert.equal(classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }), 'indian-movie');
   assert.equal(classifyWorldFormat({ media: 'tv', language: 'es', countries: ['ES'], genres: ['Thriller'] }), 'latin-drama');
   assert.equal(classifyWorldFormat({ media: 'tv', language: 'pt', countries: ['BR'], genres: ['Comedy'] }), 'latin-drama');
 
   // Stored labels that contradict the facts are re-filed, not dropped.
   const { reconcileWorldFormat } = fandomMod;
   assert.equal(reconcileWorldFormat(sampleDrama({ format: 'anime', originalLanguage: 'ja', region: 'JP', genres: ['Comedy', 'Romance'] })).format, 'japanese-drama');
-  assert.equal(reconcileWorldFormat(sampleDrama({ format: 'hollywood-movie', mediaType: 'movie', originalLanguage: 'ta', region: 'IN', genres: ['Action'] })).format, 'indian-series');
+  assert.equal(reconcileWorldFormat(sampleDrama({ format: 'hollywood-movie', mediaType: 'movie', originalLanguage: 'ta', region: 'IN', genres: ['Action'] })).format, 'indian-movie');
 
   assert.equal(
     isValidWorldDrama(sampleDrama({ format: 'anime', originalLanguage: 'ja', region: 'JP', genres: ['Comedy', 'Romance'] })),

@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as Notifications from 'expo-notifications';
 import { useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { Linking, Platform, StyleSheet, View } from 'react-native';
 import { OnboardingFrame } from '../../components/onboarding/OnboardingFrame';
 import { Avatar } from '../../components/ui/Avatar';
 import { Button } from '../../components/ui/Button';
@@ -14,7 +15,8 @@ import { registerDevicePushToken } from '../../lib/api/pushToken';
 import { fandomById, FANDOMS } from '../../lib/fandoms';
 import { useApp } from '../../lib/hooks';
 import { withAlpha } from '../../lib/motion';
-import { ensureNotificationPermission } from '../../lib/reminders';
+import { resolveNotificationGateView } from '../../lib/notificationOnboarding';
+import { ensureNotificationPermission, PermissionState } from '../../lib/reminders';
 
 /**
  * Finale — Personalized Hallyu Premiere Pass Preview + Episode Premiere Alerts -> Enter Hallyu.
@@ -42,54 +44,98 @@ export default function NotificationsStep() {
   const leadTint = chosenWorlds[0]?.tint ?? colors.accent;
 
   const [submitting, setSubmitting] = useState(false);
+  const [permState, setPermState] = useState<PermissionState>('undetermined');
+  const [canAskAgain, setCanAskAgain] = useState<boolean>(true);
 
-  const finish = async (enable: boolean) => {
-    if (submitting) return;
-    setSubmitting(true);
+  const gate = useMemo(
+    () =>
+      resolveNotificationGateView({
+        platform: Platform.OS,
+        permissionStatus: permState,
+        canAskAgain,
+      }),
+    [permState, canAskAgain],
+  );
+
+  const enterHallyu = (enabled: boolean) => {
     dispatch({
       type: 'prefs',
       patch: {
         notifications: {
           ...state.prefs.notifications,
-          episodes: enable,
-          social: enable,
-          highlights: enable,
-          system: enable,
+          episodes: enabled,
+          social: enabled,
+          highlights: enabled,
+          system: enabled,
         },
       },
     });
-    try {
-      if (enable) {
-        if (Platform.OS === 'web') {
-          await Promise.race([
-            registerDevicePushToken(true),
-            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4500)),
-          ]);
-        } else {
-          const status = await ensureNotificationPermission();
-          if (status === 'granted') {
-            const registered = await Promise.race([
-              registerDevicePushToken(true),
-              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4500)),
-            ]);
-            if (!registered) {
-              setTimeout(() => {
-                void registerDevicePushToken(true);
-              }, 3000);
-            }
-          }
-        }
-      }
-    } catch {
-      // Push setup must never trap someone on the last onboarding step; they can enable it later in Settings.
-    }
     dispatch({ type: 'onboarding', patch: { done: true, step: 5 } });
-    track('onboarding.done');
+    track('onboarding.done', { notificationsEnabled: enabled });
     try {
       const { triggerLiveGuide } = require('../../components/guide/LiveGuideOverlay');
       triggerLiveGuide('signup');
     } catch {}
     router.replace('/(tabs)');
+  };
+
+  const requestAlerts = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      if (Platform.OS === 'web') {
+        if (typeof window === 'undefined' || !('Notification' in window)) {
+          setPermState('unsupported');
+          return;
+        }
+        const registered = await Promise.race([
+          registerDevicePushToken(true),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4500)),
+        ]);
+        const webPerm = typeof Notification !== 'undefined' ? Notification.permission : 'denied';
+        if (registered || webPerm === 'granted') {
+          setPermState('granted');
+          enterHallyu(true);
+          return;
+        }
+        setPermState(webPerm === 'denied' ? 'denied' : 'unsupported');
+        return;
+      }
+
+      const status = await ensureNotificationPermission({ allowRePrompt: true });
+      if (status === 'granted') {
+        setPermState('granted');
+        const registered = await Promise.race([
+          registerDevicePushToken(true),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4500)),
+        ]);
+        if (!registered) {
+          setTimeout(() => {
+            void registerDevicePushToken(true);
+          }, 3000);
+        }
+        enterHallyu(true);
+        return;
+      }
+
+      const current = await Notifications.getPermissionsAsync().catch(() => null);
+      setCanAskAgain(current ? current.canAskAgain !== false : false);
+      setPermState(status);
+    } catch {
+      setPermState('denied');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePrimaryAction = () => {
+    if (gate.primaryAction === 'open_settings') {
+      void Linking.openSettings().catch(() => {
+        setCanAskAgain(false);
+      });
+      return;
+    }
+    void requestAlerts();
   };
 
   const rows: { icon: keyof typeof Ionicons.glyphMap; title: string; body: string }[] = [
@@ -112,8 +158,9 @@ export default function NotificationsStep() {
       title="Your pass is ready."
       subtitle="Turn on episode-night alerts so you never miss a finale room, then step straight into Hallyu."
       skippable={false}
-      continueLabel="Turn on alerts & enter Hallyu"
-      onContinue={() => finish(true)}
+      continueLabel={submitting ? 'Enabling alerts…' : gate.primaryLabel}
+      continueDisabled={submitting}
+      onContinue={handlePrimaryAction}
     >
       {/* Personalized Hallyu Premiere Pass Card */}
       <LinearGradient
@@ -177,12 +224,26 @@ export default function NotificationsStep() {
         ))}
       </View>
 
-      <Button
-        label="Not now — enter Hallyu"
-        variant="ghost"
-        style={{ alignSelf: 'center', marginTop: space.x4 }}
-        onPress={() => finish(false)}
-      />
+      {gate.noticeTitle ? (
+        <View style={styles.noticeCard} accessibilityRole="alert">
+          <Ionicons name="notifications-off-outline" size={20} color={colors.accentText} />
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text variant="titleSmall">{gate.noticeTitle}</Text>
+            <Text variant="bodySmall" tone="secondary">
+              {gate.noticeBody}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
+      {gate.showContinueOff ? (
+        <Button
+          label="Continue with alerts off"
+          variant="ghost"
+          style={{ alignSelf: 'center', marginTop: space.x3 }}
+          onPress={() => enterHallyu(false)}
+        />
+      ) : null}
     </OnboardingFrame>
   );
 }
@@ -235,5 +296,16 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface3,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  noticeCard: {
+    flexDirection: 'row',
+    gap: space.x3,
+    marginTop: space.x4,
+    backgroundColor: withAlpha(colors.accent, 0.08),
+    borderRadius: radius.md,
+    padding: space.x4,
+    alignItems: 'flex-start',
+    borderWidth: 1,
+    borderColor: withAlpha(colors.accent, 0.35),
   },
 });

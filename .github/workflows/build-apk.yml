@@ -30,13 +30,14 @@ on:
   push:
     branches: [main, master, 'arena/**']
     paths:
-      - 'app/**'
-      - 'components/**'
-      - 'constants/**'
-      - 'lib/**'
-      - 'assets/**'
-      - 'scripts/**'
+      - 'app.json'
+      - 'app.config.js'
+      - 'eas.json'
+      - 'assets/branding/**'
+      - 'plugins/**'
+      - 'scripts/ci/**'
       - 'package.json'
+      - 'bun.lock*'
       - '.github/workflows/build-apk.yml'
 
 concurrency:
@@ -99,7 +100,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          bun install --frozen-lockfile || bun install
+          bun install --frozen-lockfile
           if [ -d node_modules/schema-utils/node_modules/ajv ] && [ ! -e node_modules/ajv-keywords/node_modules/ajv ]; then
             mkdir -p node_modules/ajv-keywords/node_modules
             ln -s ../../schema-utils/node_modules/ajv node_modules/ajv-keywords/node_modules/ajv
@@ -160,12 +161,16 @@ jobs:
       - name: Enforce 49 MiB APK size budget (fail fast, annotate)
         run: |
           SIZE="${{ steps.meta.outputs.size }}"
+          WARN_BUDGET=$((48 * 1024 * 1024))
           BUDGET=$((49 * 1024 * 1024))
-          echo "APK size: $SIZE bytes (hard budget $BUDGET bytes)"
+          echo "APK size: $SIZE bytes (warn $WARN_BUDGET bytes, hard budget $BUDGET bytes)"
           echo "::notice title=APK size measurement::$SIZE bytes — hard budget $BUDGET bytes"
           if [ "$SIZE" -gt "$BUDGET" ]; then
             echo "::error title=APK over 49 MiB::Built APK is $SIZE bytes, which exceeds the 49 MiB hard budget. Investigate bundle/package growth before release."
             exit 1
+          fi
+          if [ "$SIZE" -gt "$WARN_BUDGET" ]; then
+            echo "::warning title=APK size headroom low::Built APK is $SIZE bytes (headroom $((BUDGET - SIZE)) bytes below 49 MiB budget)."
           fi
           echo "APK size OK — headroom $((BUDGET - SIZE)) bytes"
         shell: bash

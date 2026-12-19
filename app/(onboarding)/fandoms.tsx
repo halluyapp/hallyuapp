@@ -119,9 +119,9 @@ export default function FandomsStep() {
               style={({ pressed }) => [
                 styles.portalCard,
                 on
-                  ? { borderColor: f.tint, borderWidth: 1.5 }
-                  : { borderColor: colors.borderSubtle, borderWidth: 1 },
-                pressed ? { transform: [{ scale: 0.97 }] } : null,
+                  ? { borderColor: withAlpha(f.tint, 0.72), borderWidth: 1 }
+                  : { borderColor: 'rgba(255,255,255,0.09)', borderWidth: StyleSheet.hairlineWidth },
+                pressed ? { transform: [{ scale: 0.96 }] } : null,
               ]}
             >
               {art ? (
@@ -134,21 +134,19 @@ export default function FandomsStep() {
               ) : null}
               <LinearGradient
                 colors={[
-                  withAlpha(f.tint, on ? 0.36 : 0.14),
-                  'rgba(10,10,12,0.72)',
-                  'rgba(10,10,12,0.96)',
+                  withAlpha(f.tint, on ? 0.30 : 0.12),
+                  'rgba(8,8,10,0.68)',
+                  'rgba(6,6,8,0.96)',
                 ]}
                 style={StyleSheet.absoluteFill}
               />
 
               <View style={styles.portalTop}>
-                <View style={[styles.flagPill, { backgroundColor: withAlpha(f.tint, 0.22) }]}>
-                  <Text style={{ fontSize: 16 }}>{f.flag}</Text>
-                </View>
+                <Text style={{ fontSize: 22 }}>{f.flag}</Text>
                 <Ionicons
                   name={on ? 'checkmark-circle' : 'add-circle-outline'}
-                  size={22}
-                  color={on ? f.tint : colors.textSecondary}
+                  size={21}
+                  color={on ? f.tint : 'rgba(255,255,255,0.45)'}
                 />
               </View>
 
@@ -164,7 +162,7 @@ export default function FandomsStep() {
                   style={{ marginTop: space.x2, color: on ? f.tint : colors.textTertiary }}
                   numberOfLines={1}
                 >
-                  {f.hints.slice(0, 2).join(' · ')}
+                  {f.hints[0]}
                 </Text>
               </View>
             </Pressable>

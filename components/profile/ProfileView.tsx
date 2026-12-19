@@ -227,11 +227,11 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
       {myWorlds.length ? (
         <View style={styles.worlds}>
           {myWorlds.map((f) => (
-            <Pressable key={f.id} onPress={() => router.push(`/world/${f.id}`)} style={[styles.worldChip, { borderColor: f.tint }]} accessibilityRole="button" accessibilityLabel={`${f.label} world`}>
+            <Pressable key={f.id} onPress={() => router.push(`/world/${f.id}`)} style={styles.worldChip} accessibilityRole="button" accessibilityLabel={`${f.label} world`}>
               <Text variant="caption" accessibilityElementsHidden>
                 {f.flag}
               </Text>
-              <Text variant="caption" style={{ color: f.tint }}>
+              <Text variant="caption" style={{ color: colors.textPrimary }}>
                 {f.short}
               </Text>
             </Pressable>
@@ -736,24 +736,24 @@ const styles = StyleSheet.create({
     borderRadius: sizes.avatar.xl / 2 + 4,
     padding: 3,
     backgroundColor: colors.canvas,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.2)',
   },
   dnaCard: {
     marginHorizontal: space.margin,
     marginTop: space.x5,
     padding: space.x4,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface1,
+    borderRadius: radius.lg,
+    backgroundColor: 'rgba(255,255,255,0.032)',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderStrong,
+    borderColor: 'rgba(255,255,255,0.09)',
   },
   dnaBar: {
     flexDirection: 'row',
-    height: 6,
+    height: 5,
     borderRadius: 3,
     overflow: 'hidden',
-    backgroundColor: colors.surface3,
+    backgroundColor: 'rgba(255,255,255,0.08)',
     gap: 2,
   },
   favRankBadge: {
@@ -762,18 +762,18 @@ const styles = StyleSheet.create({
     left: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: radius.full,
-    backgroundColor: 'rgba(0,0,0,0.72)',
+    borderRadius: radius.xs,
+    backgroundColor: 'rgba(0,0,0,0.78)',
   },
   worlds: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, paddingHorizontal: space.margin, marginTop: space.x3 },
-  worldChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, paddingHorizontal: 10, borderRadius: radius.full, borderWidth: 1, backgroundColor: colors.surface1 },
+  worldChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, paddingHorizontal: 10, borderRadius: radius.full, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'rgba(255,255,255,0.04)' },
   stats: { flexDirection: 'row', gap: space.x4, marginTop: space.x2 },
   bio: { paddingHorizontal: space.margin, marginTop: space.x4 },
   actions: { flexDirection: 'row', gap: space.x2, paddingHorizontal: space.margin, marginTop: space.x4, alignItems: 'center' },
   shelfHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: space.margin, marginBottom: space.x3 },
-  progress: { height: 3, backgroundColor: colors.surface3, borderRadius: 2, marginTop: 6, overflow: 'hidden' },
+  progress: { height: 3, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 2, marginTop: 6, overflow: 'hidden' },
   progressFill: { height: 3, backgroundColor: colors.accent },
-  slot: { width: sizes.poster.s, aspectRatio: 2 / 3, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.borderSubtle, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
+  slot: { width: sizes.poster.s, aspectRatio: 2 / 3, borderRadius: radius.sm, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
   hint: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -781,25 +781,25 @@ const styles = StyleSheet.create({
     marginHorizontal: space.margin,
     marginTop: space.x5,
     padding: space.x3,
-    backgroundColor: colors.surface1,
+    backgroundColor: 'rgba(255,255,255,0.03)',
     borderRadius: radius.md,
   },
   biasCard: {
     marginHorizontal: space.margin,
     marginTop: space.x3,
     padding: space.x4,
-    borderRadius: radius.md,
-    backgroundColor: 'rgba(255,101,132,0.06)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,101,132,0.28)',
+    borderRadius: radius.lg,
+    backgroundColor: 'rgba(255,101,132,0.04)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,101,132,0.22)',
   },
   biasAvatarCircle: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: 'rgba(255,101,132,0.14)',
-    borderWidth: 1,
-    borderColor: '#FF6584',
+    backgroundColor: 'rgba(255,101,132,0.12)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,101,132,0.4)',
     alignItems: 'center',
     justifyContent: 'center',
   },

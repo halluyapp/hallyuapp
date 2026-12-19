@@ -61,7 +61,7 @@ function EpisodeCardBase({ drama, episode, postCount, style, showDrama }: Episod
         accessibilityLabel={`${multi ? `Season ${episode.season} ` : ''}Episode ${episode.number}${episode.title ? `, ${episode.title}` : ''}, ${watched ? 'watched' : st}`}
         style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.x3 }}
       >
-        <View style={[styles.num, watched ? styles.numWatched : null, current ? styles.numCurrent : null]}>
+        <View style={[styles.num, watched ? styles.numWatched : null, current ? [styles.numCurrent, { borderColor: colors.accent }] : null]}>
           {st === 'live' ? <View style={styles.live} /> : null}
           <Text variant="titleSmall" numeric style={{ color: watched ? colors.textSecondary : colors.textPrimary }}>
             {episode.number}
@@ -121,14 +121,14 @@ export function EpisodeChip({ label, selected, onPress, live }: { label: string;
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: space.x3, paddingVertical: space.x3, paddingHorizontal: space.margin, borderBottomWidth: 1, borderBottomColor: colors.borderSubtle },
-  num: { width: 44, height: 44, borderRadius: radius.sm, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' },
-  numWatched: { backgroundColor: colors.surface1 },
-  numCurrent: { borderWidth: 2, borderColor: colors.accent, backgroundColor: colors.surface1 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: space.x3, paddingVertical: space.x3 + 1, paddingHorizontal: space.margin, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.065)' },
+  num: { width: 42, height: 42, borderRadius: radius.sm, backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.08)', alignItems: 'center', justifyContent: 'center' },
+  numWatched: { backgroundColor: 'rgba(255,255,255,0.02)', borderColor: 'rgba(255,255,255,0.04)' },
+  numCurrent: { borderWidth: 1.5, backgroundColor: 'rgba(255,255,255,0.04)' },
   live: { position: 'absolute', top: 5, right: 5, width: 6, height: 6, borderRadius: 3, backgroundColor: colors.live },
   count: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   check: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginRight: -12 },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingHorizontal: 12, borderRadius: 16, backgroundColor: colors.surface2, borderWidth: 1, borderColor: 'transparent' },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingHorizontal: 12, borderRadius: 16, backgroundColor: colors.surface2, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.08)' },
   chipOn: { backgroundColor: colors.accentSoft, borderColor: colors.accent },
 });
 

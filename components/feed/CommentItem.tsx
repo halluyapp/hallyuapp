@@ -53,7 +53,8 @@ function CommentItemBase({ comment, post, isReply, onReply, highlighted, replyCo
 
   return (
     <>
-      <View style={[styles.row, isReply ? styles.reply : null, highlighted ? styles.highlight : null]} accessibilityLabel={`Comment by ${author?.displayName}`}>
+      <View style={[styles.row, isReply ? styles.reply : null, highlighted ? { backgroundColor: colors.accentSoft } : null]} accessibilityLabel={`Comment by ${author?.displayName}`}>
+        {isReply ? <View pointerEvents="none" style={styles.threadSpine} /> : null}
         <Pressable onPress={() => author && router.push(`/user/${author.handle}`)} accessibilityRole="link" accessibilityLabel={`${author?.displayName} profile`}>
           <Avatar uri={author?.avatarUrl} name={author?.displayName ?? '?'} size={isReply ? 28 : 36} />
         </Pressable>
@@ -66,11 +67,9 @@ function CommentItemBase({ comment, post, isReply, onReply, highlighted, replyCo
             </Pressable>
             <VerificationSeal tier={author?.verificationTier} verified={author?.verified} size={13} />
             {isOP ? (
-              <View style={styles.op}>
-                <Text variant="caption" tone="accent" style={{ fontSize: 10, lineHeight: 12 }}>
-                  OP
-                </Text>
-              </View>
+              <Text variant="overline" tone="accent" style={{ fontSize: 9.5, lineHeight: 12, letterSpacing: 0.7 }}>
+                · OP
+              </Text>
             ) : null}
             <Text variant="caption" tone="tertiary">
               {timeAgo(comment.createdAt)}
@@ -115,7 +114,7 @@ function CommentItemBase({ comment, post, isReply, onReply, highlighted, replyCo
           label="Copy link"
           onPress={async () => {
             setMenu(false);
-            await Clipboard.setStringAsync(`https://hallyu.app/p/${post.id}?commentId=${comment.id}`).catch(() => {});
+            await Clipboard.setStringAsync(`https://hallyuapp.vercel.app/p/${post.id}?commentId=${comment.id}`).catch(() => {});
             toast.show('Link copied');
           }}
         />
@@ -133,11 +132,17 @@ function CommentItemBase({ comment, post, isReply, onReply, highlighted, replyCo
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', gap: space.x3, paddingHorizontal: space.margin, paddingVertical: space.x3 },
-  reply: { paddingLeft: space.margin + 36 + space.x3 },
-  highlight: { backgroundColor: colors.accentSoft },
+  row: { flexDirection: 'row', gap: space.x3, paddingHorizontal: space.margin, paddingVertical: space.x3, position: 'relative' },
+  reply: { paddingLeft: space.margin + 36 + space.x3, paddingTop: space.x2 },
+  threadSpine: {
+    position: 'absolute',
+    left: space.margin + 17.5,
+    top: 0,
+    bottom: 0,
+    width: StyleSheet.hairlineWidth,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
   meta: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-  op: { backgroundColor: colors.accentSoft, paddingHorizontal: 5, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: space.x4, marginTop: 2 },
 });
 

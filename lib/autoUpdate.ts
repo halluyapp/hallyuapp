@@ -447,3 +447,165 @@ export async function runAndroidAutoUpdateCycle(opts: {
     androidCheckInFlight = false;
   }
 }
+
+// ---------- Native Expo OTA Update Controller (`expo-updates`) ----------
+
+export interface NativeOtaResult {
+  enabled: boolean;
+  checked: boolean;
+  fetched: boolean;
+  applied: boolean;
+  deferredBusy: boolean;
+  channel: string | null;
+  runtimeVersion: string | null;
+  updateId: string | null;
+  reason?: string;
+}
+
+let otaCheckInFlight = false;
+let otaPendingRestart = false;
+
+interface ExpoUpdatesLike {
+  isEnabled?: boolean;
+  channel?: string | null;
+  runtimeVersion?: string | null;
+  checkForUpdateAsync?: () => Promise<{ isAvailable?: boolean }>;
+  fetchUpdateAsync?: () => Promise<{ isNew?: boolean; manifest?: { id?: string } }>;
+  reloadAsync?: () => Promise<void>;
+}
+
+function loadExpoUpdates(): ExpoUpdatesLike | null {
+  if (Platform.OS === 'web') return null;
+  try {
+    // Guarded require so web builds, Node tests, and older APKs without the native module never crash.
+    const mod = require('expo-updates') as ExpoUpdatesLike;
+    return mod ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function isOtaUpdatePendingRestart(): boolean {
+  return otaPendingRestart;
+}
+
+export async function applyPendingOtaUpdate(): Promise<boolean> {
+  if (Platform.OS === 'web' || isAutoUpdateBusy()) return false;
+  const Updates = loadExpoUpdates();
+  if (!Updates?.isEnabled || typeof Updates.reloadAsync !== 'function') return false;
+  try {
+    await Updates.reloadAsync();
+    otaPendingRestart = false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function runNativeOtaUpdateCycle(opts: {
+  autoUpdateEnabled: boolean;
+  dataSaver: boolean;
+  force?: boolean;
+  onOtaReady?: (info: { updateId: string | null; applyNow: () => Promise<boolean> }) => void;
+}): Promise<NativeOtaResult> {
+  const base: NativeOtaResult = {
+    enabled: false,
+    checked: false,
+    fetched: false,
+    applied: false,
+    deferredBusy: false,
+    channel: null,
+    runtimeVersion: null,
+    updateId: null,
+  };
+  if (Platform.OS === 'web') {
+    return { ...base, reason: 'web_platform' };
+  }
+  if (otaCheckInFlight) {
+    return { ...base, reason: 'in_flight' };
+  }
+  if (!opts.autoUpdateEnabled && !opts.force) {
+    return { ...base, reason: 'disabled_by_user' };
+  }
+
+  const Updates = loadExpoUpdates();
+  if (!Updates?.isEnabled || typeof Updates.checkForUpdateAsync !== 'function') {
+    return { ...base, reason: 'ota_not_configured' };
+  }
+
+  otaCheckInFlight = true;
+  try {
+    const channel = Updates.channel ?? null;
+    const runtimeVersion = Updates.runtimeVersion ?? null;
+    const check = await Updates.checkForUpdateAsync();
+    if (!check?.isAvailable) {
+      return {
+        ...base,
+        enabled: true,
+        checked: true,
+        channel,
+        runtimeVersion,
+        reason: 'up_to_date',
+      };
+    }
+
+    if (opts.dataSaver && !opts.force) {
+      return {
+        ...base,
+        enabled: true,
+        checked: true,
+        channel,
+        runtimeVersion,
+        reason: 'deferred_data_saver',
+      };
+    }
+
+    if (typeof Updates.fetchUpdateAsync !== 'function') {
+      return { ...base, enabled: true, checked: true, channel, runtimeVersion, reason: 'fetch_unavailable' };
+    }
+
+    const fetched = await Updates.fetchUpdateAsync();
+    if (!fetched?.isNew) {
+      return {
+        ...base,
+        enabled: true,
+        checked: true,
+        channel,
+        runtimeVersion,
+        reason: 'already_staged',
+      };
+    }
+
+    const updateId = fetched.manifest?.id ?? null;
+    otaPendingRestart = true;
+    // Never reload mid-compose, mid-edit, mid-upload, mid-export, or mid-DM.
+    // Downloaded OTA bundles automatically activate on the next cold launch as well.
+    const deferredBusy = isAutoUpdateBusy();
+    opts.onOtaReady?.({
+      updateId,
+      applyNow: applyPendingOtaUpdate,
+    });
+
+    return {
+      ...base,
+      enabled: true,
+      checked: true,
+      fetched: true,
+      applied: false,
+      deferredBusy,
+      channel,
+      runtimeVersion,
+      updateId,
+      reason: deferredBusy ? 'staged_waiting_idle' : 'staged_ready_to_apply',
+    };
+  } catch (err) {
+    return {
+      ...base,
+      enabled: true,
+      checked: true,
+      reason: err instanceof Error ? err.message.slice(0, 120) : 'ota_check_failed',
+    };
+  } finally {
+    otaCheckInFlight = false;
+  }
+}

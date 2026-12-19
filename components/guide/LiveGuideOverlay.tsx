@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { usePathname } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts, radius, space } from '../../constants/theme';
 import { useAuth } from '../../lib/auth';
@@ -311,9 +311,9 @@ export function LiveGuideOverlay() {
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={[styles.guideEyebrow, { color: currentStep.accentColor }]}>
-                LIVE GUIDE · {screenDef.screenLabel.toUpperCase()}
+                GUIDE · {screenDef.screenLabel.toUpperCase()}
               </Text>
-              <Text numberOfLines={1} variant="titleSmall" style={{ color: '#fff', fontFamily: fonts.bold }}>
+              <Text numberOfLines={2} variant="titleSmall" style={{ color: '#fff', fontFamily: fonts.bold, lineHeight: 19 }}>
                 {currentStep.title}
               </Text>
             </View>
@@ -378,15 +378,15 @@ export function LiveGuideOverlay() {
 const styles = StyleSheet.create({
   spotlightFrame: {
     position: 'absolute',
-    left: 60,
-    right: 60,
-    height: 36,
+    right: space.margin,
+    height: 30,
     borderRadius: radius.full,
-    borderWidth: 1.5,
-    backgroundColor: '#0C0A10',
+    borderWidth: StyleSheet.hairlineWidth,
+    backgroundColor: Platform.OS === 'web' ? 'rgba(12, 10, 16, 0.78)' : '#0C0A10',
+    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(18px) saturate(160%)' } as object) : null),
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 10,
+    paddingHorizontal: 4,
     zIndex: 90,
   },
   spotlightTag: {
@@ -394,14 +394,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    paddingVertical: 3,
+    paddingVertical: 4,
     borderRadius: radius.full,
   },
   spotlightTagText: {
     color: '#fff',
     fontFamily: fonts.extrabold,
-    fontSize: 10,
-    letterSpacing: 0.9,
+    fontSize: 9.5,
+    letterSpacing: 0.85,
   },
   cardHost: {
     position: 'absolute',
@@ -414,9 +414,10 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 520,
-    backgroundColor: '#0D0D14',
+    backgroundColor: Platform.OS === 'web' ? 'rgba(13, 13, 20, 0.82)' : '#0D0D14',
+    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(24px) saturate(180%)' } as object) : null),
     borderRadius: radius.xl,
-    borderWidth: 1.8,
+    borderWidth: 1,
     overflow: 'hidden',
     padding: space.x4,
     gap: space.x3,

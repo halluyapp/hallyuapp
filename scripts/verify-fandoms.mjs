@@ -33,9 +33,9 @@ try {
   ok('Cantonese counts as C-Drama', inferFormat({ media: 'tv', language: 'yue' }) === 'cdrama');
   ok('Japanese animated series → Anime', inferFormat({ media: 'tv', language: 'ja', genres: ['Animation', 'Fantasy'] }) === 'anime');
   ok('Japanese live-action series → J-Drama (not Anime)', classifyWorldFormat({ media: 'tv', language: 'ja', countries: ['JP'], genres: ['Comedy', 'Romance'] }) === 'japanese-drama');
-  ok('Japanese animated film → Anime', classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Animation'] }) === 'anime');
+  ok('Japanese animated film → Anime film', classifyWorldFormat({ media: 'movie', language: 'ja', countries: ['JP'], genres: ['Animation'] }) === 'anime-movie');
   ok('US/JP English live-action film → Hollywood film', classifyWorldFormat({ media: 'movie', language: 'en', countries: ['US', 'JP'], genres: ['Action'] }) === 'hollywood-movie');
-  ok('Tamil film → Indian (never Hollywood)', classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }) === 'indian-series');
+  ok('Tamil film → Indian film (never Hollywood)', classifyWorldFormat({ media: 'movie', language: 'ta', countries: ['IN'], genres: ['Action'] }) === 'indian-movie');
   ok('Spanish series → Latin', classifyWorldFormat({ media: 'tv', language: 'es', countries: ['ES'], genres: ['Crime'] }) === 'latin-drama');
   ok('Thai series → Thai', inferFormat({ media: 'tv', language: 'th' }) === 'thai-drama');
   ok('Filipino series → Pinoy', inferFormat({ media: 'tv', language: 'tl' }) === 'philippine-drama');

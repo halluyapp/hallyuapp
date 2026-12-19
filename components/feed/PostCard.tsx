@@ -135,6 +135,10 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
     return { ...split, ost: parsedOst };
   }, [post.body]);
   const hasVideoOrOst = Boolean(post.video || ost?.previewUrl);
+  const foundingSerial = useMemo(
+    () => author?.awards?.find((a) => a.badgeId === 'founding_ten' && a.serialNumber != null)?.serialNumber ?? null,
+    [author?.awards],
+  );
 
   if (post.state === 'deleted') {
     return (
@@ -386,9 +390,9 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
                 {author?.displayName ?? 'Unknown'}
               </Text>
               <VerificationSeal tier={author?.verificationTier} verified={author?.verified} size={15} />
-              {author?.awards?.some((a) => a.serialNumber != null && a.badgeId === 'founding_ten') ? (
+              {foundingSerial != null ? (
                 <Text variant="caption" tone="warm" numeric style={{ fontWeight: '700' }}>
-                  #{author.awards.find((a) => a.badgeId === 'founding_ten')?.serialNumber}
+                  #{foundingSerial}
                 </Text>
               ) : null}
             </View>
@@ -402,37 +406,45 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
             </View>
           </View>
           {showFollow && author ? <FollowButton kind="users" id={author.id} name={author.displayName} size="sm" tone="quiet" /> : null}
-          <Pressable onPress={() => setMenu(true)} hitSlop={8} accessibilityRole="button" accessibilityLabel="More options" style={styles.more}>
-            <Ionicons name="ellipsis-horizontal" size={20} color={colors.textSecondary} />
+          <Pressable
+            onPress={() => setMenu(true)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="More options"
+            style={({ pressed }) => [styles.more, pressed ? styles.actionPressed : null]}
+          >
+            <Ionicons name="ellipsis-horizontal" size={19} color={colors.textSecondary} />
           </Pressable>
         </View>
 
-        {/* Context strip */}
+        {/* Quiet unboxed editorial context row — thumbnail + typographic dots for X-fast scanning */}
         {!hideContext && drama ? (
           <View style={styles.context}>
             <Pressable
               onPress={() => router.push(post.context.episode ? `/episode/${drama.id}/${post.context.season ?? 1}/${post.context.episode}` : `/drama/${drama.id}`)}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: space.x2, flexShrink: 1 }}
+              style={({ pressed }) => [styles.contextMain, pressed ? { opacity: 0.72 } : null]}
               accessibilityRole="link"
               accessibilityLabel={`${drama.title}${epLabel ? ` ${epLabel}` : ''}`}
             >
-              <Poster drama={drama} width={22} rounded={6} />
-              {/* World first, then the title: "Anime · Frieren" — the context the brief asks for. */}
-              <Text variant="caption" tone="secondary" numberOfLines={1}>
+              <Poster drama={drama} width={20} rounded={4} />
+              <Text variant="caption" tone="tertiary" numberOfLines={1}>
                 {dramaLabel(drama)}
               </Text>
               <Text variant="caption" tone="tertiary" accessibilityElementsHidden>
                 ·
               </Text>
-              <Text variant="label" numberOfLines={1} style={{ flexShrink: 1 }}>
+              <Text variant="label" numberOfLines={1} style={{ flexShrink: 1, color: colors.textPrimary }}>
                 {drama.title}
               </Text>
               {epLabel ? (
-                <View style={styles.epChip}>
-                  <Text variant="caption" tone="accent" numeric>
+                <>
+                  <Text variant="caption" tone="tertiary" accessibilityElementsHidden>
+                    ·
+                  </Text>
+                  <Text variant="caption" tone="accent" numeric style={{ fontWeight: '700' }}>
                     {epLabel}
                   </Text>
-                </View>
+                </>
               ) : null}
             </Pressable>
             {actors.length ? (
@@ -484,7 +496,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
         <ReactionSummary counts={post.reactions} style={styles.reactionSummary} minKinds={2} />
         <View style={styles.actions}>
           <ReactionButton targetId={post.id} counts={post.reactions} />
-          <Tap scaleTo={0.86} onPress={onOpenComments ?? open} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={`${post.commentCount} comments`}>
+          <Tap scaleTo={0.86} onPress={onOpenComments ?? open} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel={`${post.commentCount} comments`}>
             <Ionicons name="chatbubble-outline" size={19} color={colors.textSecondary} />
             {post.commentCount ? (
               <Text variant="label" tone="secondary" numeric>
@@ -492,7 +504,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
               </Text>
             ) : null}
           </Tap>
-          <Tap scaleTo={0.86} onPress={save} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={saved ? 'Remove bookmark' : 'Bookmark post'}>
+          <Tap scaleTo={0.86} onPress={save} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel={saved ? 'Remove bookmark' : 'Bookmark post'} accessibilityState={{ selected: saved }}>
             <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={19} color={saved ? colors.accentText : colors.textSecondary} />
           </Tap>
           <Tap scaleTo={0.86}
@@ -500,7 +512,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
               haptic.light();
               setSnapshotOpen(true);
             }}
-            hitSlop={6}
+            hitSlop={8}
             style={styles.action}
             accessibilityRole="button"
             accessibilityLabel={hasVideoOrOst ? 'Save post as video' : 'Save post as image'}
@@ -508,7 +520,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
             <Ionicons name={hasVideoOrOst ? 'videocam-outline' : 'camera-outline'} size={20} color={colors.textSecondary} />
           </Tap>
           {(post.video || post.images?.length) ? (
-            <Tap scaleTo={0.86} onPress={download} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel={toDevice ? 'Saved to device' : 'Download media'} accessibilityState={{ busy: saving }}>
+            <Tap scaleTo={0.86} onPress={download} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel={toDevice ? 'Saved to device' : 'Download media'} accessibilityState={{ busy: saving }}>
               {saving ? (
                 <Text variant="label" tone="accent" numeric>
                   {savePct > 0 ? `${savePct}%` : '…'}
@@ -518,7 +530,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
               )}
             </Tap>
           ) : null}
-          <Tap scaleTo={0.86} onPress={share} hitSlop={6} style={styles.action} accessibilityRole="button" accessibilityLabel="Share post">
+          <Tap scaleTo={0.86} onPress={share} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel="Share post">
             <Ionicons name="share-outline" size={19} color={colors.textSecondary} />
           </Tap>
         </View>
@@ -676,28 +688,35 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
 }
 
 const styles = StyleSheet.create({
-  card: { paddingHorizontal: space.margin, paddingTop: space.x5, paddingBottom: space.x3, gap: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.08)', backgroundColor: colors.canvas },
+  card: {
+    paddingHorizontal: space.margin,
+    paddingTop: space.x4 + 2,
+    paddingBottom: space.x2 + 2,
+    gap: 11,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.065)',
+    backgroundColor: colors.canvas,
+  },
   tombstone: { flexDirection: 'row', alignItems: 'center', gap: space.x2 },
-  reason: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: -4 },
+  reason: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: -3 },
   author: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 1 },
-  more: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', marginRight: -8 },
+  more: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginRight: -10 },
+  actionPressed: { backgroundColor: 'rgba(255,255,255,0.06)' },
   context: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.x2,
-    backgroundColor: colors.glass,
-    borderRadius: radius.full,
-    paddingVertical: 5,
-    paddingLeft: 5,
-    paddingRight: 12,
-    alignSelf: 'flex-start',
+    gap: 6,
     maxWidth: '100%',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.10)',
+    paddingVertical: 1,
   },
-  epChip: { backgroundColor: colors.accentSoft, paddingHorizontal: 7, height: 20, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center' },
+  contextMain: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
   kindRow: { flexDirection: 'row' },
   ratingRow: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
   ratingBox: {

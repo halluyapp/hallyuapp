@@ -292,8 +292,8 @@ export default function Welcome() {
               <LivingWall key={tiles} dramas={mosaic} tiles={tiles} tileWidth={posterW} height="100%" />
             )}
             <LinearGradient
-              colors={['rgba(0,0,0,0.62)', 'rgba(0,0,0,0.45)', 'rgba(0,0,0,0.92)', '#000000']}
-              locations={[0, 0.35, 0.78, 1]}
+              colors={['rgba(0,0,0,0.78)', 'rgba(0,0,0,0.58)', 'rgba(0,0,0,0.92)', '#000000']}
+              locations={[0, 0.34, 0.76, 1]}
               style={StyleSheet.absoluteFill}
             />
           </View>
@@ -357,9 +357,9 @@ export default function Welcome() {
 
           {/* Hero Centerpiece */}
           <View style={styles.webHeroBody}>
-            <View style={styles.heroLiveBadge}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <View style={[styles.liveDot, { backgroundColor: colors.accentGlow }]} />
-              <Text variant="overline" style={{ color: '#FFFFFF' }}>
+              <Text variant="overline" style={{ color: 'rgba(255,255,255,0.82)', letterSpacing: 1.4 }}>
                 {heroNarrow ? 'LIVE ROOMS · ZERO SPOILERS' : 'LIVE WATCH ROOMS · ZERO SPOILERS · K-DRAMA · C-DRAMA · ANIME · CINEMA'}
               </Text>
             </View>
@@ -367,7 +367,7 @@ export default function Welcome() {
             <Text
               variant="displayLarge"
               align="center"
-              style={[{ marginTop: space.x5, maxWidth: 780 }, heroNarrow ? { fontSize: 36, lineHeight: 40, letterSpacing: -1.1 } : { fontSize: 56, lineHeight: 60, letterSpacing: -1.8 }]}
+              style={[{ marginTop: space.x4, maxWidth: 780 }, heroNarrow ? { fontSize: 38, lineHeight: 42, letterSpacing: -1.2 } : { fontSize: 58, lineHeight: 62, letterSpacing: -2.0 }]}
             >
               Every episode night.{'\n'}Together.
             </Text>
@@ -449,11 +449,6 @@ export default function Welcome() {
                 </Text>
               </Pressable>
             </View>
-            <Pressable onPress={() => void Linking.openURL(LATEST_UNIVERSAL_APK_CDN_URL)} hitSlop={6} style={{ marginTop: space.x3 }}>
-              <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)', textDecorationLine: 'underline' }}>
-                Older 32-bit Android phone? Get the legacy APK
-              </Text>
-            </Pressable>
           </View>
         </View>
 

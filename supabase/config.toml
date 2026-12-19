@@ -140,9 +140,11 @@ verify_jwt = false
 [functions.operator-worker]
 verify_jwt = false
 
-# Admin-facing operator control API. Called by the Control Centre with a real admin session JWT.
+# Admin-facing operator control API. Live deployment runs verify_jwt = false because callers may
+# authenticate via Rork Auth JWTs in addition to Supabase GoTrue sessions. Authorization is enforced
+# strictly inside the handler via resolveAdminCaller(token) (401 missing, 403 non-admin/anon).
 [functions.operator-admin]
-verify_jwt = true
+verify_jwt = false
 
 # Applied by `supabase db reset` after the migrations run. Reference data only: worlds and the
 # catalog providers. No member content is ever seeded.

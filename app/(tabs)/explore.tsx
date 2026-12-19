@@ -21,7 +21,7 @@ import { Tap } from '../../components/ui/Tap';
 import { Text } from '../../components/ui/Text';
 import { TopBar } from '../../components/ui/TopBar';
 import { WorldTile } from '../../components/fandom/WorldTile';
-import { colors, radius, space } from '../../constants/theme';
+import { colors, fonts, radius, space } from '../../constants/theme';
 import { catalog, invalidateCatalogLists, friendlyCatalogCopy } from '../../lib/catalog';
 import { adoptActors, adoptDramas } from '../../lib/catalogSync';
 import { buildExploreRails } from '../../lib/exploreRails';
@@ -29,6 +29,7 @@ import { formatDramaStatusLabel, getCatalogYears, isGenuinelyAiring } from '../.
 import { discoverCatalogTitles } from '../../lib/api/features';
 import { compact } from '../../lib/format';
 import { exploreWatchLinks } from '../../lib/whereToWatch';
+import { listWindow } from '../../lib/deviceTier';
 import { FANDOMS, HUBS, fandomById } from '../../lib/fandoms';
 import { haptic, Loadable, useApp, useCatalogHealth, useLayout, useLoad, useNetwork } from '../../lib/hooks';
 import { useToast } from '../../components/ui/Toast';
@@ -324,7 +325,7 @@ export default function Explore() {
               <Chip
                 label={item.label}
                 icon={item.icon}
-                tone={item.key === 'awards' ? 'warm' : item.key === 'surprise' ? 'accent' : 'default'}
+                tone={item.key === 'awards' ? 'warm' : 'default'}
                 onPress={item.onPress}
               />
             )}
@@ -334,6 +335,7 @@ export default function Explore() {
             data={FANDOMS}
             keyExtractor={(f) => f.id}
             showsHorizontalScrollIndicator={false}
+            {...listWindow()}
             contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
             renderItem={({ item: f }) => <Chip label={`${f.flag} ${f.short}`} onPress={() => router.push(`/world/${f.id}`)} />}
           />
@@ -344,11 +346,12 @@ export default function Explore() {
             data={HUBS}
             keyExtractor={(h) => h.id}
             showsHorizontalScrollIndicator={false}
+            {...listWindow()}
             contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
             renderItem={({ item: h }) => (
               <Chip
                 label={h.label}
-                tone={h.primary ? 'accent' : 'default'}
+                tone="default"
                 onPress={() => router.push(`/hub/${h.id}`)}
               />
             )}
@@ -359,6 +362,7 @@ export default function Explore() {
               data={quickTags}
               keyExtractor={(t) => t}
               showsHorizontalScrollIndicator={false}
+              {...listWindow()}
               contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
               renderItem={({ item: t }) => (
                 <Chip label={`#${t}`} tone="accent" onPress={() => router.push({ pathname: '/search', params: { q: `#${t}` } })} />
@@ -372,35 +376,36 @@ export default function Explore() {
             haptic.select();
             router.push('/awards');
           }}
+          scaleTo={0.985}
           style={styles.awardsBanner}
           accessibilityRole="button"
           accessibilityLabel="Open Hallyu Awards 2026"
         >
           <LinearGradient
-            colors={['#250912', '#10080C', '#070709']}
+            colors={['rgba(38, 10, 18, 0.96)', 'rgba(14, 9, 13, 0.98)', '#08080A']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
             style={StyleSheet.absoluteFill}
           />
           <View style={styles.awardsIconWrap}>
-            <Ionicons name="trophy" size={20} color="#D9B25F" />
+            <Ionicons name="trophy-outline" size={20} color="#E6C275" />
           </View>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text variant="overline" style={{ color: '#D9B25F' }}>
-              HALLYU AWARDS · 2026 EDITION
+          <View style={{ flex: 1, gap: 3 }}>
+            <Text style={styles.awardsKicker}>
+              Hallyu Awards · 2026 Edition
             </Text>
-            <Text variant="titleSmall" style={{ color: colors.textPrimary }}>
-              Vote in this year’s official fan awards
+            <Text style={styles.awardsTitle} numberOfLines={2}>
+              Vote for this year’s best
             </Text>
             <Text variant="caption" tone="secondary" numberOfLines={1}>
-              K-Drama, C-Drama, Anime & BL ballots open now
+              Series, films & anime — open now
             </Text>
           </View>
-          <View style={styles.awardsCtaPill}>
-            <Text variant="caption" style={{ color: '#1A1205', fontWeight: '700' }}>
+          <View style={styles.awardsCta}>
+            <Text variant="label" style={{ color: '#E6C275' }}>
               Vote
             </Text>
-            <Ionicons name="chevron-forward" size={14} color="#1A1205" />
+            <Ionicons name="chevron-forward" size={15} color="#E6C275" />
           </View>
         </Tap>
 
@@ -483,40 +488,48 @@ export default function Explore() {
 
           {billboard.length > 0 ? (
             <View style={styles.billboardList}>
-              {billboard.map((entry) => {
+              {billboard.map((entry, idx) => {
                 const w = fandomById(entry.world);
                 const topThree = entry.rank <= 3;
-                const badgeColor =
+                const rankColor =
                   entry.rank === 1
                     ? colors.accent
                     : entry.rank === 2
-                      ? '#F59E0B'
+                      ? '#E6C275'
                       : entry.rank === 3
-                        ? '#10B981'
+                        ? '#D6D6DC'
                         : colors.textTertiary;
+                const rankText = String(entry.rank).padStart(2, '0');
                 return (
                   <Tap
                     key={`${billboardCategory}-${entry.drama.id}`}
                     onPress={() => router.push(`/drama/${entry.drama.id}`)}
-                    style={[styles.billboardCard, topThree ? styles.billboardTopCard : null]}
+                    scaleTo={0.99}
+                    style={[
+                      styles.billboardCard,
+                      idx === billboard.length - 1 ? { borderBottomWidth: 0 } : null,
+                    ]}
                     accessibilityRole="button"
                     accessibilityLabel={`Rank ${entry.rank}: ${entry.drama.title}`}
                   >
                     <View style={styles.billboardRankWrap}>
                       <Text
-                        variant={topThree ? 'title' : 'titleSmall'}
                         numeric
-                        style={{ color: badgeColor, fontWeight: '800' }}
+                        style={[
+                          styles.billboardRankNum,
+                          topThree ? styles.billboardRankTop : null,
+                          { color: rankColor },
+                        ]}
                       >
-                        #{entry.rank}
+                        {rankText}
                       </Text>
                     </View>
-                    <Poster drama={entry.drama} width={44} rounded={radius.sm} />
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text variant="titleSmall" numberOfLines={1}>
+                    <Poster drama={entry.drama} width={46} rounded={radius.sm} />
+                    <View style={{ flex: 1, gap: 3 }}>
+                      <Text variant="titleSmall" numberOfLines={1} style={{ color: colors.textPrimary }}>
                         {entry.drama.title}
                       </Text>
-                      <Text variant="caption" tone="secondary" numberOfLines={1}>
+                      <Text variant="caption" tone="secondary" numeric numberOfLines={1}>
                         {[
                           `${w.flag} ${w.short}`,
                           entry.isLiveAiring ? 'Airing' : String(entry.drama.year),
@@ -584,7 +597,6 @@ export default function Explore() {
               />
               <View style={styles.heroBody}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.x2 }}>
-                  <View style={[styles.signal, { backgroundColor: fandomById(activeLeader.world).tint }]} />
                   <Text variant="overline" tone="accent">
                     {`${fandomById(activeLeader.world).flag} #1 ${fandomById(activeLeader.world).short}`}
                   </Text>
@@ -729,16 +741,32 @@ export default function Explore() {
 
         <View style={styles.section}>
           <SectionHeader eyebrow="Where to watch" title="Official apps and sites" />
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16 }}>
-            {exploreWatchLinks().map((link) => (
-              <Chip
-                key={link.service}
-                label={`${link.label} ↗`}
-                onPress={() => Linking.openURL(link.url).catch(() => toast.show({ message: `Could not open ${link.label}` }))}
-              />
-            ))}
+          <View style={styles.watchRow}>
+            {exploreWatchLinks().map((link) => {
+              const serviceDot =
+                link.service === 'netflix'
+                  ? '#E50914'
+                  : link.service === 'viki'
+                    ? '#1C8CFF'
+                    : '#00A8E8';
+              return (
+                <Tap
+                  key={link.service}
+                  onPress={() => Linking.openURL(link.url).catch(() => toast.show({ message: `Could not open ${link.label}` }))}
+                  style={styles.watchCard}
+                  accessibilityRole="link"
+                  accessibilityLabel={`Open ${link.label}`}
+                >
+                  <View style={[styles.watchDot, { backgroundColor: serviceDot }]} />
+                  <Text variant="label" style={{ color: colors.textPrimary, flex: 1 }} numberOfLines={1}>
+                    {link.label}
+                  </Text>
+                  <Ionicons name="open-outline" size={14} color={colors.textTertiary} />
+                </Tap>
+              );
+            })}
           </View>
-          <Text variant="caption" tone="tertiary" style={{ paddingHorizontal: 16 }}>
+          <Text variant="caption" tone="tertiary" style={{ paddingHorizontal: space.margin }}>
             These open the official service. Hallyu does not play third-party streams.
           </Text>
         </View>
@@ -798,7 +826,14 @@ export default function Explore() {
           <SectionHeader eyebrow="Hashtags" title="Trending tags" />
           <View style={styles.tags}>
             {trendingHashtags(state, 14).map(({ tag: t }) => (
-              <Pressable key={t} onPress={() => router.push({ pathname: '/search', params: { q: `#${t}` } })} style={styles.tag} accessibilityRole="button" accessibilityLabel={`#${t}`}>
+              <Pressable
+                key={t}
+                onPress={() => router.push({ pathname: '/search', params: { q: `#${t}` } })}
+                hitSlop={6}
+                style={({ pressed }) => [styles.tag, pressed ? { opacity: 0.72 } : null]}
+                accessibilityRole="button"
+                accessibilityLabel={`Search hashtag ${t}`}
+              >
                 <Text variant="label" tone="accent">
                   #{t}
                 </Text>
@@ -865,8 +900,14 @@ function LiveRail({
     return (
       <View style={styles.section}>
         <SectionHeader eyebrow={eyebrow} title={title} subtitle={subtitle} />
-        <Pressable onPress={state.reload} style={styles.retry} accessibilityRole="button" accessibilityLabel={`Retry ${title}`}>
-          <Ionicons name="refresh-outline" size={16} color={colors.textSecondary} />
+        <Pressable
+          onPress={state.reload}
+          style={({ pressed }) => [styles.retry, pressed ? { opacity: 0.75 } : null]}
+          accessibilityRole="button"
+          accessibilityLabel={`Retry loading ${title}`}
+          accessibilityHint="Double tap to reload this catalog row"
+        >
+          <Ionicons name="refresh-outline" size={16} color={colors.accentText} />
           <Text variant="bodySmall" tone="secondary">
             Couldn’t load this row · Tap to retry
           </Text>
@@ -953,71 +994,125 @@ const styles = StyleSheet.create({
   genreScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(10,10,10,0.35)' },
   retry: {
     marginHorizontal: space.margin,
-    height: 56,
+    minHeight: 56,
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.borderSubtle,
+    backgroundColor: colors.surface1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: space.x2,
   },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, paddingHorizontal: space.margin },
-  tag: { paddingHorizontal: 12, height: 32, borderRadius: 16, backgroundColor: colors.surface1, alignItems: 'center', justifyContent: 'center' },
+  tag: {
+    paddingHorizontal: 14,
+    minHeight: 36,
+    borderRadius: 18,
+    backgroundColor: colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   wallCol: { paddingHorizontal: space.margin, gap: space.gutter, marginBottom: space.x4 },
   billboardList: {
     paddingHorizontal: space.margin,
-    gap: space.x2,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.07)',
   },
   billboardCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.x3,
-    paddingHorizontal: space.x3,
-    paddingVertical: space.x2,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface1,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-  },
-  billboardTopCard: {
-    borderColor: 'rgba(225,29,72,0.3)',
-    backgroundColor: colors.surface2,
+    gap: space.x3 + 2,
+    paddingVertical: space.x3,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.06)',
   },
   billboardRankWrap: {
-    width: 34,
+    width: 38,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  billboardRankNum: {
+    fontFamily: fonts.bold,
+    fontSize: 16,
+    lineHeight: 20,
+    letterSpacing: -0.3,
+  },
+  billboardRankTop: {
+    fontFamily: fonts.display,
+    fontSize: 26,
+    lineHeight: 28,
+    letterSpacing: -0.6,
   },
   awardsBanner: {
     marginHorizontal: space.margin,
     marginBottom: space.x6,
-    padding: space.x4,
+    paddingHorizontal: space.x4 + 2,
+    paddingVertical: space.x4 + 2,
     borderRadius: radius.lg,
     overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: 'rgba(217,178,95,0.42)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(230,194,117,0.34)',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.x3,
+    gap: space.x3 + 2,
   },
   awardsIconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: 'rgba(217,178,95,0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(217,178,95,0.35)',
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(230,194,117,0.10)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(230,194,117,0.30)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  awardsCtaPill: {
+  awardsKicker: {
+    fontFamily: fonts.bold,
+    fontSize: 10.5,
+    lineHeight: 13,
+    letterSpacing: 0.9,
+    color: '#E6C275',
+    textTransform: 'uppercase',
+  },
+  awardsTitle: {
+    fontFamily: fonts.display,
+    fontSize: 18,
+    lineHeight: 22,
+    letterSpacing: -0.2,
+    color: colors.textPrimary,
+  },
+  awardsCta: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
-    paddingHorizontal: 12,
-    height: 30,
-    borderRadius: radius.full,
-    backgroundColor: '#D9B25F',
+    paddingLeft: 4,
+  },
+  watchRow: {
+    flexDirection: 'row',
+    gap: space.x2,
+    paddingHorizontal: space.margin,
+    marginBottom: space.x2,
+  },
+  watchCard: {
+    flex: 1,
+    minHeight: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: space.x3,
+    borderRadius: radius.md,
+    backgroundColor: 'rgba(255,255,255,0.035)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.09)',
+  },
+  watchDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    flexShrink: 0,
   },
 });

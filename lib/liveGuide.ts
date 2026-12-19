@@ -197,7 +197,7 @@ export function resolveGuideScreenFromPathname(pathname: string | null | undefin
   if (clean.startsWith('/studio') || clean === '/cut' || clean.startsWith('/create')) return 'create';
   if (clean.startsWith('/messages') || clean.startsWith('/nari')) return 'messages';
   if (clean.startsWith('/(tabs)/activity') || clean === '/activity' || clean === '/notifications') return 'activity';
-  if (clean.startsWith('/(tabs)/you') || clean === '/you' || clean.startsWith('/settings')) return 'you';
+  if (clean.startsWith('/(tabs)/you') || clean === '/you') return 'you';
   return null;
 }
 
