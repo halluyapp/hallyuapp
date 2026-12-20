@@ -114,7 +114,7 @@ test('liveGuide: maps every core route & triggers on signup or >=14d inactivity'
   assert.equal(resolveGuideScreenFromPathname('/messages/hallyu.ai'), 'messages');
   assert.equal(resolveGuideScreenFromPathname('/(tabs)/activity'), 'activity');
   assert.equal(resolveGuideScreenFromPathname('/(tabs)/you'), 'you');
-  assert.equal(resolveGuideScreenFromPathname('/settings'), 'you');
+  assert.equal(resolveGuideScreenFromPathname('/settings'), null);
   assert.equal(resolveGuideScreenFromPathname('/(auth)/sign-in'), null);
 
   for (const key of Object.keys(GUIDE_SCREENS) as Array<keyof typeof GUIDE_SCREENS>) {

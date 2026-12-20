@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 import { colors, fonts, radius, space } from '../../constants/theme';
 import { markAutoUpdateBusy } from '../../lib/autoUpdate';
+import { TMDB_IMG } from '../../lib/catalog';
 import { haptic } from '../../lib/hooks';
 import {
   getPromoAdSpec,
@@ -178,7 +179,10 @@ export function MotionAdsModal({
       const nomBitmaps: Record<string, HTMLImageElement> = {};
       await Promise.all(
         OFFICIAL_2026_NOMINEES_SHOWCASE.map(async (nom) => {
-          const bmp = await loadCorsImage(nom.imageUrl);
+          const url = /^https?:\/\//.test(nom.imageUrl)
+            ? nom.imageUrl
+            : `${TMDB_IMG}/w500${nom.imageUrl.startsWith('/') ? '' : '/'}${nom.imageUrl}`;
+          const bmp = await loadCorsImage(url);
           if (bmp) nomBitmaps[nom.id] = bmp;
         }),
       );

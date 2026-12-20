@@ -96,8 +96,8 @@ jobs:
         if: always()
         run: |
           echo "## EAS build links" >> "$GITHUB_STEP_SUMMARY"
-          npx eas-cli@latest build:list --platform android --limit 1 --non-interactive --json 2>/dev/null \\
+          npx eas-cli@latest build:list --platform android --limit 1 --non-interactive --json 2>/dev/null \
             | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const b=JSON.parse(s)[0];if(b){console.log('- Android:',b.profile?.name,b.artifacts?.buildUrl??b.url,'[details]('+b.url+')')}}catch{}})" >> "$GITHUB_STEP_SUMMARY" || true
-          npx eas-cli@latest build:list --platform ios --limit 1 --non-interactive --json 2>/dev/null \\
+          npx eas-cli@latest build:list --platform ios --limit 1 --non-interactive --json 2>/dev/null \
             | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const b=JSON.parse(s)[0];if(b){console.log('- iOS:',b.profile?.name,b.artifacts?.buildUrl??'','[details]('+b.url+')')}}catch{}})" >> "$GITHUB_STEP_SUMMARY" || true
           cat "$GITHUB_STEP_SUMMARY"

@@ -92,7 +92,20 @@ if (!src.includes('hallyuReleaseSigning')) {
   //   arm64-v8a   -> base + 4
   //   universal   -> base + 5  (highest in train — can upgrade over any split of same or older train,
   //                             and every split in next train `base + 10` is strictly higher!)
-  const injectedAndroidConfig = `splits {
+  const injectedAndroidConfig = `packagingOptions {
+        resources {
+            excludes += [
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/*.version",
+                "META-INF/INDEX.LIST",
+                "DebugProbesKt.bin",
+                "**/*.kotlin_module"
+            ]
+        }
+    }
+
+    splits {
         abi {
             enable true
             reset()

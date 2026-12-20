@@ -48,7 +48,7 @@ export const OFFICIAL_2026_NOMINEES_SHOWCASE: readonly PromoOfficialNominee[] = 
     displayName: 'Agent Kim Reactivated',
     subtitle: 'K-Drama · Grand Honor',
     world: 'K',
-    imageUrl: 'https://image.tmdb.org/t/p/w500/mxa7YxVln3Rwnd2Va82PoclTznj.jpg',
+    imageUrl: '/mxa7YxVln3Rwnd2Va82PoclTznj.jpg',
   },
   {
     id: 'k-best-drama:00',
@@ -56,7 +56,7 @@ export const OFFICIAL_2026_NOMINEES_SHOWCASE: readonly PromoOfficialNominee[] = 
     displayName: '100 Days of Deception',
     subtitle: 'K-Drama · Best Series',
     world: 'K',
-    imageUrl: 'https://image.tmdb.org/t/p/w500/b1g5Swp1QsRwrx0AoHUkZvdam1m.jpg',
+    imageUrl: '/b1g5Swp1QsRwrx0AoHUkZvdam1m.jpg',
   },
   {
     id: 'k-best-actor:00',
@@ -64,7 +64,7 @@ export const OFFICIAL_2026_NOMINEES_SHOWCASE: readonly PromoOfficialNominee[] = 
     displayName: 'So Ji-sub',
     subtitle: 'Agent Kim Reactivated',
     world: 'K',
-    imageUrl: 'https://image.tmdb.org/t/p/w500/bj8YIJd7kXnIoemM0GDqelon3kX.jpg',
+    imageUrl: '/bj8YIJd7kXnIoemM0GDqelon3kX.jpg',
   },
   {
     id: 'k-best-actress:01',
@@ -72,7 +72,7 @@ export const OFFICIAL_2026_NOMINEES_SHOWCASE: readonly PromoOfficialNominee[] = 
     displayName: 'Kim Go-eun',
     subtitle: 'You and Everything Else',
     world: 'K',
-    imageUrl: 'https://image.tmdb.org/t/p/w500/p7wuD6eX0YcZ5LXWhx0XjvEYZKz.jpg',
+    imageUrl: '/p7wuD6eX0YcZ5LXWhx0XjvEYZKz.jpg',
   },
   {
     id: 'k-grand-prize:02',
@@ -80,7 +80,7 @@ export const OFFICIAL_2026_NOMINEES_SHOWCASE: readonly PromoOfficialNominee[] = 
     displayName: 'Our Unwritten Seoul',
     subtitle: 'K-Drama · Grand Honor',
     world: 'K',
-    imageUrl: 'https://image.tmdb.org/t/p/w500/4wnCkk4HmIzBuyyFGpcGxPKsyjI.jpg',
+    imageUrl: '/4wnCkk4HmIzBuyyFGpcGxPKsyjI.jpg',
   },
 ];
 

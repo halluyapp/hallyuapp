@@ -36,6 +36,9 @@ config.resolver = {
         type: 'sourceFile',
       };
     }
+    if (platform !== 'web' && moduleName === 'html2canvas') {
+      return { type: 'empty' };
+    }
     return context.resolveRequest(context, moduleName, platform);
   },
 };
