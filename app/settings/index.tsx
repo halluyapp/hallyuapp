@@ -190,11 +190,11 @@ export default function Settings() {
           ) : null}
           <SettingsToggle
             icon="contrast-outline"
-            label="True Black OLED Canvas"
+            label="True black"
             detail={
               state.prefs.trueBlack
-                ? 'Pure #000000 cinema black active'
-                : 'Cinema Charcoal (#111116) surface active'
+                ? 'Pure black, easiest on OLED screens'
+                : 'Soft cinema charcoal background'
             }
             value={state.prefs.trueBlack}
             onChange={(v) => dispatch({ type: 'prefs', patch: { trueBlack: v } })}

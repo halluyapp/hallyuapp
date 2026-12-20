@@ -1,4 +1,5 @@
 import { Platform, TextStyle } from 'react-native';
+import { SEASONAL_THEME_COLORS, type SeasonalColorOverride, type SeasonalThemeKey } from './seasonal';
 
 /**
  * Hallyu design tokens (dark only, true-black OLED canvas, one crimson accent).
@@ -93,6 +94,36 @@ export const colors = {
     furious: palette.red400,
   },
 } as const;
+
+/** The brand accents before any seasonal override, so a seasonal theme can be undone cleanly. */
+export const BASE_ACCENTS: SeasonalColorOverride = {
+  accent: colors.accent,
+  accentText: colors.accentText,
+  accentGlow: colors.accentGlow,
+  accentPressed: colors.accentPressed,
+  accentSoft: colors.accentSoft,
+  onAccent: colors.onAccent,
+};
+
+/**
+ * The seasonal theme the calendar expects right now (Lagos time), used before the live
+ * `seasonal_config` row has loaded. Applying it while this module evaluates means every
+ * `StyleSheet.create` in the app is built with the season's accent, instead of half the
+ * screens keeping crimson (baked at import) while the rest turn green after the fetch.
+ * The live config still wins at runtime (see lib/seasonal.tsx).
+ */
+export function expectedSeasonalTheme(nowMs: number = Date.now()): SeasonalThemeKey | null {
+  const christmasFrom = Date.parse('2026-11-30T23:00:00Z');
+  const newYearFrom = Date.parse('2026-12-30T23:00:00Z');
+  const seasonEnds = Date.parse('2027-01-07T22:59:59Z');
+  if (nowMs < christmasFrom || nowMs > seasonEnds) return null;
+  return nowMs >= newYearFrom ? 'newyear' : 'christmas';
+}
+
+{
+  const initial = expectedSeasonalTheme();
+  if (initial) Object.assign(colors, SEASONAL_THEME_COLORS[initial]);
+}
 
 /** Font families are one-per-weight (React Native on Android cannot pick weights from a single family). */
 export const fonts = {

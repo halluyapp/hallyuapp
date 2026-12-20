@@ -210,7 +210,7 @@ const styles = StyleSheet.create({
   transparent: { backgroundColor: 'transparent', position: 'absolute', left: 0, right: 0, top: 0, zIndex: 10 },
   bar: { height: sizes.topBar, flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.x1 },
   side: { minWidth: sizes.touch, flexDirection: 'row', alignItems: 'center' },
-  center: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.x2 },
+  center: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.x2 },
   centerRoot: { paddingLeft: space.margin - space.x1, paddingRight: space.x2 },
   wordmark: { flexDirection: 'row', alignItems: 'flex-start' },
   livePill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingLeft: 10, paddingRight: 12, borderRadius: radius.full, backgroundColor: colors.glass, borderWidth: 1, borderColor: colors.glassBorder },

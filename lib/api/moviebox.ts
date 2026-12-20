@@ -6,7 +6,7 @@
  * after 4 hours. Mobile and web use the same rule, so a stream that plays on web also plays natively.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { normaliseDetail, normaliseHome, normaliseSearch, normaliseStreams, pickStream, qualityOptions, type WatchDetail, type WatchDiagnostic, type WatchPlayback, type WatchResult, type WatchRow, type WatchStreams, type WatchTitle } from '../watchModel';
+import { cleanWatchTitle, friendlyRowTitle, normaliseDetail, normaliseHome, normaliseSearch, normaliseStreams, pickStream, qualityOptions, type WatchDetail, type WatchDiagnostic, type WatchPlayback, type WatchResult, type WatchRow, type WatchStreams, type WatchTitle } from '../watchModel';
 import { ttlGet, ttlPut, type TtlEntry } from '../watchRules';
 import { beginWatch, endWatch } from '../watchPerf';
 
@@ -39,7 +39,10 @@ export async function readWatchHomeCache(): Promise<WatchRow[] | null> {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { rows?: unknown; savedAt?: unknown };
     if (!Array.isArray(parsed.rows) || typeof parsed.savedAt !== 'number' || Date.now() - parsed.savedAt > HOME_CACHE_MAX_AGE_MS) return null;
-    const rows = parsed.rows as WatchRow[];
+    const rows = (parsed.rows as WatchRow[]).map((row) => ({
+      title: friendlyRowTitle(row.title),
+      items: row.items.map((t) => ({ ...t, title: cleanWatchTitle(t.title) })),
+    }));
     homeMemory = { rows, savedAt: parsed.savedAt };
     return rows;
   } catch {

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { forwardRef } from 'react';
-import { Pressable, StyleProp, StyleSheet, TextInput, TextInputProps, View, ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleProp, StyleSheet, TextInput, TextInputProps, View, ViewStyle } from 'react-native';
 import { colors, fonts, radius, space } from '../../constants/theme';
 
 interface SearchFieldProps extends TextInputProps {
@@ -40,6 +40,8 @@ function TextInputLike({ text }: { text: string }) {
 }
 
 const styles = StyleSheet.create({
-  box: { flexDirection: 'row', alignItems: 'center', gap: space.x2, height: 44, borderRadius: radius.full, backgroundColor: colors.glass, paddingHorizontal: space.x3, borderWidth: 1, borderColor: colors.glassBorder },
-  input: { flex: 1, color: colors.textPrimary, fontFamily: fonts.regular, fontSize: 15, paddingVertical: 0 },
+  box: { minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: space.x2, height: 44, borderRadius: radius.full, backgroundColor: colors.glass, paddingHorizontal: space.x3, borderWidth: 1, borderColor: colors.glassBorder },
+  // minWidth 0 lets the field shrink beside header buttons; web drops the browser focus rectangle
+  // (the pill border already shows focus).
+  input: { flex: 1, minWidth: 0, color: colors.textPrimary, fontFamily: fonts.regular, fontSize: 15, paddingVertical: 0, ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null) },
 });

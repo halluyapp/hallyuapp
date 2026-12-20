@@ -146,7 +146,7 @@ export default function Search() {
       header={
         <TopBar
           mode="stack"
-          center={<SearchField ref={inputRef} value={q} onChangeText={setQ} placeholder="Describe a mood, or search dramas, actors, #tags" style={{ flex: 1, height: 40 }} onSubmitEditing={() => Keyboard.dismiss()} />}
+          center={<SearchField ref={inputRef} value={q} onChangeText={setQ} placeholder="Dramas, actors, moods, #tags" style={{ flex: 1, height: 40 }} onSubmitEditing={() => Keyboard.dismiss()} />}
           right={<Button label="Cancel" variant="ghost" size="sm" onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/explore'))} />}
         />
       }

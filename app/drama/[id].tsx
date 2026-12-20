@@ -383,7 +383,7 @@ export default function DramaHub() {
           <Text variant={editorial ? 'display' : 'headline'} numberOfLines={3} accessibilityRole="header" style={editorial ? styles.editorialTitle : styles.headlineTitle}>
             {drama.title}
           </Text>
-          {drama.originalTitle ? (
+          {drama.originalTitle && foldTitle(drama.originalTitle) !== foldTitle(drama.title) ? (
             <Text variant="bodySmall" tone="secondary" style={{ marginTop: 2 }}>
               {drama.originalTitle}
             </Text>
@@ -392,11 +392,14 @@ export default function DramaHub() {
             {drama.year}
             {drama.endYear && drama.endYear !== drama.year ? `–${drama.endYear}` : ''}
             {drama.network ? ` · ${drama.network}` : ''}
-            {film ? ` · ${runtimeLabel(drama.runtime) ?? 'Film'}` : ` · ${drama.episodeCount} ep${drama.episodeCount === 1 ? '' : 's'}`}
+            {film ? ` · ${runtimeLabel(drama.runtime) ?? 'Film'}` : drama.episodeCount > 0 ? ` · ${drama.episodeCount} ep${drama.episodeCount === 1 ? '' : 's'}` : ''}
             {drama.status === 'airing' ? ' · Airing' : drama.status === 'upcoming' ? ' · Upcoming' : ''}
           </Text>
           <Text variant="caption" tone="secondary">
-            {drama.title} fandom · {compact(drama.followerCount + (following ? 1 : 0))} fans
+            {(() => {
+              const fans = drama.followerCount + (following ? 1 : 0);
+              return fans > 0 ? `${compact(fans)} ${fans === 1 ? 'fan' : 'fans'}` : 'Be the first fan';
+            })()}
             {talking ? ` · ${compact(talking)} talking this week` : ''}
             {drama.rating ? ` · ★ ${drama.rating.toFixed(1)}` : ''}
           </Text>
@@ -639,7 +642,7 @@ export default function DramaHub() {
               {item ? 'Your episode progress' : 'Track episode progress'}
             </Text>
             <Text variant="caption" tone="secondary">
-              Ep {item?.currentEpisode ?? 0} of {total || '?'}
+              Ep {item?.currentEpisode ?? 0}{total ? ` of ${total}` : ''}
               {multi ? ` · Season ${item?.season ?? season}` : ''}
               {item && item.currentEpisode >= total && total > 0 ? ' · Completed 🎉' : ''}
             </Text>
@@ -1247,3 +1250,8 @@ const styles = StyleSheet.create({
     minHeight: 40,
   },
 });
+
+/** "Eşref Tek" and "Esref Tek" are the same title; only show an original title that actually differs. */
+function foldTitle(t: string): string {
+  return t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}

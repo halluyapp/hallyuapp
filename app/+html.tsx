@@ -59,6 +59,21 @@ export default function Root({ children }: PropsWithChildren) {
                 background-color: #000000 !important;
                 color: #F5F5F7;
                 overscroll-behavior-y: none;
+                -webkit-font-smoothing: antialiased;
+                -moz-osx-font-smoothing: grayscale;
+                text-rendering: optimizeLegibility;
+              }
+              * { -webkit-tap-highlight-color: transparent; }
+              input, textarea { caret-color: currentColor; }
+              input:focus, textarea:focus { outline: none; }
+              ::selection { background: rgba(255, 255, 255, 0.22); }
+              [role="button"]:focus-visible, a:focus-visible, button:focus-visible {
+                outline: 2px solid rgba(255, 255, 255, 0.55);
+                outline-offset: 2px;
+              }
+              @media (max-width: 839px) {
+                ::-webkit-scrollbar { width: 0; height: 0; }
+                * { scrollbar-width: none; }
               }
             `,
           }}

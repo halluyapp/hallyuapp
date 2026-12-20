@@ -457,10 +457,10 @@ export default function Welcome() {
         {/* ================================================================ */}
         <View style={styles.sectionContainer}>
           <Text variant="overline" align="center" style={{ color: colors.accent }}>
-            INSIDE HALLYU · APP SCREENSHOTS PREVIEW
+            INSIDE HALLYU
           </Text>
           <Text variant="display" align="center" style={{ marginTop: 8 }}>
-            Designed for pure True Black cinema nights.
+            Made for late-night episodes.
           </Text>
           <Text
             variant="body"
@@ -468,8 +468,7 @@ export default function Welcome() {
             align="center"
             style={{ marginTop: 8, maxWidth: 620, alignSelf: 'center' }}
           >
-            Identical experience across Native Android, iPhone Full-Screen Home App, and Desktop Web —
-            synced to the millisecond.
+            One account on Android, iPhone and the web. Your episodes, follows and picks stay in sync.
           </Text>
 
           <ScrollView
@@ -757,8 +756,7 @@ export default function Welcome() {
       >
         <View style={{ gap: space.x4 }}>
           <Text variant="bodySmall" tone="secondary">
-            Install Hallyu directly to your iPhone Home Screen in 10 seconds for True Black
-            full-screen cinema mode and real Apple Lock-Screen Push Notifications:
+            Add Hallyu to your iPhone Home Screen for a full-screen app with lock-screen notifications:
           </Text>
           <View style={styles.iosStep}>
             <Text style={styles.iosStepNum}>1</Text>

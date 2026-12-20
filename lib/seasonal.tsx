@@ -12,8 +12,8 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { SeasonalThemeKey, SEASONAL_THEME_COLORS, SeasonalColorOverride } from '../constants/seasonal';
-import { colors } from '../constants/theme';
+import { SeasonalThemeKey, SEASONAL_THEME_COLORS } from '../constants/seasonal';
+import { BASE_ACCENTS, colors, expectedSeasonalTheme } from '../constants/theme';
 import { supabase } from './api/client';
 import { useApp } from './hooks';
 import { hasAdminAccess } from './roles';
@@ -27,16 +27,6 @@ interface SeasonalConfigRow {
   ends_at: string;
   payload: Record<string, unknown>;
 }
-
-/** Snapshot of the base accent tokens, so the theme can be undone cleanly. */
-const BASE_ACCENTS: SeasonalColorOverride = {
-  accent: colors.accent,
-  accentText: colors.accentText,
-  accentGlow: colors.accentGlow,
-  accentPressed: colors.accentPressed,
-  accentSoft: colors.accentSoft,
-  onAccent: colors.onAccent,
-};
 
 function applyTheme(key: SeasonalThemeKey | null): void {
   const override = key ? SEASONAL_THEME_COLORS[key] : BASE_ACCENTS;
@@ -89,7 +79,7 @@ export function SeasonalProvider({ children }: { children: React.ReactNode }): R
     banner: null,
     previewing: false,
   });
-  const appliedRef = useRef<SeasonalThemeKey | null>(null);
+  const appliedRef = useRef<SeasonalThemeKey | null>(expectedSeasonalTheme());
   const [snowEnabled, setSnowState] = useState(true);
 
   useEffect(() => {

@@ -250,6 +250,11 @@ export function LiveGuideOverlay() {
     screenKey === 'create' ||
     screenKey === 'you';
 
+  // One accent per app: the guide follows the live brand (or seasonal) accent; only the awards
+  // screens keep their ceremonial gold. The old per-screen rainbow made every page feel like a different app.
+  const tint = screenKey === 'awards' ? currentStep.accentColor : colors.accentText;
+  const fill = screenKey === 'awards' ? currentStep.accentColor : colors.accent;
+
   const cardBottom = isMainTab ? Math.max(insets.bottom + 74, 82) : Math.max(insets.bottom + 16, 20);
 
   return (
@@ -259,20 +264,21 @@ export function LiveGuideOverlay() {
         pointerEvents="box-none"
         style={[styles.cardHost, { bottom: cardBottom }]}
       >
-        <View style={[styles.card, { borderColor: currentStep.accentColor }]}>
+        <View style={styles.card}>
           <LinearGradient
-            colors={['#200B14', '#0F0F16', '#09090E']}
+            colors={['rgba(255,255,255,0.06)', 'rgba(255,255,255,0.015)', 'rgba(0,0,0,0)']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
             style={StyleSheet.absoluteFill}
           />
+          <View pointerEvents="none" style={[styles.accentEdge, { backgroundColor: tint }]} />
           <View style={styles.cardTop}>
-            <View style={[styles.beaconCircle, { borderColor: currentStep.accentColor }]}>
+            <View style={[styles.beaconCircle, { borderColor: tint }]}>
               <Animated.View
                 style={[
                   styles.beaconRing,
                   {
-                    borderColor: currentStep.accentColor,
+                    borderColor: tint,
                     transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1.25] }) }],
                     opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.85, 0.15] }),
                   },
@@ -281,11 +287,11 @@ export function LiveGuideOverlay() {
               <Ionicons
                 name={screenDef.icon as keyof typeof Ionicons.glyphMap}
                 size={18}
-                color={currentStep.accentColor}
+                color={tint}
               />
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text numberOfLines={1} style={[styles.guideEyebrow, { color: currentStep.accentColor }]}>
+              <Text numberOfLines={1} style={[styles.guideEyebrow, { color: tint }]}>
                 GUIDE · {screenDef.screenLabel.toUpperCase()}
               </Text>
               <Text numberOfLines={2} variant="titleSmall" style={{ color: '#fff', fontFamily: fonts.bold, lineHeight: 19 }}>
@@ -319,7 +325,7 @@ export function LiveGuideOverlay() {
           <Pressable onPress={() => setTypedLen(currentStep.typewriterText.length)}>
             <Text style={styles.typewriterText}>
               {displayedText}
-              {!typingDone ? <Text style={{ color: currentStep.accentColor }}>▍</Text> : null}
+              {!typingDone ? <Text style={{ color: tint }}>▍</Text> : null}
             </Text>
           </Pressable>
 
@@ -331,17 +337,17 @@ export function LiveGuideOverlay() {
             <View style={{ flex: 1 }} />
             <Pressable onPress={endAllGuide} hitSlop={8} style={styles.ghostBtn}>
               <Text variant="caption" style={{ color: colors.textSecondary, fontFamily: fonts.semibold }}>
-                End Guide
+                Skip tour
               </Text>
             </Pressable>
             <Pressable
               onPress={nextStepOrFinish}
-              style={[styles.primaryBtn, { backgroundColor: currentStep.accentColor }]}
+              style={[styles.primaryBtn, { backgroundColor: fill }]}
             >
-              <Text variant="label" style={{ color: '#fff', fontFamily: fonts.bold }}>
-                {!typingDone ? 'Show All' : hasMoreSteps ? 'Next Tip' : 'Got It'}
+              <Text variant="label" style={{ color: screenKey === 'awards' ? '#17171A' : colors.onAccent, fontFamily: fonts.bold }}>
+                {!typingDone ? 'Show all' : hasMoreSteps ? 'Next tip' : 'Got it'}
               </Text>
-              <Ionicons name={hasMoreSteps ? 'arrow-forward' : 'checkmark'} size={14} color="#fff" />
+              <Ionicons name={hasMoreSteps ? 'arrow-forward' : 'checkmark'} size={14} color={screenKey === 'awards' ? '#17171A' : colors.onAccent} />
             </Pressable>
           </View>
         </View>
@@ -365,30 +371,33 @@ const styles = StyleSheet.create({
     backgroundColor: Platform.OS === 'web' ? 'rgba(13, 13, 20, 0.82)' : '#0D0D14',
     ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(24px) saturate(180%)' } as object) : null),
     borderRadius: radius.xl,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderColor: 'rgba(255,255,255,0.10)',
     overflow: 'hidden',
-    padding: space.x4,
-    gap: space.x3,
+    paddingHorizontal: space.x4,
+    paddingVertical: space.x3 + 2,
+    gap: space.x2 + 2,
     shadowColor: '#000',
     shadowOpacity: 0.65,
     shadowRadius: 24,
     shadowOffset: { width: 0, height: 10 },
     elevation: 18,
   },
+  accentEdge: { position: 'absolute', top: 0, left: space.x6, right: space.x6, height: 1.5, borderRadius: 1, opacity: 0.9 },
   cardTop: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
   beaconCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 1.5,
-    backgroundColor: '#121018',
+    backgroundColor: 'rgba(255,255,255,0.04)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   beaconRing: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: 20,
-    borderWidth: 2,
+    borderRadius: 18,
+    borderWidth: 1.5,
   },
   guideEyebrow: {
     fontFamily: fonts.extrabold,
@@ -405,10 +414,10 @@ const styles = StyleSheet.create({
   },
   typewriterText: {
     fontFamily: fonts.medium,
-    fontSize: 14.5,
-    lineHeight: 21,
-    color: '#F5F5F7',
-    minHeight: 42,
+    fontSize: 14,
+    lineHeight: 20,
+    color: '#E4E4E9',
+    minHeight: 40,
   },
   footer: {
     flexDirection: 'row',

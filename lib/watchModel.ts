@@ -104,6 +104,22 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const obj = (v: unknown): Raw => (v && typeof v === 'object' ? (v as Raw) : {});
 
+/**
+ * Display title without the uploader tag some catalog entries carry, e.g.
+ * "Ramayana By Cine-Pulse.Cyou" → "Ramayana". Only a trailing "By <name>.<tld>" is removed, so a
+ * real title containing "by" ("Stand By Me") is never touched.
+ */
+export function cleanWatchTitle(title: string): string {
+  const cleaned = title.replace(/\s+by\s+[\w-]+(?:\.[\w-]+)*\.[a-z]{2,6}\s*$/i, '').trim();
+  return cleaned.length > 0 ? cleaned : title;
+}
+
+/** Catalog section names are internal ("Banner"); members see editorial ones. */
+const ROW_TITLE_ALIASES: Record<string, string> = { banner: 'Featured', 'hot now': 'Hot right now' };
+export function friendlyRowTitle(title: string): string {
+  return ROW_TITLE_ALIASES[title.trim().toLowerCase()] ?? title;
+}
+
 /** A subject record as the catalog returns it (`subject` nested or flat, zarhosting or legacy). */
 export function normaliseTitle(raw: unknown): WatchTitle | null {
   const r = obj(raw);
@@ -118,7 +134,7 @@ export function normaliseTitle(raw: unknown): WatchTitle | null {
   const countryName = str(s.countryName) ?? str(r.countryName) ?? str(s.country) ?? str(r.country);
   return {
     subjectId,
-    title,
+    title: cleanWatchTitle(title),
     cover: coverUrl,
     genre: str(s.genre) ?? str(r.genre),
     releaseDate,
@@ -138,7 +154,7 @@ export function normaliseHome(data: unknown): WatchRow[] {
       const sec = obj(rawSec);
       const title = str(sec.section) ?? str(sec.title);
       const items = (Array.isArray(sec.items) ? sec.items : []).map(normaliseTitle).filter((t): t is WatchTitle => t !== null);
-      if (title && items.length > 0) rows.push({ title, items });
+      if (title && items.length > 0) rows.push({ title: friendlyRowTitle(title), items });
     }
     if (rows.length > 0) return rows;
   }
@@ -149,7 +165,7 @@ export function normaliseHome(data: unknown): WatchRow[] {
     const source = Array.isArray(row.subjects) && row.subjects.length > 0 ? row.subjects : Array.isArray(obj(row.banner).items) ? (obj(row.banner).items as unknown[]) : [];
     const items = source.map(normaliseTitle).filter((t): t is WatchTitle => t !== null);
     const title = str(row.title);
-    if (title && items.length > 0) rows.push({ title, items });
+    if (title && items.length > 0) rows.push({ title: friendlyRowTitle(title), items });
   }
   return rows;
 }

@@ -47,8 +47,8 @@ export default function You() {
         <View style={styles.guestWrap}>
           <LinearGradient
             pointerEvents="none"
-            colors={[withAlpha(colors.accent, 0.14), 'rgba(0,0,0,0.0)', '#000000']}
-            locations={[0, 0.5, 1]}
+            colors={[withAlpha(colors.accent, 0.14), withAlpha(colors.accent, 0.04), 'rgba(0,0,0,0)']}
+            locations={[0, 0.55, 1]}
             style={styles.ambientGlow}
           />
           <View style={styles.guest}>

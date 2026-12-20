@@ -449,9 +449,9 @@ export default function Explore() {
           <View style={styles.section}>
             <SectionHeader eyebrow="Community" title="Recent pulse" subtitle="Posts, replies and members across your feed" />
             <View style={styles.pulseRow}>
-              <PulsePill icon="flame-outline" label="New posts" value={pulse.posts} onPress={() => router.push('/trending')} />
-              <PulsePill icon="chatbubbles-outline" label="Comments" value={pulse.comments} onPress={() => router.push('/trending')} />
-              <PulsePill icon="people-outline" label="People" value={pulse.people} onPress={() => router.push('/people')} />
+              <PulsePill icon="flame-outline" label="Posts" value={pulse.posts} onPress={() => router.push('/trending')} />
+              <PulsePill icon="chatbubbles-outline" label="Replies" value={pulse.comments} onPress={() => router.push('/trending')} />
+              <PulsePill icon="people-outline" label="Members" value={pulse.people} onPress={() => router.push('/people')} />
             </View>
           </View>
         ) : null}
@@ -857,8 +857,8 @@ function PulsePill({ icon, label, value, onPress }: { icon: keyof typeof Ionicon
   return (
     <Tap onPress={onPress} style={styles.pill} accessibilityRole="button" accessibilityLabel={`${label}: ${value}`}>
       <Ionicons name={icon} size={18} color={colors.accent} />
-      <View style={{ flex: 1 }}>
-        <Text variant="titleSmall">{formatCount(value)}</Text>
+      <View>
+        <Text variant="title" numeric>{formatCount(value)}</Text>
         <Text variant="caption" tone="secondary" numberOfLines={1}>
           {label}
         </Text>
@@ -981,8 +981,8 @@ const styles = StyleSheet.create({
   pulseRow: { flexDirection: 'row', gap: space.gutter, paddingHorizontal: space.margin },
   pill: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
     gap: space.x2,
     backgroundColor: colors.surface1,
     borderRadius: radius.md,
