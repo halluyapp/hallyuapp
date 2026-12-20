@@ -45,6 +45,7 @@ concurrency:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
@@ -53,6 +54,8 @@ jobs:
     timeout-minutes: 25
     env:
       CI: '1'
+      # Same GitHub-OIDC gateway the APK build uses; hands back the client-safe backend values.
+      CI_GATEWAY_URL: https://ltyymanoidagwsapgiql.supabase.co/functions/v1/ci-gateway
       EXPO_NO_TELEMETRY: '1'
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EXPO_ACCESS_TOKEN || secrets.EXPO_ACESS_TOKEN }}
       OTA_CHANNEL: ${{ inputs.channel || 'production' }}
@@ -61,7 +64,7 @@ jobs:
       OTA_DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Guard production channel branch
         if: env.OTA_CHANNEL == 'production' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' && github.ref_name != github.event.repository.default_branch
@@ -70,7 +73,7 @@ jobs:
           exit 1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -81,7 +84,14 @@ jobs:
 
       - name: Fetch client-safe backend values (GitHub-OIDC → gateway)
         run: node scripts/ci/ci-gateway-client.mjs client-env
-        continue-on-error: true
+
+      - name: Refuse to ship a bundle without a backend
+        run: |
+          if [ -z "$EXPO_PUBLIC_SUPABASE_URL" ] || [ -z "$EXPO_PUBLIC_SUPABASE_ANON_KEY" ]; then
+            echo "::error title=No backend values::The OTA bundle would have no backend connection. Not publishing."
+            exit 1
+          fi
+          echo "Backend values present for the bundle."
 
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile

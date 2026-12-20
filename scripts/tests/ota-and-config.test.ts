@@ -86,6 +86,9 @@ test('workflows separate PR check, OTA publish, native APK build, and manual sto
   assert.ok(/on:\s*\n\s*push:/.test(ota), 'OTA workflow must publish automatically on push');
   assert.ok(ota.includes('--channel "$OTA_CHANNEL"'), 'OTA workflow must publish to the channel APKs listen on');
   assert.ok(ota.includes('secrets.EXPO_TOKEN'), 'OTA workflow must read the EXPO_TOKEN secret');
+  assert.ok(ota.includes('CI_GATEWAY_URL:') && ota.includes('id-token: write'), 'OTA bundle must receive backend values');
+  assert.ok(ota.includes('Refuse to ship a bundle without a backend'), 'OTA must never publish a backend-less bundle');
+  assert.ok(!ota.includes('continue-on-error'), 'backend fetch failures must stop the OTA');
   assert.ok(!apk.includes('bun install --frozen-lockfile || bun install'), 'APK workflow must fail on lockfile drift');
   assert.ok(!apk.includes("- 'app/**'"), 'JS-only app/** changes must not trigger full APK rebuilds');
   assert.ok(apk.includes('BUDGET=$((49 * 1024 * 1024))'), '49 MiB hard budget must stay enforced');
