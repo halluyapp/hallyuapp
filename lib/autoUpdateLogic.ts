@@ -100,3 +100,33 @@ export function shouldRunAndroidAutoCheck(opts: {
   const interval = opts.minIntervalMs ?? ANDROID_CHECK_INTERVAL_MS;
   return opts.nowMs - opts.lastCheckMs >= interval;
 }
+
+export const OTA_RESUME_MIN_BACKGROUND_MS = 10_000;
+export const OTA_RELOAD_COOLDOWN_MS = 60_000;
+
+/**
+ * Pure safety gate: auto-applies a staged native OTA update silently when the user returns to
+ * the app after leaving it in the background long enough, without interrupting active tasks or
+ * ever looping reloads.
+ */
+export function shouldAutoApplyOtaOnResume(opts: {
+  pendingRestart: boolean;
+  autoUpdateEnabled: boolean;
+  isBusy: boolean;
+  backgroundDurationMs: number;
+  nowMs: number;
+  lastReloadAttemptMs: number;
+  minBackgroundMs?: number;
+  minCooldownMs?: number;
+}): boolean {
+  if (!opts.pendingRestart || !opts.autoUpdateEnabled) return false;
+  if (opts.backgroundDurationMs < (opts.minBackgroundMs ?? OTA_RESUME_MIN_BACKGROUND_MS)) {
+    return false;
+  }
+  return !shouldDeferAutoReload({
+    isBusy: opts.isBusy,
+    nowMs: opts.nowMs,
+    lastReloadAttemptMs: opts.lastReloadAttemptMs,
+    minCooldownMs: opts.minCooldownMs ?? OTA_RELOAD_COOLDOWN_MS,
+  });
+}

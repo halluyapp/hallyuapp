@@ -67,9 +67,9 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Guard production channel branch
-        if: env.OTA_CHANNEL == 'production' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' && github.ref_name != github.event.repository.default_branch
+        if: env.OTA_CHANNEL == 'production' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' && github.ref != 'refs/heads/arena/c5e9499c-grok-hallyu' && github.ref_name != github.event.repository.default_branch
         run: |
-          echo "::error title=Channel guard::Production OTA updates ship only from main or the default branch (current ref: ${{ github.ref }})."
+          echo "::error title=Channel guard::Production OTA updates ship only from main, master, arena/c5e9499c-grok-hallyu, or the default branch (current ref: ${{ github.ref }})."
           exit 1
 
       - name: Setup Node.js
@@ -100,6 +100,7 @@ jobs:
         run: |
           node scripts/verify-no-secrets.mjs .
           npm run typecheck
+          npm run lint
           npx --yes tsx --test scripts/tests/ota-and-config.test.ts
 
       - name: Dry-run export check

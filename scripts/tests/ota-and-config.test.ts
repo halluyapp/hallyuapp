@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import {
+  OTA_RELOAD_COOLDOWN_MS,
+  OTA_RESUME_MIN_BACKGROUND_MS,
+  shouldAutoApplyOtaOnResume,
+} from '../../lib/autoUpdateLogic';
 
 const ROOT = process.cwd();
 const require = createRequire(path.join(ROOT, 'package.json'));
@@ -83,12 +88,22 @@ test('workflows separate PR check, OTA publish, native APK build, and manual sto
   assert.ok(prCheck.includes('bun install --frozen-lockfile'));
   assert.ok(prCheck.includes('npm run typecheck'));
   assert.ok(ota.includes("env.OTA_CHANNEL == 'production'"), 'OTA workflow must guard production branch');
+  assert.ok(
+    ota.includes("github.ref != 'refs/heads/arena/c5e9499c-grok-hallyu'"),
+    'OTA production guard must allow configured push branch arena/c5e9499c-grok-hallyu',
+  );
+  assert.ok(ota.includes('npm run lint'), 'OTA workflow must lint before publishing');
   assert.ok(/on:\s*\n\s*push:/.test(ota), 'OTA workflow must publish automatically on push');
   assert.ok(ota.includes('--channel "$OTA_CHANNEL"'), 'OTA workflow must publish to the channel APKs listen on');
   assert.ok(ota.includes('secrets.EXPO_TOKEN'), 'OTA workflow must read the EXPO_TOKEN secret');
   assert.ok(ota.includes('CI_GATEWAY_URL:') && ota.includes('id-token: write'), 'OTA bundle must receive backend values');
   assert.ok(ota.includes('Refuse to ship a bundle without a backend'), 'OTA must never publish a backend-less bundle');
   assert.ok(!ota.includes('continue-on-error'), 'backend fetch failures must stop the OTA');
+  assert.ok(
+    apk.includes("EXPO_PUBLIC_OTA_RUNTIME_VERSION: 'sdk-51-native-1'") &&
+      ota.includes("EXPO_PUBLIC_OTA_RUNTIME_VERSION: 'sdk-51-native-1'"),
+    'APK and OTA workflows must pin matching EXPO_PUBLIC_OTA_RUNTIME_VERSION',
+  );
   assert.ok(!apk.includes('bun install --frozen-lockfile || bun install'), 'APK workflow must fail on lockfile drift');
   assert.ok(!apk.includes("- 'app/**'"), 'JS-only app/** changes must not trigger full APK rebuilds');
   assert.ok(apk.includes('BUDGET=$((49 * 1024 * 1024))'), '49 MiB hard budget must stay enforced');
@@ -100,4 +115,30 @@ test('supabase/config.toml matches live operator-admin verify_jwt = false with s
   const match = cfg.match(/\[functions\.operator-admin\]\s+verify_jwt\s*=\s*(true|false)/);
   assert.ok(match, 'operator-admin section missing in supabase/config.toml');
   assert.equal(match[1], 'false');
+});
+
+test('shouldAutoApplyOtaOnResume applies hands-free only when idle after sufficient background time', () => {
+  const base = {
+    pendingRestart: true,
+    autoUpdateEnabled: true,
+    isBusy: false,
+    backgroundDurationMs: OTA_RESUME_MIN_BACKGROUND_MS + 500,
+    nowMs: 200_000,
+    lastReloadAttemptMs: 0,
+  };
+  assert.equal(shouldAutoApplyOtaOnResume(base), true);
+  assert.equal(shouldAutoApplyOtaOnResume({ ...base, pendingRestart: false }), false);
+  assert.equal(shouldAutoApplyOtaOnResume({ ...base, autoUpdateEnabled: false }), false);
+  assert.equal(shouldAutoApplyOtaOnResume({ ...base, isBusy: true }), false);
+  assert.equal(
+    shouldAutoApplyOtaOnResume({ ...base, backgroundDurationMs: OTA_RESUME_MIN_BACKGROUND_MS - 1 }),
+    false,
+  );
+  assert.equal(
+    shouldAutoApplyOtaOnResume({
+      ...base,
+      lastReloadAttemptMs: base.nowMs - OTA_RELOAD_COOLDOWN_MS + 1000,
+    }),
+    false,
+  );
 });

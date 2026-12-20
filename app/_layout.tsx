@@ -25,6 +25,7 @@ import { colors } from '../constants/theme';
 import { reportError } from '../lib/analytics';
 import { downloadAndInstallApk } from '../lib/appUpdater';
 import {
+  maybeAutoApplyPendingOtaOnResume,
   runAndroidAutoUpdateCycle,
   runNativeOtaUpdateCycle,
   startWebAutoUpdater,
@@ -734,9 +735,9 @@ function AppAutoUpdater() {
   }, []);
 
   useEffect(() => {
-    if (Platform.OS !== 'android' || !hydrated) return;
+    if (Platform.OS === 'web' || !hydrated) return;
 
-    const triggerAndroidCycle = (force = false) => {
+    const triggerNativeCycle = (force = false) => {
       void runNativeOtaUpdateCycle({
         autoUpdateEnabled: autoRef.current,
         dataSaver: dataSaverRef.current,
@@ -754,36 +755,52 @@ function AppAutoUpdater() {
           });
         },
       });
-      void runAndroidAutoUpdateCycle({
-        autoUpdateEnabled: autoRef.current,
-        dataSaver: dataSaverRef.current,
-        force,
-        onUpdateReady: (info, cachedReady) => {
-          toast.show({
-            message: cachedReady
-              ? `Hallyu v${info.latest.versionName} verified & ready to install`
-              : `Hallyu v${info.latest.versionName} update is available`,
-            icon: 'rocket',
-            tone: 'success',
-            actionLabel: cachedReady ? 'Install' : 'Update',
-            onAction: () => {
-              if (cachedReady) {
-                void downloadAndInstallApk(info.latest).catch(() => {
+      if (Platform.OS === 'android') {
+        void runAndroidAutoUpdateCycle({
+          autoUpdateEnabled: autoRef.current,
+          dataSaver: dataSaverRef.current,
+          force,
+          onUpdateReady: (info, cachedReady) => {
+            toast.show({
+              message: cachedReady
+                ? `Hallyu v${info.latest.versionName} verified & ready to install`
+                : `Hallyu v${info.latest.versionName} update is available`,
+              icon: 'rocket',
+              tone: 'success',
+              actionLabel: cachedReady ? 'Install' : 'Update',
+              onAction: () => {
+                if (cachedReady) {
+                  void downloadAndInstallApk(info.latest).catch(() => {
+                    router.push('/settings/updates');
+                  });
+                } else {
                   router.push('/settings/updates');
-                });
-              } else {
-                router.push('/settings/updates');
-              }
-            },
-            duration: 8000,
-          });
-        },
-      });
+                }
+              },
+              duration: 8000,
+            });
+          },
+        });
+      }
     };
 
-    const bootTimer = setTimeout(() => triggerAndroidCycle(false), 2600);
+    let backgroundedAtMs: number | null = null;
+    const bootTimer = setTimeout(() => triggerNativeCycle(false), 2600);
     const fg = RNAppState.addEventListener('change', (st) => {
-      if (st === 'active') triggerAndroidCycle(false);
+      if (st === 'background' || st === 'inactive') {
+        if (backgroundedAtMs === null) backgroundedAtMs = Date.now();
+        return;
+      }
+      if (st === 'active') {
+        const bgMs = backgroundedAtMs !== null ? Date.now() - backgroundedAtMs : 0;
+        backgroundedAtMs = null;
+        void maybeAutoApplyPendingOtaOnResume({
+          autoUpdateEnabled: autoRef.current,
+          backgroundDurationMs: bgMs,
+        }).then((reloaded) => {
+          if (!reloaded) triggerNativeCycle(false);
+        });
+      }
     });
 
     return () => {

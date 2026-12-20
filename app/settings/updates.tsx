@@ -19,8 +19,13 @@ import {
   type UpdateCheckResult,
 } from '../../lib/appUpdater';
 import {
+  applyPendingOtaUpdate,
   applyWebUpdateReload,
   checkForWebUpdate,
+  getNativeOtaInfo,
+  type NativeOtaInfo,
+  type NativeOtaResult,
+  runNativeOtaUpdateCycle,
   subscribeWebUpdateStatus,
   type WebUpdateStatus,
 } from '../../lib/autoUpdate';
@@ -55,6 +60,9 @@ export default function AppUpdatesScreen() {
   const [checking, setChecking] = useState(true);
   const [info, setInfo] = useState<UpdateCheckResult | null>(null);
   const [webStatus, setWebStatus] = useState<WebUpdateStatus | null>(null);
+  const [otaInfo, setOtaInfo] = useState<NativeOtaInfo>(() => getNativeOtaInfo());
+  const [otaResult, setOtaResult] = useState<NativeOtaResult | null>(null);
+  const [checkingOta, setCheckingOta] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [dlSnap, setDlSnap] = useState<DownloadProgressSnapshot | null>(null);
   const [awaitingPermissionInstall, setAwaitingPermissionInstall] = useState(false);
@@ -76,11 +84,18 @@ export default function AppUpdatesScreen() {
     async (notify = false) => {
       setChecking(true);
       try {
-        const [res, webRes] = await Promise.all([
+        const [res, webRes, otaRes] = await Promise.all([
           checkForAppUpdate(),
           Platform.OS === 'web' ? checkForWebUpdate() : Promise.resolve(null),
+          Platform.OS !== 'web'
+            ? runNativeOtaUpdateCycle({ autoUpdateEnabled, dataSaver: false, force: notify })
+            : Promise.resolve(null),
         ]);
         setInfo(res);
+        if (otaRes) {
+          setOtaResult(otaRes);
+          setOtaInfo(getNativeOtaInfo());
+        }
         if (!res.hasUpdate) {
           setLastInstallError(null);
         } else if (res.pendingInstall?.status === 'install_failed' && res.pendingInstall.lastErrorMessage) {
@@ -117,8 +132,47 @@ export default function AppUpdatesScreen() {
         setChecking(false);
       }
     },
-    [toast],
+    [autoUpdateEnabled, toast],
   );
+
+  const handleCheckOta = useCallback(async () => {
+    if (Platform.OS === 'web' || checkingOta) return;
+    setCheckingOta(true);
+    try {
+      const res = await runNativeOtaUpdateCycle({
+        autoUpdateEnabled: true,
+        dataSaver: false,
+        force: true,
+      });
+      setOtaResult(res);
+      const latestInfo = getNativeOtaInfo();
+      setOtaInfo(latestInfo);
+      haptic.light();
+      if (!res.enabled) {
+        toast.show({
+          message: 'OTA updates activate after installing a new APK built with EAS configured.',
+        });
+      } else if (res.fetched || latestInfo.pendingRestart) {
+        toast.show({
+          message: 'Quick update downloaded — tap Restart to apply now.',
+          tone: 'success',
+          actionLabel: 'Restart',
+          onAction: () => void applyPendingOtaUpdate(),
+        });
+      } else if (res.reason === 'up_to_date') {
+        toast.show({
+          message: `OTA channel “${res.channel ?? 'production'}” is up to date`,
+          tone: 'success',
+        });
+      } else {
+        toast.show({
+          message: `OTA check finished (${res.reason ?? 'checked'})`,
+        });
+      }
+    } finally {
+      setCheckingOta(false);
+    }
+  }, [checkingOta, toast]);
 
   useFocusEffect(
     useCallback(() => {
@@ -528,6 +582,56 @@ export default function AppUpdatesScreen() {
             ) : null}
           </View>
         </View>
+
+        {/* Native Over-the-Air (Expo Updates) Status Card */}
+        {Platform.OS !== 'web' ? (
+          <View style={styles.card}>
+            <View style={styles.autoRow}>
+              <View style={[styles.autoIcon, { backgroundColor: otaInfo.enabled ? 'rgba(16,185,129,0.14)' : 'rgba(255,255,255,0.06)' }]}>
+                <Ionicons
+                  name={otaInfo.enabled ? 'cloud-done-outline' : 'cloud-offline-outline'}
+                  size={20}
+                  color={otaInfo.enabled ? '#10B981' : colors.textTertiary}
+                />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="titleSmall">Instant JS Updates (OTA)</Text>
+                <Text variant="caption" tone="secondary">
+                  {otaInfo.enabled
+                    ? `Active · Channel: ${otaInfo.channel ?? 'production'} · Runtime: ${otaInfo.runtimeVersion ?? 'unknown'}`
+                    : 'Not baked into this binary yet — install the latest Universal APK to turn on automatic OTA updates.'}
+                </Text>
+              </View>
+            </View>
+            {otaInfo.enabled ? (
+              <Text variant="caption" tone="tertiary" numeric>
+                {otaInfo.updateId
+                  ? `Running OTA ID: ${otaInfo.updateId.slice(0, 8)}…`
+                  : otaInfo.isEmbeddedLaunch
+                    ? 'Running embedded bundle (no OTA applied yet)'
+                    : 'Listening for new JS & UI releases'}
+                {otaResult?.reason ? ` · Last check: ${otaResult.reason.replace(/_/g, ' ')}` : ''}
+              </Text>
+            ) : null}
+            {otaInfo.pendingRestart || otaResult?.fetched ? (
+              <Button
+                label="Restart to Apply Instant Update"
+                icon="sparkles"
+                block
+                onPress={() => void applyPendingOtaUpdate()}
+              />
+            ) : otaInfo.enabled ? (
+              <Button
+                label={checkingOta ? 'Checking OTA…' : 'Check for Instant Update'}
+                variant="secondary"
+                size="sm"
+                icon="cloud-download-outline"
+                loading={checkingOta}
+                onPress={() => void handleCheckOta()}
+              />
+            ) : null}
+          </View>
+        ) : null}
 
         {/* Runtime Android Environment & Compatibility Diagnostics */}
         {Platform.OS === 'android' && deviceEnv ? (

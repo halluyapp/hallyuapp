@@ -7,6 +7,7 @@ import {
 } from './appUpdater';
 import {
   isNewerWebVersion,
+  shouldAutoApplyOtaOnResume,
   shouldDeferAutoReload,
   shouldRunAndroidAutoCheck,
   WEB_POLL_INTERVAL_MS,
@@ -464,14 +465,26 @@ export interface NativeOtaResult {
 
 let otaCheckInFlight = false;
 let otaPendingRestart = false;
+let lastOtaReloadAttemptMs = 0;
 
 interface ExpoUpdatesLike {
   isEnabled?: boolean;
   channel?: string | null;
   runtimeVersion?: string | null;
+  updateId?: string | null;
+  isEmbeddedLaunch?: boolean;
   checkForUpdateAsync?: () => Promise<{ isAvailable?: boolean }>;
   fetchUpdateAsync?: () => Promise<{ isNew?: boolean; manifest?: { id?: string } }>;
   reloadAsync?: () => Promise<void>;
+}
+
+export interface NativeOtaInfo {
+  enabled: boolean;
+  channel: string | null;
+  runtimeVersion: string | null;
+  updateId: string | null;
+  isEmbeddedLaunch: boolean | null;
+  pendingRestart: boolean;
 }
 
 function loadExpoUpdates(): ExpoUpdatesLike | null {
@@ -485,6 +498,28 @@ function loadExpoUpdates(): ExpoUpdatesLike | null {
   }
 }
 
+export function getNativeOtaInfo(): NativeOtaInfo {
+  const Updates = loadExpoUpdates();
+  if (!Updates?.isEnabled) {
+    return {
+      enabled: false,
+      channel: null,
+      runtimeVersion: null,
+      updateId: null,
+      isEmbeddedLaunch: null,
+      pendingRestart: false,
+    };
+  }
+  return {
+    enabled: true,
+    channel: Updates.channel ?? null,
+    runtimeVersion: Updates.runtimeVersion ?? null,
+    updateId: Updates.updateId ?? null,
+    isEmbeddedLaunch: typeof Updates.isEmbeddedLaunch === 'boolean' ? Updates.isEmbeddedLaunch : null,
+    pendingRestart: otaPendingRestart,
+  };
+}
+
 export function isOtaUpdatePendingRestart(): boolean {
   return otaPendingRestart;
 }
@@ -493,6 +528,7 @@ export async function applyPendingOtaUpdate(): Promise<boolean> {
   if (Platform.OS === 'web' || isAutoUpdateBusy()) return false;
   const Updates = loadExpoUpdates();
   if (!Updates?.isEnabled || typeof Updates.reloadAsync !== 'function') return false;
+  lastOtaReloadAttemptMs = Date.now();
   try {
     await Updates.reloadAsync();
     otaPendingRestart = false;
@@ -500,6 +536,24 @@ export async function applyPendingOtaUpdate(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function maybeAutoApplyPendingOtaOnResume(opts: {
+  autoUpdateEnabled: boolean;
+  backgroundDurationMs: number;
+  nowMs?: number;
+}): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  const shouldApply = shouldAutoApplyOtaOnResume({
+    pendingRestart: otaPendingRestart,
+    autoUpdateEnabled: opts.autoUpdateEnabled,
+    isBusy: isAutoUpdateBusy(),
+    backgroundDurationMs: opts.backgroundDurationMs,
+    nowMs: opts.nowMs ?? Date.now(),
+    lastReloadAttemptMs: lastOtaReloadAttemptMs,
+  });
+  if (!shouldApply) return false;
+  return applyPendingOtaUpdate();
 }
 
 export async function runNativeOtaUpdateCycle(opts: {

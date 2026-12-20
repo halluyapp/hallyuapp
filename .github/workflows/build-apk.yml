@@ -53,6 +53,8 @@ env:
   # CLIENT-SAFE build values (backend URL, anon key, Rork app key) after verifying the workflow's
   # GitHub OIDC token — nothing sensitive is stored in this repository.
   CI_GATEWAY_URL: https://ltyymanoidagwsapgiql.supabase.co/functions/v1/ci-gateway
+  EXPO_PUBLIC_UPDATE_CHANNEL: 'production'
+  EXPO_PUBLIC_OTA_RUNTIME_VERSION: 'sdk-51-native-1'
 
 jobs:
   build:
