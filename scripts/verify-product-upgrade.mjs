@@ -113,7 +113,7 @@ assert(
   'Onboarding dramas screen missing 3D Poster Swipe Deck',
 );
 assert(
-  read('app/(onboarding)/notifications.tsx').includes('HALLYU PREMIERE PASS'),
+  read('app/(onboarding)/alerts.tsx').includes('HALLYU PREMIERE PASS'),
   'Onboarding finale missing Hallyu Premiere Pass card',
 );
 

@@ -37,7 +37,7 @@ export default function PeopleStep() {
       helper={followed ? `Following ${followed}` : 'Follow at least one to fill your Following feed'}
       onContinue={() => {
         dispatch({ type: 'onboarding', patch: { step: 4 } });
-        router.push('/(onboarding)/notifications');
+        router.push('/(onboarding)/alerts');
       }}
     >
       <View style={styles.sectionHead}>

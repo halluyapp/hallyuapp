@@ -13,7 +13,8 @@ import { TextField } from '../components/ui/TextField';
 import { useToast } from '../components/ui/Toast';
 import { TopBar } from '../components/ui/TopBar';
 import { colors, radius, space } from '../constants/theme';
-import { supabase } from '../lib/api/client';
+import { getBackendAccessToken, supabase } from '../lib/api/client';
+import { fetchCommunityPulse } from '../lib/api/feed';
 import { createCommunityRoom } from '../lib/api/features';
 import { FANDOMS, fandomById } from '../lib/fandoms';
 import { compact } from '../lib/format';
@@ -40,12 +41,26 @@ export default function CommunitiesScreen() {
     setLoading(true);
     try {
       if (!supabase) return;
-      const { data } = await supabase
+      // Guests (and members whose session token is still warming up) cannot read the rooms
+      // table directly; the public pulse RPC is the safe source for them.
+      const loadFromPulse = async () => {
+        const pulse = await fetchCommunityPulse(null, 60).catch(() => null);
+        if (pulse?.communities.length) setLiveRooms(pulse.communities);
+      };
+      if (!getBackendAccessToken()) {
+        await loadFromPulse();
+        return;
+      }
+      const { data, error } = await supabase
         .from('communities')
         .select('id, name, fandom, description, cover_tone, cover_url, drama_id, member_count, post_count, is_official, created_at')
         .order('member_count', { ascending: false })
         .limit(60);
-      if (data) {
+      if (error || !data) {
+        await loadFromPulse();
+        return;
+      }
+      {
         const mapped: Community[] = data.map((row) => ({
           id: row.id,
           name: row.name,
@@ -209,7 +224,7 @@ export default function CommunitiesScreen() {
                         {item.isOfficial ? <Ionicons name="checkmark-circle" size={15} color={world.tint} /> : null}
                       </View>
                       <Text variant="caption" style={{ color: world.tint }}>
-                        {world.label} · {compact(Math.max(item.memberCount, joined ? 1 : 0))} members
+                        {world.label} · {compact(Math.max(item.memberCount, joined ? 1 : 0))} {Math.max(item.memberCount, joined ? 1 : 0) === 1 ? 'member' : 'members'}
                       </Text>
                     </View>
                   </Pressable>

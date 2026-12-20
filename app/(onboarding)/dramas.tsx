@@ -245,7 +245,7 @@ export default function DramasStep() {
       helper={`🛡️ ${count} shielded · ★ ${topFour.length}/4 Top Favorites`}
       onContinue={() => {
         dispatch({ type: 'onboarding', patch: { step: 3 } });
-        router.push('/(onboarding)/people');
+        router.push('/(onboarding)/follow-people');
       }}
       scroll={false}
     >

@@ -143,7 +143,7 @@ export default function CommunityRoomScreen() {
                         {title}
                       </Text>
                       <Text variant="caption" tone="secondary" style={{ marginTop: 2 }}>
-                        {compact(Math.max(detail?.memberCount ?? localCommunity?.memberCount ?? 0, joined ? 1 : 0))} members · {posts.length} posts
+                        {(() => { const n = Math.max(detail?.memberCount ?? localCommunity?.memberCount ?? 0, joined ? 1 : 0); return `${compact(n)} ${n === 1 ? 'member' : 'members'}`; })()} · {posts.length} {posts.length === 1 ? 'post' : 'posts'}
                       </Text>
                     </View>
                   </View>

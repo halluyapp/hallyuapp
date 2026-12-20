@@ -254,31 +254,6 @@ export function LiveGuideOverlay() {
 
   return (
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-      {/* Glowing perimeter beacon tucked cleanly between top-left back button and top-right controls */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.spotlightFrame,
-          {
-            top: insets.top + 8,
-            borderColor: currentStep.accentColor,
-            opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1] }),
-            transform: [
-              {
-                scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.992, 1.006] }),
-              },
-            ],
-          },
-        ]}
-      >
-        <View style={[styles.spotlightTag, { backgroundColor: currentStep.accentColor }]}>
-          <Ionicons name="sparkles" size={11} color="#fff" />
-          <Text numberOfLines={1} style={styles.spotlightTagText}>
-            {currentStep.highlightBadge}
-          </Text>
-        </View>
-      </Animated.View>
-
       {/* Luminous Opaque Live Typewriter Guide Card */}
       <View
         pointerEvents="box-none"
@@ -376,33 +351,6 @@ export function LiveGuideOverlay() {
 }
 
 const styles = StyleSheet.create({
-  spotlightFrame: {
-    position: 'absolute',
-    right: space.margin,
-    height: 30,
-    borderRadius: radius.full,
-    borderWidth: StyleSheet.hairlineWidth,
-    backgroundColor: Platform.OS === 'web' ? 'rgba(12, 10, 16, 0.78)' : '#0C0A10',
-    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(18px) saturate(160%)' } as object) : null),
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 4,
-    zIndex: 90,
-  },
-  spotlightTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.full,
-  },
-  spotlightTagText: {
-    color: '#fff',
-    fontFamily: fonts.extrabold,
-    fontSize: 9.5,
-    letterSpacing: 0.85,
-  },
   cardHost: {
     position: 'absolute',
     left: 0,
