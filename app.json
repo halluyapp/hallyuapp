@@ -140,6 +140,12 @@
       "color": "#E11D48",
       "androidMode": "default",
       "androidCollapsedTitle": "Hallyu"
+    },
+    "owner": "darasimijags-team",
+    "extra": {
+      "eas": {
+        "projectId": "bbea056a-a896-4415-aba3-cb39fc9b013f"
+      }
     }
   }
 }

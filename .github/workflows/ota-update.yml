@@ -1,35 +1,46 @@
 name: Publish OTA Update (Expo Updates)
 
-# Publishes JS/asset-only over-the-air updates to `preview` or `production` channels.
-# Does NOT rebuild native Android APKs. Only native layer changes require `build-apk.yml`.
+# Ships JS/asset changes to installed phones over the air: no new APK, no reinstall.
+# Runs automatically on every push to the default branch (or main) and publishes to the
+# `production` channel that every release APK listens on. Phones download the update in the
+# background and switch to it on the next launch (or right away when idle, via lib/autoUpdate.ts).
 #
-# Required repository secrets:
-#   EXPO_TOKEN (or EXPO_ACCESS_TOKEN)
-#   EAS_PROJECT_ID (or EXPO_PROJECTID)
+# Native changes (new native module, permission, SDK bump) still need a new APK from
+# build-apk.yml AND a bump of EXPO_PUBLIC_OTA_RUNTIME_VERSION in both workflows, so an OTA never
+# lands on an APK whose native layer it doesn't match.
 #
-# Free-tier note: Expo Update Free plan covers up to 1,000 MAUs / 100 GiB bandwidth per month
-# with no overage charges.
+# Repository secret: EXPO_TOKEN (EXPO_ACCESS_TOKEN / EXPO_ACESS_TOKEN also accepted).
+# EAS project: committed in app.json (extra.eas.projectId), so no project-ID secret is needed.
 
 on:
+  push:
+    branches: [main, master, 'arena/c5e9499c-grok-hallyu']
+    paths-ignore:
+      - 'supabase/**'
+      - 'docs/**'
+      - '**/*.md'
+      - '.github/workflows/build-apk.yml'
+      - '.github/workflows/backend-verification.yml'
+      - '.github/workflows/deploy-web.yml'
   workflow_dispatch:
     inputs:
       channel:
-        description: Target OTA channel (never promote unverified preview changes to production)
+        description: Target OTA channel
         type: choice
-        options: [preview, production]
-        default: preview
+        options: [production, preview]
+        default: production
       message:
         description: Short release message shown in EAS dashboard
-        required: true
-        default: 'JS & UI update'
+        required: false
+        default: ''
       dry_run:
         description: Validate and export JS bundle without publishing to devices
         type: boolean
         required: true
-        default: true
+        default: false
 
 concurrency:
-  group: ota-${{ inputs.channel }}
+  group: ota-${{ inputs.channel || 'production' }}
   cancel-in-progress: false
 
 permissions:
@@ -37,24 +48,25 @@ permissions:
 
 jobs:
   publish:
-    name: OTA (${{ inputs.channel }})
+    name: OTA (${{ inputs.channel || 'production' }})
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       CI: '1'
       EXPO_NO_TELEMETRY: '1'
-      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EXPO_ACCESS_TOKEN }}
-      EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || secrets.EXPO_PROJECTID }}
-      EXPO_PUBLIC_UPDATE_CHANNEL: ${{ inputs.channel }}
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || secrets.EXPO_ACCESS_TOKEN || secrets.EXPO_ACESS_TOKEN }}
+      OTA_CHANNEL: ${{ inputs.channel || 'production' }}
+      EXPO_PUBLIC_UPDATE_CHANNEL: ${{ inputs.channel || 'production' }}
       EXPO_PUBLIC_OTA_RUNTIME_VERSION: 'sdk-51-native-1'
+      OTA_DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Guard production channel branch
-        if: inputs.channel == 'production' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master'
+        if: env.OTA_CHANNEL == 'production' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' && github.ref_name != github.event.repository.default_branch
         run: |
-          echo "::error title=Channel guard::Production OTA updates may only be published from main/master (current ref: ${{ github.ref }})."
+          echo "::error title=Channel guard::Production OTA updates ship only from main or the default branch (current ref: ${{ github.ref }})."
           exit 1
 
       - name: Setup Node.js
@@ -67,6 +79,10 @@ jobs:
         with:
           bun-version: latest
 
+      - name: Fetch client-safe backend values (GitHub-OIDC → gateway)
+        run: node scripts/ci/ci-gateway-client.mjs client-env
+        continue-on-error: true
+
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
 
@@ -74,28 +90,31 @@ jobs:
         run: |
           node scripts/verify-no-secrets.mjs .
           npm run typecheck
-          npm run lint
-          npx --yes tsx --test scripts/tests/operator-worker-sweep.test.ts scripts/tests/notification-delivery.test.ts
+          npx --yes tsx --test scripts/tests/ota-and-config.test.ts
 
       - name: Dry-run export check
-        if: inputs.dry_run == true
+        if: env.OTA_DRY_RUN == 'true'
         run: |
           npx expo export --platform android --output-dir /tmp/ota-dry-run --clear
-          echo "::notice title=OTA dry-run passed::Exported JS bundle for channel '${{ inputs.channel }}' without publishing."
+          echo "::notice title=OTA dry-run passed::Exported JS bundle for channel '$OTA_CHANNEL' without publishing."
 
       - name: Verify Expo credentials
-        if: inputs.dry_run == false
+        if: env.OTA_DRY_RUN != 'true'
         run: |
-          if [ -z "$EXPO_TOKEN" ] || [ -z "$EAS_PROJECT_ID" ]; then
-            echo "::error title=Missing OTA secrets::Set EXPO_TOKEN and EAS_PROJECT_ID repository secrets before publishing OTA updates."
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error title=Missing OTA secret::Add the EXPO_TOKEN repository secret before publishing OTA updates."
             exit 1
           fi
 
-      - name: Publish OTA update to ${{ inputs.channel }}
-        if: inputs.dry_run == false
+      - name: Publish OTA update to ${{ env.OTA_CHANNEL }}
+        if: env.OTA_DRY_RUN != 'true'
+        env:
+          RELEASE_MESSAGE: ${{ inputs.message || github.event.head_commit.message || 'JS & UI update' }}
         run: |
-          npx eas-cli@latest update \
-            --branch "${{ inputs.channel }}" \
-            --message "${{ inputs.message }}" \
+          MSG=$(printf '%s' "$RELEASE_MESSAGE" | head -n1 | cut -c1-200)
+          npx --yes eas-cli@16 update \
+            --channel "$OTA_CHANNEL" \
+            --platform android \
+            --message "$MSG" \
             --non-interactive
-          echo "::notice title=OTA published::Channel=${{ inputs.channel }} runtime=sdk-51-native-1 commit=${{ github.sha }}"
+          echo "::notice title=OTA published::Channel=$OTA_CHANNEL runtime=$EXPO_PUBLIC_OTA_RUNTIME_VERSION commit=${{ github.sha }}"

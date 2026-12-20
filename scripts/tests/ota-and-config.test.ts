@@ -21,7 +21,7 @@ test('app.config.js configures dedicated runtimeVersion and safe conditional upd
     delete process.env.EXPO_PUBLIC_UPDATE_CHANNEL;
     delete process.env.EXPO_PUBLIC_OTA_RUNTIME_VERSION;
 
-    const unconfigured = factory({ config: appJson.expo });
+    const unconfigured = factory({ config: { ...appJson.expo, extra: { ...appJson.expo.extra, eas: {} } } });
     assert.equal(unconfigured.runtimeVersion, 'sdk-51-native-1');
     assert.equal(unconfigured.updates.enabled, false, 'updates must stay disabled without EAS_PROJECT_ID');
     assert.equal(unconfigured.updates.checkAutomatically, 'NEVER');
@@ -46,6 +46,15 @@ test('app.config.js configures dedicated runtimeVersion and safe conditional upd
     assert.equal(configured.updates.url, 'https://u.expo.dev/00000000-0000-4000-8000-000000000099');
     assert.equal(configured.updates.requestHeaders['expo-channel-name'], 'preview');
     assert.equal(configured.extra.eas.projectId, '00000000-0000-4000-8000-000000000099');
+
+    // The real EAS project is committed, so every APK ships with OTA updates on.
+    delete process.env.EAS_PROJECT_ID;
+    delete process.env.EXPO_PUBLIC_UPDATE_CHANNEL;
+    const shipped = factory({ config: appJson.expo });
+    assert.equal(appJson.expo.owner, 'darasimijags-team');
+    assert.equal(shipped.updates.enabled, true);
+    assert.equal(shipped.updates.url, 'https://u.expo.dev/bbea056a-a896-4415-aba3-cb39fc9b013f');
+    assert.equal(shipped.updates.requestHeaders['expo-channel-name'], 'production');
   } finally {
     if (savedProjectId === undefined) delete process.env.EAS_PROJECT_ID;
     else process.env.EAS_PROJECT_ID = savedProjectId;
@@ -73,8 +82,10 @@ test('workflows separate PR check, OTA publish, native APK build, and manual sto
 
   assert.ok(prCheck.includes('bun install --frozen-lockfile'));
   assert.ok(prCheck.includes('npm run typecheck'));
-  assert.ok(ota.includes("inputs.channel == 'production'"), 'OTA workflow must guard production branch');
-  assert.ok(ota.includes('default: true'), 'OTA workflow must default to dry_run');
+  assert.ok(ota.includes("env.OTA_CHANNEL == 'production'"), 'OTA workflow must guard production branch');
+  assert.ok(/on:\s*\n\s*push:/.test(ota), 'OTA workflow must publish automatically on push');
+  assert.ok(ota.includes('--channel "$OTA_CHANNEL"'), 'OTA workflow must publish to the channel APKs listen on');
+  assert.ok(ota.includes('secrets.EXPO_TOKEN'), 'OTA workflow must read the EXPO_TOKEN secret');
   assert.ok(!apk.includes('bun install --frozen-lockfile || bun install'), 'APK workflow must fail on lockfile drift');
   assert.ok(!apk.includes("- 'app/**'"), 'JS-only app/** changes must not trigger full APK rebuilds');
   assert.ok(apk.includes('BUDGET=$((49 * 1024 * 1024))'), '49 MiB hard budget must stay enforced');
