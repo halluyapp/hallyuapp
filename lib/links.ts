@@ -39,7 +39,7 @@ export const SUPABASE_PUBLIC_STORAGE_BASE =
 
 /** Public ECDSA P-256 VAPID applicationServerKey (RFC 8292 public key — required by browsers to subscribe). */
 export const VAPID_PUBLIC_KEY =
-  'BPPsdnRM3XroAtSPKNcz3zGWGLCmqZPDsTqu7_0wNEGcbIOLJ488DCKQQzQL2AHxxtTLW6yyj4-1jsp_nXaCCug';
+  'BGgQoogOcK8dOg0AmT3MSx-F4wGD-oqI37_QgjDgIfnaEgRg8wSS8XmbsQeg8oD2XuDy9Nihhk4NPEnW009HleA';
 
 /** Public permanent Android release certificate SHA-256 fingerprint (CI-vault keystore; printed by build-apk's "Print release certificate fingerprint" step). */
 export const ANDROID_RELEASE_SHA256 =
