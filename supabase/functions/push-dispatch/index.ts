@@ -182,6 +182,7 @@ function concatBytes(...chunks: Uint8Array[]): Uint8Array {
 
 function pemToDer(pem: string): ArrayBuffer {
   const clean = pem
+    .replace(/\\n/g, '\n')
     .replace(/-----BEGIN [A-Z0-9 ]+-----/g, '')
     .replace(/-----END [A-Z0-9 ]+-----/g, '')
     .replace(/\s+/g, '');

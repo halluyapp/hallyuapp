@@ -928,16 +928,116 @@ export async function adoptNotifications(cb: Pick<AdoptionCallbacks, 'getState' 
   }
 }
 
+const MAX_CACHED_COMMENTS = 600;
+const REALTIME_POST_FLUSH_MS = 1200;
+const REALTIME_COMMENT_FLUSH_MS = 500;
+const REALTIME_NOTIF_DEBOUNCE_MS = 1500;
+const REALTIME_POST_BATCH_CAP = 20;
+
+let notifAdoptInFlight = false;
+let notifAdoptPending = false;
+
 /**
  * Subscribe to live Postgres Changes on `posts`, `post_media`, `comments`, and `notifications` so
- * multi-user posts, media attachments, replies, reaction counts, and notifications update live.
+ * multi-user posts, media attachments, replies, reaction counts, and notifications update live
+ * without creating thundering-herd REST storms under high concurrency.
  */
 export function subscribeBackendRealtime(
   cb: Pick<AdoptionCallbacks, 'getState' | 'apply' | 'addPosts'>,
   userId?: string | null,
 ): () => void {
   if (!supabase) return () => {};
-  const channelName = `hallyu-live-${userId ?? 'anon'}-${Date.now()}`;
+  let disposed = false;
+  const pendingPostIds = new Set<string>();
+  const pendingComments = new Map<string, Comment>();
+  let postTimer: ReturnType<typeof setTimeout> | null = null;
+  let commentTimer: ReturnType<typeof setTimeout> | null = null;
+  let notifTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const flushPosts = () => {
+    postTimer = null;
+    if (disposed || pendingPostIds.size === 0) return;
+    const batch = Array.from(pendingPostIds).slice(0, REALTIME_POST_BATCH_CAP);
+    for (const id of batch) pendingPostIds.delete(id);
+    if (pendingPostIds.size > 0) {
+      postTimer = setTimeout(flushPosts, REALTIME_POST_FLUSH_MS);
+    }
+    void fetchPosts(batch)
+      .then(async (posts) => {
+        if (disposed || !posts.length) return;
+        cb.addPosts(posts);
+        const snap = cb.getState();
+        const missingAuthors = [...new Set(posts.map((p) => p.authorId))].filter(
+          (id) => id && !snap.users[id],
+        );
+        if (missingAuthors.length) {
+          const profiles = await fetchProfiles(missingAuthors).catch((e) => {
+            reportError('sync.realtime.profiles', e);
+            return [];
+          });
+          if (!disposed && profiles.length) {
+            cb.apply({ users: mergeUsers(cb.getState().users, profiles) });
+          }
+        }
+      })
+      .catch((e) => reportError('sync.realtime.posts', e));
+  };
+
+  const enqueuePostFetch = (postId: string) => {
+    if (!postId || disposed) return;
+    pendingPostIds.add(postId);
+    if (!postTimer) postTimer = setTimeout(flushPosts, REALTIME_POST_FLUSH_MS);
+  };
+
+  const flushComments = () => {
+    commentTimer = null;
+    if (disposed || pendingComments.size === 0) return;
+    const batch = Array.from(pendingComments.values());
+    pendingComments.clear();
+    const current = cb.getState();
+    const byId = new Map(current.comments.map((c) => [c.id, c]));
+    for (const comment of batch) byId.set(comment.id, comment);
+    const merged = [...byId.values()];
+    const capped = merged.length > MAX_CACHED_COMMENTS ? merged.slice(-MAX_CACHED_COMMENTS) : merged;
+    cb.apply({ comments: capped });
+
+    const missingAuthors = [...new Set(batch.map((c) => c.authorId))].filter(
+      (id) => id && !current.users[id],
+    );
+    if (missingAuthors.length) {
+      void fetchProfiles(missingAuthors)
+        .then((profiles) => {
+          if (!disposed && profiles.length) {
+            cb.apply({ users: mergeUsers(cb.getState().users, profiles) });
+          }
+        })
+        .catch((e) => reportError('sync.realtime.commentAuthor', e));
+    }
+  };
+
+  const runNotifAdopt = () => {
+    notifTimer = null;
+    if (disposed) return;
+    if (notifAdoptInFlight) {
+      notifAdoptPending = true;
+      return;
+    }
+    notifAdoptInFlight = true;
+    void adoptNotifications(cb).finally(() => {
+      notifAdoptInFlight = false;
+      if (notifAdoptPending && !disposed) {
+        notifAdoptPending = false;
+        notifTimer = setTimeout(runNotifAdopt, REALTIME_NOTIF_DEBOUNCE_MS);
+      }
+    });
+  };
+
+  const scheduleNotifAdopt = () => {
+    if (disposed || notifTimer) return;
+    notifTimer = setTimeout(runNotifAdopt, REALTIME_NOTIF_DEBOUNCE_MS);
+  };
+
+  const channelName = `hallyu-live-${userId ?? 'anon'}`;
   const channel = supabase
     .channel(channelName)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, (payload) => {
@@ -946,35 +1046,19 @@ export function subscribeBackendRealtime(
       const postId = row?.id ?? oldRow?.id;
       if (!postId) return;
       if (isServerPostRemoved(payload.eventType, row?.state)) {
+        pendingPostIds.delete(postId);
         const current = cb.getState();
         if (current.posts.some((p) => p.id === postId)) {
           adoptLocal({ type: 'deletePost', id: postId });
         }
         return;
       }
-      void fetchPosts([postId])
-        .then(async (posts) => {
-          if (!posts.length) return;
-          cb.addPosts(posts);
-          const authorId = posts[0]!.authorId;
-          if (authorId && !cb.getState().users[authorId]) {
-            const profiles = await fetchProfiles([authorId]).catch((e) => {
-              reportError('sync.realtime.profiles', e);
-              return [];
-            });
-            if (profiles.length) cb.apply({ users: mergeUsers(cb.getState().users, profiles) });
-          }
-        })
-        .catch((e) => reportError('sync.realtime.posts', e));
+      enqueuePostFetch(postId);
     })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'post_media' }, (payload) => {
       const row = payload.new as { post_id?: string } | undefined;
       if (!row?.post_id) return;
-      void fetchPosts([row.post_id])
-        .then((posts) => {
-          if (posts.length) cb.addPosts(posts);
-        })
-        .catch((e) => reportError('sync.realtime.postMedia', e));
+      enqueuePostFetch(row.post_id);
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, (payload) => {
       const row = payload.new as (ServerComment & { state?: string }) | undefined;
@@ -982,6 +1066,7 @@ export function subscribeBackendRealtime(
       const commentId = row?.id ?? oldRow?.id;
       if (!commentId) return;
       if (payload.eventType === 'DELETE' || row?.state === 'deleted') {
+        pendingComments.delete(commentId);
         const current = cb.getState();
         if (current.comments.some((c) => c.id === commentId)) {
           adoptLocal({ type: 'deleteComment', id: commentId });
@@ -989,18 +1074,8 @@ export function subscribeBackendRealtime(
         return;
       }
       if (!row?.id) return;
-      const comment = toComment(row);
-      const current = cb.getState();
-      const byId = new Map(current.comments.map((c) => [c.id, c]));
-      byId.set(comment.id, comment);
-      cb.apply({ comments: [...byId.values()] });
-      if (comment.authorId && !current.users[comment.authorId]) {
-        void fetchProfiles([comment.authorId])
-          .then((profiles) => {
-            if (profiles.length) cb.apply({ users: mergeUsers(cb.getState().users, profiles) });
-          })
-          .catch((e) => reportError('sync.realtime.commentAuthor', e));
-      }
+      pendingComments.set(commentId, toComment(row));
+      if (!commentTimer) commentTimer = setTimeout(flushComments, REALTIME_COMMENT_FLUSH_MS);
     });
 
   if (userId && social.isUuid(userId)) {
@@ -1008,7 +1083,7 @@ export function subscribeBackendRealtime(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'notifications', filter: `recipient_id=eq.${userId}` },
       (payload) => {
-        void adoptNotifications(cb);
+        scheduleNotifAdopt();
         if (payload.eventType === 'INSERT') {
           const row = payload.new as {
             id?: string;
@@ -1028,7 +1103,7 @@ export function subscribeBackendRealtime(
             if (row.group === 'system') {
               void syncMyRecognition()
                 .then((res) => {
-                  if (!res) return;
+                  if (disposed || !res) return;
                   const snap = cb.getState();
                   if (snap.profile.id !== userId) return;
                   const patched: User = {
@@ -1056,6 +1131,12 @@ export function subscribeBackendRealtime(
 
   channel.subscribe();
   return () => {
+    disposed = true;
+    if (postTimer) clearTimeout(postTimer);
+    if (commentTimer) clearTimeout(commentTimer);
+    if (notifTimer) clearTimeout(notifTimer);
+    pendingPostIds.clear();
+    pendingComments.clear();
     void supabase?.removeChannel(channel);
   };
 }

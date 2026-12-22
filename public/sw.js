@@ -109,15 +109,23 @@ self.addEventListener('push', (event) => {
     title: 'Hallyu',
     body: 'New activity in your rooms',
     path: '/',
+    tag: 'hallyu-update',
   };
 
   if (event.data) {
     try {
       const parsed = event.data.json();
+      const rawPath =
+        parsed.url ||
+        (parsed.data && (parsed.data.url || parsed.data.deep_link || parsed.data.path)) ||
+        parsed.path ||
+        '/';
+      const normalizedPath = String(rawPath).replace(/^\/\(tabs\)(?=\/|$)/, '') || '/';
       payload = {
         title: parsed.title || 'Hallyu',
         body: parsed.body || 'Tap to view on Hallyu',
-        path: (parsed.data && parsed.data.path) || parsed.path || '/',
+        path: normalizedPath,
+        tag: parsed.tag ? String(parsed.tag) : 'hallyu-update',
       };
     } catch {
       payload.body = event.data.text() || payload.body;
@@ -134,7 +142,7 @@ self.addEventListener('push', (event) => {
       body: payload.body,
       icon: iconUrl,
       badge: iconUrl,
-      tag: `hallyu-${Date.now()}`,
+      tag: payload.tag,
       renotify: true,
       data: { url: targetUrl },
     }),

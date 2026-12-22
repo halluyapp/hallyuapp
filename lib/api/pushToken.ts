@@ -252,6 +252,8 @@ export async function registerPushTokenValue(
 }
 
 let nativePushMissingThisSession = false;
+let lastPushSyncAtMs = 0;
+const PUSH_SYNC_COOLDOWN_MS = 5 * 60_000;
 
 export async function registerDevicePushToken(interactive = false): Promise<boolean> {
   if (!supabase) {
@@ -259,15 +261,21 @@ export async function registerDevicePushToken(interactive = false): Promise<bool
     return false;
   }
 
+  if (!interactive && pushState.status === 'registered' && Date.now() - lastPushSyncAtMs < PUSH_SYNC_COOLDOWN_MS) {
+    return true;
+  }
+
   if (Platform.OS === 'web') {
     try {
       setPushState({ status: 'registering' });
       const webResolved = await resolveWebPushToken(interactive);
-      return await registerPushTokenValue(
+      const ok = await registerPushTokenValue(
         webResolved.token,
         webResolved.tokenType,
         webResolved.platform,
       );
+      if (ok) lastPushSyncAtMs = Date.now();
+      return ok;
     } catch (e) {
       const code = (e as Error & { code?: string })?.code;
       const msg = e instanceof Error ? e.message : String(e);
@@ -284,7 +292,12 @@ export async function registerDevicePushToken(interactive = false): Promise<bool
   }
   try {
     await ensureAndroidNotificationChannels();
-    const permission = await Notifications.getPermissionsAsync();
+    let permission = await Notifications.getPermissionsAsync();
+    if (!permission.granted && interactive && permission.canAskAgain !== false) {
+      permission = await Notifications.requestPermissionsAsync({
+        ios: { allowAlert: true, allowBadge: true, allowSound: true },
+      });
+    }
     if (!permission.granted) {
       setPushState({ status: 'permission_denied', lastError: null });
       return false;
@@ -293,7 +306,9 @@ export async function registerDevicePushToken(interactive = false): Promise<bool
     setPushState({ status: 'registering' });
     const resolved = await resolveDevicePushToken();
     nativePushMissingThisSession = false;
-    return await registerPushTokenValue(resolved.token, resolved.tokenType);
+    const ok = await registerPushTokenValue(resolved.token, resolved.tokenType);
+    if (ok) lastPushSyncAtMs = Date.now();
+    return ok;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const missingNativeCreds = /FirebaseApp|google-services|projectId|FCM/i.test(msg);

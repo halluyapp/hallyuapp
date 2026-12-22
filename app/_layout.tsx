@@ -300,8 +300,9 @@ function AccountSync() {
       if (!s.hydrated || !s.profile.id || s.profile.id === GUEST_ID) return;
       AsyncStorage.setItem(`hallyu.account.v4.${s.profile.id}`, serialisePersisted(s)).catch(() => {});
     };
-    const unsub = useHallyu.subscribe(() => {
-      if (!t) t = setTimeout(write, 2500);
+    const unsub = useHallyu.subscribe((s) => {
+      if (!s.hydrated || !s.profile.id || s.profile.id === GUEST_ID) return;
+      if (!t) t = setTimeout(write, 5000);
     });
     return () => {
       unsub();
@@ -467,12 +468,12 @@ function AccountSync() {
       }
       if (st === 'active') {
         const awayMs = backgroundedAt ? Date.now() - backgroundedAt : 0;
-        if (awayMs > 15_000) {
+        if (awayMs > 60_000) {
           setRealtimeEpoch((n) => n + 1);
         }
         if (auth.status === 'signedIn' && auth.user) {
           void registerDevicePushToken();
-          if (awayMs > 8_000) {
+          if (awayMs > 60_000) {
             const expectedUserId = auth.user.id;
             void adoptBackendState({
               getState,
@@ -485,7 +486,7 @@ function AccountSync() {
               },
               isStale: () => getState().profile.id !== expectedUserId,
             }).catch((e) => reportError('AccountSync.foreground', e));
-          } else {
+          } else if (awayMs > 8_000) {
             void adoptNotifications({
               getState,
               apply: (patch) => adoptLocal({ type: 'hydrate', state: patch }),

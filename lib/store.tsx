@@ -811,10 +811,13 @@ function startPersistence() {
     if (!s.hydrated) return;
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
+      persistTimer = null;
       AsyncStorage.setItem(STORAGE_KEY, serialise(useHallyu.getState())).catch(() => {});
-    }, 400);
+    }, 1200);
   });
 }
+
+const LEGACY_CLEANED_KEY = 'hallyu.legacyCleaned.v5';
 
 /** Hydrates once from AsyncStorage and turns on persistence. Renders children immediately (screens gate on `hydrated`). */
 export function StoreProvider({ children }: { children: React.ReactNode }) {
@@ -831,7 +834,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     }, 1200);
 
-    void AsyncStorage.multiRemove(LEGACY_STORAGE_KEYS).catch(() => {});
     AsyncStorage.getItem(STORAGE_KEY)
       .then((raw) => {
         clearTimeout(failsafe);
@@ -847,6 +849,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       .finally(() => {
         clearTimeout(failsafe);
         startPersistence();
+        // Clean legacy cache keys once after startup settles so cold boot never waits on them.
+        setTimeout(() => {
+          void AsyncStorage.getItem(LEGACY_CLEANED_KEY)
+            .then((done) => {
+              if (done === '1') return;
+              return AsyncStorage.multiRemove(LEGACY_STORAGE_KEYS)
+                .then(() => AsyncStorage.setItem(LEGACY_CLEANED_KEY, '1'));
+            })
+            .catch(() => {});
+        }, 4000);
       });
   }, []);
   return <>{children}</>;

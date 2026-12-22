@@ -36,7 +36,13 @@ config.resolver = {
         type: 'sourceFile',
       };
     }
-    if (platform !== 'web' && moduleName === 'html2canvas') {
+    if (
+      platform !== 'web' &&
+      (moduleName === 'html2canvas' ||
+        moduleName === 'firebase' ||
+        moduleName === 'firebase/app' ||
+        moduleName === 'firebase/auth')
+    ) {
       return { type: 'empty' };
     }
     return context.resolveRequest(context, moduleName, platform);

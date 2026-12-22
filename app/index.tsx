@@ -10,7 +10,7 @@ import { bootTrail, markBoot } from '../lib/boot';
 import { useAuth } from '../lib/auth';
 import { getBackendHealth, isBackendConfigured, probeBackend, type ConnectionStatus } from '../lib/api/client';
 import { useNetwork } from '../lib/hooks';
-import { GUEST_ID, useStore } from '../lib/store';
+import { GUEST_ID, useSlice } from '../lib/store';
 import { listDownloads } from '../lib/watchStore';
 
 /**
@@ -40,8 +40,8 @@ const AUTO_BAILOUT_MS = 10000;
  * the bound is generous. A probe that comes back "unavailable" is retried once before the gate
  * blocks; a timeout on a slow network must not look like a server that cannot be reached.
  */
-const GATE_PROBE_MS = 10000;
-const GATE_RETRY_DELAY_MS = 1000;
+const GATE_PROBE_MS = 8000;
+const GATE_RETRY_DELAY_MS = 800;
 
 /** The one honest line the splash shows about the backend connection. */
 function gateLine(conn: ConnectionStatus | null): string {
@@ -84,7 +84,11 @@ export default function Index() {
   const auth = useAuth();
   const router = useRouter();
   const pathname = usePathname();
-  const { state } = useStore();
+  // Targeted slices prevent background hydration patches from re-rendering the splash screen.
+  const hydrated = useSlice((s) => s.hydrated);
+  const profileId = useSlice((s) => s.profile.id);
+  const backendSyncedUserId = useSlice((s) => s.backendSyncedUserId);
+  const onboardingDone = useSlice((s) => s.onboarding.done);
   // expo-router requires the root navigator to be registered before ANY router.replace/push —
   // navigating earlier throws "Attempted to navigate before mounting the Root Layout component".
   const navReady = useRootNavigationState()?.key != null;
@@ -93,23 +97,26 @@ export default function Index() {
   const isEntryPath = !pathname || pathname === '/' || pathname === '/index';
   const [syncTimedOut, setSyncTimedOut] = useState(false);
 
+  // Returning members with a cached profile snapshot on disk jump straight in while live sync
+  // refreshes in the background; only fresh account switches wait (bounded to 1.8s).
+  const hasCachedAccount = auth.status === 'signedIn' && profileId === auth.user?.id;
   useEffect(() => {
     setSyncTimedOut(false);
-    if (auth.status !== 'signedIn' || !configured) return;
-    if (state.backendSyncedUserId === auth.user?.id) return;
-    const t = setTimeout(() => setSyncTimedOut(true), 3500);
+    if (auth.status !== 'signedIn' || !configured || hasCachedAccount) return;
+    if (backendSyncedUserId === auth.user?.id) return;
+    const t = setTimeout(() => setSyncTimedOut(true), 1800);
     return () => clearTimeout(t);
-  }, [auth.status, auth.user?.id, configured, state.backendSyncedUserId]);
+  }, [auth.status, auth.user?.id, configured, hasCachedAccount, backendSyncedUserId]);
 
   const accountAligned =
     auth.status === 'signedIn'
-      ? state.profile.id === auth.user?.id && (!configured || state.backendSyncedUserId === auth.user?.id || syncTimedOut)
+      ? hasCachedAccount || (profileId === auth.user?.id && (!configured || backendSyncedUserId === auth.user?.id || syncTimedOut))
       : auth.status === 'guest'
-        ? state.profile.id === GUEST_ID
+        ? profileId === GUEST_ID
         : true;
-  const coreReady = auth.status !== 'loading' && state.hydrated && accountAligned;
-  // The connection gate: with a backend configured, cold start waits for the bounded probe —
-  // never longer than the bailout window — and publishes the true state via BackendHealth.
+  const coreReady = auth.status !== 'loading' && hydrated && accountAligned;
+  // The connection gate: with a backend configured, cold start runs the bounded probe immediately
+  // in parallel with hydration — never sequentially after it.
   const [conn, setConn] = useState<ConnectionStatus | null>(configured ? null : 'misconfigured');
   // A configured build opens the app only on a proven RPC. An unconfigured build has no backend to
   // prove, so it resolves immediately to the local-mode path.
@@ -127,12 +134,14 @@ export default function Index() {
   const [attempt, setAttempt] = useState(0);
   const [downloadCount, setDownloadCount] = useState<number>(0);
 
+  // Only inspect local downloads when offline (keeps happy-path cold start off the disk bridge).
   useEffect(() => {
+    if (conn !== 'offline') return;
     void listDownloads().then((d) => setDownloadCount(d.length)).catch(() => {});
-  }, []);
+  }, [conn]);
 
   useEffect(() => {
-    if (!coreReady || !isBackendConfigured()) return;
+    if (!isBackendConfigured()) return;
     let cancelled = false;
     markBoot('gate:probe');
     const settle = async () => {
@@ -150,7 +159,7 @@ export default function Index() {
     return () => {
       cancelled = true;
     };
-  }, [coreReady, online, attempt]);
+  }, [online, attempt]);
 
   // Web: an unreachable backend goes to the public landing page rather than an unavailable wall. The
   // landing page (sign in, create account, browse as a guest, install the app) needs no backend.
@@ -175,7 +184,7 @@ export default function Index() {
     markBoot('index:offline-continue');
     if (!hasNavigated.current && navReady) {
       hasNavigated.current = true;
-      const dest = auth.status === 'signedIn' && !state.onboarding.done ? '/(onboarding)/fandoms' : '/(tabs)';
+      const dest = auth.status === 'signedIn' && !onboardingDone ? '/(onboarding)/fandoms' : '/(tabs)';
       router.replace(dest as never);
     }
   };
@@ -213,10 +222,10 @@ export default function Index() {
       return;
     }
 
-    const dest = auth.status === 'signedOut' ? '/(auth)/welcome' : auth.status === 'recovery' ? '/(auth)/recover' : auth.status === 'signedIn' && !state.onboarding.done ? '/(onboarding)/fandoms' : '/(tabs)';
-    markBoot(`index:redirect${auth.status === 'signedOut' || (auth.status === 'signedIn' && !state.onboarding.done) ? '' : ':tabs'} ${dest}`);
+    const dest = auth.status === 'signedOut' ? '/(auth)/welcome' : auth.status === 'recovery' ? '/(auth)/recover' : auth.status === 'signedIn' && !onboardingDone ? '/(onboarding)/fandoms' : '/(tabs)';
+    markBoot(`index:redirect${auth.status === 'signedOut' || (auth.status === 'signedIn' && !onboardingDone) ? '' : ':tabs'} ${dest}`);
     router.replace(dest as never);
-  }, [ready, navReady, isEntryPath, pathname, auth.status, state.onboarding.done, router]);
+  }, [ready, navReady, isEntryPath, pathname, auth.status, onboardingDone, router]);
 
   // Auto-bailout failsafe: if readiness never arrives, force navigation to welcome.
   //
