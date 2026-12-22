@@ -464,6 +464,17 @@ export function extractStoragePathFromUrl(url?: string | null): string | null {
 }
 
 /**
+ * expo-image source with a stable disk-cache key. Signed URLs carry a fresh token every time they are
+ * minted, so keying the cache by URL re-downloads every photo after each app restart — slow on weak
+ * connections and blank when offline. Keying by the storage path lets a photo seen once show
+ * instantly from disk afterwards, whatever its current signature.
+ */
+export function stableImageSource(uri: string): { uri: string; cacheKey?: string } {
+  const path = extractStoragePathFromUrl(uri);
+  return path && path !== uri ? { uri, cacheKey: `media:${path}` } : { uri };
+}
+
+/**
  * Pure, testable signed-URL resolver with 1 bounded automatic retry on transient failure and zero
  * public-URL fallback for private media paths.
  */

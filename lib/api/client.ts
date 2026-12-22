@@ -38,6 +38,29 @@ let tokenGeneration = 0;
 let rorkTokenRefresher: (() => Promise<string | null>) | null = null;
 let refreshPromise: Promise<string | null> | null = null;
 
+/**
+ * Database reads and RPCs get a hard deadline. Without one, a request on a weak or dropped
+ * connection hangs until the OS gives up (a minute or more), which leaves spinners stuck and taps
+ * that seem to do nothing. Only PostgREST calls (/rest/v1/) are bounded: storage uploads, Edge
+ * Functions (Nari streams) and auth keep their own timing. A caller-supplied signal wins.
+ */
+const REST_READ_TIMEOUT_MS = 15_000;
+const REST_WRITE_TIMEOUT_MS = 30_000;
+
+function withRestTimeout(input: RequestInfo | URL, init: RequestInit | undefined, method: string): RequestInit | undefined {
+  if (init?.signal) return init;
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
+  if (!url || !url.includes('/rest/v1/')) return init;
+  if (typeof AbortController === 'undefined') return init;
+  const controller = new AbortController();
+  const ms = ['GET', 'HEAD', 'OPTIONS'].includes(method) ? REST_READ_TIMEOUT_MS : REST_WRITE_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${ms / 1000}s`)), ms);
+  // The caller clears the timer once the response arrives so it never fires into a finished request.
+  const cleared = { ...init, signal: controller.signal };
+  (cleared as RequestInit & { __hallyuTimer?: ReturnType<typeof setTimeout> }).__hallyuTimer = timer;
+  return cleared;
+}
+
 const client: SupabaseClient | null =
   backendConfigured && SUPABASE_URL && SUPABASE_ANON_KEY
     ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -55,7 +78,14 @@ const client: SupabaseClient | null =
           // posts, reactions, uploads, or other writes when the server accepted the first request.
           fetch: async (input, init) => {
             const method = (init?.method ?? (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')).toUpperCase();
-            const response = await fetch(input, init);
+            init = withRestTimeout(input, init, method);
+            const timer = (init as (RequestInit & { __hallyuTimer?: ReturnType<typeof setTimeout> }) | undefined)?.__hallyuTimer;
+            let response: Response;
+            try {
+              response = await fetch(input, init);
+            } finally {
+              if (timer) clearTimeout(timer);
+            }
             if (response.status !== 401 || !['GET', 'HEAD', 'OPTIONS'].includes(method) || !getBackendAccessToken()) {
               return response;
             }

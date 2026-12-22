@@ -675,6 +675,11 @@ const PERSISTED_KEYS: (keyof AppState)[] = [
   'seen',
 ];
 
+/** The trimmed persisted payload (freshest posts/comments only) — shared by the per-account snapshot. */
+export function serialisePersisted(s: AppState): string {
+  return serialise(s);
+}
+
 function serialise(s: AppState): string {
   const out: Record<string, unknown> = {};
   for (const k of PERSISTED_KEYS) out[k] = s[k];

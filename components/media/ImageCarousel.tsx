@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, NativeScrollEvent, NativeSyntheticEvent, Pressable, StyleSheet, View } from 'react-native';
 import { colors, radius, space } from '../../constants/theme';
 import { normalizeMediaUrl } from '../../lib/api/client';
-import { refreshSignedUrl } from '../../lib/api/media';
+import { refreshSignedUrl, stableImageSource } from '../../lib/api/media';
 import { Text } from '../ui/Text';
 
 type Img = string | number;
@@ -104,7 +104,7 @@ function SlideImage({
 
   return (
     <Image
-      source={{ uri: liveUri }}
+      source={stableImageSource(liveUri)}
       style={{ width, height, backgroundColor: colors.surface2 }}
       contentFit="cover"
       transition={200}

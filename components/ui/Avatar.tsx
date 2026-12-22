@@ -3,7 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { StyleProp, View, ViewStyle } from 'react-native';
 import { colors, fonts, sizes } from '../../constants/theme';
 import { normalizeMediaUrl } from '../../lib/api/client';
-import { refreshSignedUrl } from '../../lib/api/media';
+import { refreshSignedUrl, stableImageSource } from '../../lib/api/media';
 import { initials } from '../../lib/format';
 import { Text } from './Text';
 
@@ -76,7 +76,7 @@ export function Avatar({ uri, avatarPath, name, size = 'md', ring, style }: Avat
     >
       {liveUri && !failed ? (
         <Image
-          source={{ uri: liveUri }}
+          source={stableImageSource(liveUri)}
           style={{ width: px, height: px }}
           contentFit="cover"
           transition={160}

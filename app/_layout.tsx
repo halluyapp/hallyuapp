@@ -48,7 +48,19 @@ import {
   readNotifiedEpisodeKeys,
 } from '../lib/episodeNotifications';
 import { setDownloadScope } from '../lib/media';
-import { freshMemberState, getState, GUEST_ID, guestState, sanitizePersistedState, StoreProvider, useHallyu, useSlice, useStore } from '../lib/store';
+import {
+  dispatch as storeDispatch,
+  freshMemberState,
+  getState,
+  GUEST_ID,
+  guestState,
+  reset as storeReset,
+  sanitizePersistedState,
+  serialisePersisted,
+  StoreProvider,
+  useHallyu,
+  useSlice,
+} from '../lib/store';
 import {
   adoptBackendState,
   adoptLocal,
@@ -257,7 +269,15 @@ export default function RootLayout() {
  */
 function AccountSync() {
   const auth = useAuth();
-  const { state, reset, dispatch } = useStore();
+  // Subscribe only to the fields this component reacts to. Reading the whole store here re-rendered
+  // the root sync component on every single change (every tap, reaction, scroll-loaded page).
+  const hydrated = useSlice((s) => s.hydrated);
+  const profileId = useSlice((s) => s.profile.id);
+  const reduceMotion = useSlice((s) => s.prefs.reduceMotion);
+  const trueBlack = useSlice((s) => s.prefs.trueBlack);
+  const autoUpdate = useSlice((s) => s.prefs.autoUpdate);
+  const state = { hydrated, profile: { id: profileId }, prefs: { reduceMotion, trueBlack, autoUpdate } };
+  const { reset, dispatch } = { reset: storeReset, dispatch: storeDispatch };
   // `applied` = the account whose sync has COMPLETED (not merely started). `inFlight` = the account
   // currently syncing (prevents re-entrancy while the first sync is still running). `gen` is bumped on
   // every identity change (sign-in, sign-out, account switch) so any in-flight continuation from a
@@ -268,14 +288,29 @@ function AccountSync() {
 
   // Save per-account state snapshot so signing out and back in (or reloading) never loses
   // onboarding completion, watchlist progress, follows, saves, posts, or profile edits.
+  // Previously this serialised the ENTIRE store (every imported title, every post) 200ms after every
+  // change, on the JS thread, on top of the store's own persistence — the main cause of taps feeling
+  // ignored. Now it writes the same trimmed payload the store persists, at most every 2.5s, outside
+  // React's render cycle.
   useEffect(() => {
-    if (!state.hydrated || !state.profile.id || state.profile.id === GUEST_ID) return;
-    const id = state.profile.id;
-    const t = setTimeout(() => {
-      AsyncStorage.setItem(`hallyu.account.v4.${id}`, JSON.stringify({ ...state, backendSyncedUserId: null })).catch(() => {});
-    }, 200);
-    return () => clearTimeout(t);
-  }, [state]);
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const write = () => {
+      t = null;
+      const s = getState();
+      if (!s.hydrated || !s.profile.id || s.profile.id === GUEST_ID) return;
+      AsyncStorage.setItem(`hallyu.account.v4.${s.profile.id}`, serialisePersisted(s)).catch(() => {});
+    };
+    const unsub = useHallyu.subscribe(() => {
+      if (!t) t = setTimeout(write, 2500);
+    });
+    return () => {
+      unsub();
+      if (t) {
+        clearTimeout(t);
+        write();
+      }
+    };
+  }, []);
 
   // Guests and signed-out visitors browse the public world with no personal layer. Device-only
   // prefs (reduceMotion / trueBlack) are the viewer's, not the account's — carry them over.
@@ -291,7 +326,7 @@ function AccountSync() {
       if ((auth.status === 'guest' || auth.status === 'signedOut') && state.profile.id !== GUEST_ID) {
         const prevId = state.profile.id;
         if (prevId) {
-          AsyncStorage.setItem(`hallyu.account.v4.${prevId}`, JSON.stringify({ ...getState(), backendSyncedUserId: null })).catch(() => {});
+          AsyncStorage.setItem(`hallyu.account.v4.${prevId}`, serialisePersisted(getState())).catch(() => {});
         }
         const device = { reduceMotion: state.prefs.reduceMotion, trueBlack: state.prefs.trueBlack, autoUpdate: state.prefs.autoUpdate };
         setDownloadScope(null);
