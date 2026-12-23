@@ -60,6 +60,9 @@ if (fs.existsSync(gradlePropsPath)) {
   for (const [key, value] of [
     ['android.enableProguardInReleaseBuilds', 'true'],
     ['android.enableShrinkResourcesInReleaseBuilds', 'true'],
+    // Firebase (google-services) grows the dependency graph; the Expo default 2 GB heap ran out
+    // in :app:collectReleaseDependencies. GitHub's ubuntu runners have 16 GB, so give Gradle 6 GB.
+    ['org.gradle.jvmargs', '-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8'],
   ]) {
     const re = new RegExp(`^${key.replace(/\./g, '\\.')}=.*$`, 'm');
     props = re.test(props) ? props.replace(re, `${key}=${value}`) : `${props.trimEnd()}\n${key}=${value}\n`;
@@ -151,3 +154,4 @@ injectNativeDownloaderModule(path.resolve('android'));
 console.log(
   `Configured permanent PKCS12 v1+v2+v3 signing + useLegacyPackaging=true + HallyuApkInstaller + ARM ABI splits + Universal (${appVersion}, base ${baseVersionCode}).`,
 );
+
