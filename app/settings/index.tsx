@@ -109,11 +109,11 @@ export default function Settings() {
             />
             <SettingsRow
               icon="videocam-outline"
-              label="Video Creator Pass"
+              label="Video & Shorts Posting"
               detail={
                 isStaff
-                  ? 'Active · 10 GB/mo creator allowance'
-                  : 'Publish vertical Shorts & HD clips to the social feed'
+                  ? 'Active · 10 GB/mo staff allowance'
+                  : 'Enabled for everyone · 500 MB/mo allowance'
               }
               onPress={() => setCreatorSheet(true)}
             />

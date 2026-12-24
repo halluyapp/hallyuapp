@@ -107,11 +107,11 @@ export function VideoAccessSheet({
     <Sheet
       visible={visible}
       onClose={onClose}
-      title={status?.allowed ? 'Creator Video Pass Active' : 'Publish Shorts & Video Clips'}
+      title={status?.allowed ? 'Video & Shorts Enabled' : 'Video Upload Status'}
       subtitle={
         status?.allowed
-          ? `@${me.handle} · verified video creator quota`
-          : 'Creator approval keeps Hallyu fast, crisp, and piracy-free'
+          ? `@${me.handle} · open to every member`
+          : 'Review or appeal video upload status for your account'
       }
     >
       <View style={{ gap: space.x4 }}>
@@ -127,7 +127,7 @@ export function VideoAccessSheet({
           <View style={styles.heroHeader}>
             <View style={styles.badgeIcon}>
               <Ionicons
-                name={status?.allowed ? 'videocam' : 'sparkles'}
+                name={status?.allowed ? 'videocam' : 'shield-outline'}
                 size={20}
                 color={colors.onAccent}
               />
@@ -135,15 +135,15 @@ export function VideoAccessSheet({
             <View style={{ flex: 1 }}>
               <Text variant="titleSmall">
                 {status?.allowed
-                  ? 'You can upload Shorts & HD post clips'
+                  ? 'No approval needed — post anytime'
                   : status?.status === 'pending'
-                    ? 'Your request is in review'
-                    : 'Request Hallyu Creator Access'}
+                    ? 'Your review request is pending'
+                    : 'Video uploads are paused'}
               </Text>
               <Text variant="caption" tone="secondary" style={{ marginTop: 2 }}>
                 {status?.allowed
                   ? `${formatBytes(status.usedThisMonth)} used of ${formatBytes(status.monthlyBudget)} monthly allowance`
-                  : 'Vertical Shorts (3–60s) · Timeline clips up to 2:20 · Auto cover watermark'}
+                  : 'Vertical Shorts (3–60s) · Timeline clips up to 2:20 · 100 MB max per file'}
               </Text>
             </View>
           </View>
@@ -168,7 +168,7 @@ export function VideoAccessSheet({
             <Text variant="bodySmall" tone="secondary" style={{ marginTop: space.x1 }}>
               {status.requestNote
                 ? `Your note: "${status.requestNote}"`
-                : 'Our moderation team reviews creator requests daily and sends an instant notification once approved.'}
+                : 'Our moderation team reviews video access requests daily and sends an instant notification once updated.'}
             </Text>
             <View style={{ marginTop: space.x3 }}>
               <Button label="Got it" variant="secondary" onPress={onClose} block />
@@ -180,13 +180,13 @@ export function VideoAccessSheet({
               <View style={styles.perkRow}>
                 <Ionicons name="film-outline" size={18} color={colors.accentText} />
                 <Text variant="bodySmall" tone="secondary" style={{ flex: 1 }}>
-                  Share fan edits, scene reactions, trailer breakdowns, and OST moments.
+                  Video & Shorts posting is open to everyone. If your uploads were paused, send a quick note below.
                 </Text>
               </View>
               <View style={styles.perkRow}>
                 <Ionicons name="shield-checkmark-outline" size={18} color={colors.accentText} />
                 <Text variant="bodySmall" tone="secondary" style={{ flex: 1 }}>
-                  Automatic episode spoiler shields keep fellow viewers safe.
+                  Monthly allowances keep Hallyu fast, crisp, and free for the whole community.
                 </Text>
               </View>
             </View>
@@ -200,8 +200,8 @@ export function VideoAccessSheet({
             ) : null}
 
             <TextField
-              label="What kind of edits or clips do you want to share? (optional)"
-              placeholder="e.g. K-Drama scene reactions, anime AMVs, episode recaps..."
+              label="Note for moderators (optional)"
+              placeholder="e.g. Requesting video uploads to be restored..."
               value={note}
               onChangeText={(t) => setNote(t.slice(0, 300))}
               multiline
@@ -210,7 +210,7 @@ export function VideoAccessSheet({
             />
 
             <Button
-              label={submitting ? 'Sending request…' : 'Request Video Creator Access'}
+              label={submitting ? 'Sending request…' : 'Request Video Review'}
               icon="videocam-outline"
               onPress={submitRequest}
               loading={submitting}

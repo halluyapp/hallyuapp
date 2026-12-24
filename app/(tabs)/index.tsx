@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -12,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { FeedViewportProvider, useViewabilityTracker } from '../../components/media/FeedViewport';
+import { FirstPostBanner } from '../../components/feed/FirstPostBanner';
 import { PostCard } from '../../components/feed/PostCard';
 import { ShortsRail } from '../../components/feed/ShortCard';
 import { useTabBarMotion } from '../../components/navigation/TabBarMotion';
@@ -35,11 +37,14 @@ import { Snowfall } from '../../components/seasonal/Snowfall';
 import { colors, fonts, radius, sizes, space } from '../../constants/theme';
 import { reportError } from '../../lib/analytics';
 import { feedPageSize, listWindow } from '../../lib/deviceTier';
+import { supabase } from '../../lib/api/client';
 import { fetchConversations, fetchHallyuEvents, type HallyuLiveEvent, subscribeDirectMessages } from '../../lib/api/features';
 import { fetchHomeDiscovery } from '../../lib/api/homeDiscovery';
+import { isUuid } from '../../lib/api/social';
 import { useAuth } from '../../lib/auth';
 import { catalog } from '../../lib/catalog';
 import { FANDOMS, fandomById, isFandomId } from '../../lib/fandoms';
+import { firstPostBannerDismissKey, shouldShowFirstPostBanner } from '../../lib/firstPostBanner';
 import { haptic, useApp, useBackendHealth, useLayout, useLoad, useReduceMotion } from '../../lib/hooks';
 import { feedSnapshotEqual, type FeedSnapshotItem } from '../../lib/feedSnapshot';
 import { useI18n } from '../../lib/i18n';
@@ -68,7 +73,8 @@ type Row =
   | { key: string; kind: 'shorts' }
   | { key: string; kind: 'people' }
   | { key: string; kind: 'discussions' }
-  | { key: string; kind: 'guest' };
+  | { key: string; kind: 'guest' }
+  | { key: string; kind: 'firstPost' };
 
 type FeedItem = FeedSnapshotItem<Post>;
 
@@ -110,7 +116,8 @@ function Home() {
   const { t } = useI18n();
   const [unreadDmCount, setUnreadDmCount] = useState(0);
   const [featuredEvent, setFeaturedEvent] = useState<HallyuLiveEvent | null>(null);
-  const { state, dispatch, getDrama } = useApp();
+  const { state, dispatch, getDrama, me } = useApp();
+  const [firstPostDismissed, setFirstPostDismissed] = useState(true);
   const [tab, setTab] = useState<'forYou' | 'following'>('forYou');
   const [feedFilter, setFeedFilter] = useState<HomeFeedFilterKey>('all');
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
@@ -143,6 +150,81 @@ function Home() {
   const padding = useListPadding();
   const column = useColumn(FEED_MAX);
   const guest = auth.status !== 'signedIn';
+
+  const [serverPostCount, setServerPostCount] = useState<number | null>(null);
+  const [postCountChecked, setPostCountChecked] = useState(false);
+
+  useEffect(() => {
+    if (guest || !me.id) {
+      setFirstPostDismissed(true);
+      setServerPostCount(null);
+      setPostCountChecked(false);
+      return;
+    }
+    let alive = true;
+    void AsyncStorage.getItem(firstPostBannerDismissKey(me.id))
+      .then((val) => {
+        if (alive) setFirstPostDismissed(val === '1');
+      })
+      .catch(() => {
+        if (alive) setFirstPostDismissed(false);
+      });
+    if (!supabase || !isUuid(me.id)) {
+      setServerPostCount(0);
+      setPostCountChecked(true);
+    } else {
+      void Promise.resolve(
+        supabase
+          .from('posts')
+          .select('id', { count: 'exact', head: true })
+          .eq('author_id', me.id)
+          .eq('state', 'active'),
+      )
+        .then(({ count, error }) => {
+          if (!alive) return;
+          if (!error && typeof count === 'number') {
+            setServerPostCount(count);
+          } else {
+            // If we cannot confirm their server post count, avoid showing a stale prompt.
+            setServerPostCount(null);
+          }
+          setPostCountChecked(true);
+        })
+        .catch(() => {
+          if (!alive) return;
+          setServerPostCount(null);
+          setPostCountChecked(true);
+        });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [guest, me.id]);
+
+  const dismissFirstPostBanner = useCallback(() => {
+    setFirstPostDismissed(true);
+    if (me.id) {
+      void AsyncStorage.setItem(firstPostBannerDismissKey(me.id), '1').catch(() => {});
+    }
+  }, [me.id]);
+
+  const hasLocalPost = useMemo(
+    () => !!me.id && state.posts.some((p) => p.authorId === me.id),
+    [me.id, state.posts],
+  );
+  const showFirstPostBanner = useMemo(
+    () =>
+      serverPostCount !== null &&
+      shouldShowFirstPostBanner({
+        signedIn: !guest,
+        hydrated: state.hydrated && postCountChecked,
+        userId: me.id,
+        postCount: serverPostCount,
+        hasLocalPost,
+        dismissed: firstPostDismissed,
+      }),
+    [guest, state.hydrated, postCountChecked, me.id, serverPostCount, hasLocalPost, firstPostDismissed],
+  );
 
   // Interaction gate defers background catalog/event enrichment so cold boot stays instant.
   const { ready: deferred, capture } = useInteractionGate();
@@ -340,6 +422,7 @@ function Home() {
   const rows = useMemo<Row[]>(() => {
     const out: Row[] = [];
     if (guest) out.push({ key: 'guest', kind: 'guest' });
+    else if (showFirstPostBanner) out.push({ key: 'firstPost', kind: 'firstPost' });
     const modules = tab === 'forYou' && feedFilter === 'all';
     feed.slice(0, page * PAGE).forEach((r, i) => {
       out.push({ key: r.post.id, kind: 'post', post: r.post, reason: r.reason });
@@ -353,7 +436,7 @@ function Home() {
       out.push({ key: 'people', kind: 'people' });
     }
     return out;
-  }, [feed, page, guest, tab, feedFilter, shortList.length, people.length, discussions.length]);
+  }, [feed, page, guest, showFirstPostBanner, tab, feedFilter, shortList.length, people.length, discussions.length]);
 
   const onRefresh = useCallback(async () => {
     if (!(await pull())) return;
@@ -417,6 +500,14 @@ function Home() {
               </View>
             </View>
           );
+        case 'firstPost':
+          return (
+            <FirstPostBanner
+              onCreatePost={() => router.push('/create/post')}
+              onCreateShort={() => router.push('/create/short')}
+              onDismiss={dismissFirstPostBanner}
+            />
+          );
         case 'shorts':
           return (
             <View style={styles.socialInsertCard}>
@@ -466,7 +557,7 @@ function Home() {
           );
       }
     },
-    [router, shortList, people, discussions],
+    [router, shortList, people, discussions, dismissFirstPostBanner],
   );
 
   const header = (

@@ -5,13 +5,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Animated, Easing, FlatList, PanResponder, Pressable, StatusBar, StyleSheet, TextInput, useWindowDimensions, View, ViewToken } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CrossPlatformVideo, type CrossPlatformVideoHandle, VideoResizeMode } from '../components/media/CrossPlatformVideo';
-import { hasModeratorAccess } from '../lib/roles';
 import { formatClock } from '../lib/watchRules';
 import { ShareCardModal } from '../components/share/ShareCardModal';
 import { PostSnapshotSheet } from '../components/share/PostSnapshotSheet';
-import { VideoAccessSheet } from '../components/video/VideoAccessSheet';
 import { normalizeMediaUrl } from '../lib/api/client';
-import { fetchVideoAccessStatus, type VideoAccessStatus } from '../lib/api/features';
 import { refreshSignedUrl } from '../lib/api/media';
 import { commentsFor } from '../lib/selectors';
 import { ReactionButton } from '../components/feed/Reactions';
@@ -26,7 +23,6 @@ import { Text } from '../components/ui/Text';
 import { useToast } from '../components/ui/Toast';
 import { colors, radius, space } from '../constants/theme';
 import { compact } from '../lib/format';
-import { reportError } from '../lib/analytics';
 import { haptic, useApp, useReduceMotion, useRequireMember } from '../lib/hooks';
 import { emptyReactions, Post } from '../lib/model';
 import { uid } from '../lib/store';
@@ -42,10 +38,8 @@ export default function Shorts() {
   const insets = useSafeAreaInsets();
   const { height, width } = useWindowDimensions();
   const params = useLocalSearchParams<{ id?: string; dramaId?: string }>();
-  const { state, me } = useApp();
+  const { state } = useApp();
   const require = useRequireMember();
-  const toast = useToast();
-  const isStaff = hasModeratorAccess(me.role);
   const reduce = useReduceMotion(state.prefs.reduceMotion);
   const all = useMemo(() => selectShorts(state), [state]);
   const list = useMemo(() => {
@@ -57,8 +51,6 @@ export default function Shorts() {
   const [active, setActive] = useState(0);
   const [muted, setMuted] = useState(false);
   const [paused, setPaused] = useState(reduce || state.prefs.autoplay === 'never');
-  const [accessSheet, setAccessSheet] = useState(false);
-  const [accessStatus, setAccessStatus] = useState<VideoAccessStatus | null>(null);
   const itemH = height;
 
   const onViewable = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
@@ -82,34 +74,10 @@ export default function Shorts() {
           body={params.dramaId ? 'Nobody has cut a short for this drama. Yours could be the first.' : 'Shorts from people and dramas you follow will show up here.'}
           actionLabel="Make a short"
           onAction={() =>
-            require('post a Short', async () => {
-              if (isStaff) {
-                router.replace({ pathname: '/create/[type]', params: { type: 'short', ...(params.dramaId ? { dramaId: params.dramaId } : {}) } });
-                return;
-              }
-              try {
-                const access = await fetchVideoAccessStatus();
-                if (access.allowed) {
-                  router.replace({ pathname: '/create/[type]', params: { type: 'short', ...(params.dramaId ? { dramaId: params.dramaId } : {}) } });
-                } else {
-                  setAccessStatus(access);
-                  setAccessSheet(true);
-                }
-              } catch (err) {
-                reportError('shorts.videoAccess', err);
-                toast.show({
-                  message: 'Could not verify creator video access — check your connection and try again.',
-                  tone: 'danger',
-                });
-              }
+            require('post a Short', () => {
+              router.replace({ pathname: '/create/[type]', params: { type: 'short', ...(params.dramaId ? { dramaId: params.dramaId } : {}) } });
             })
           }
-        />
-        <VideoAccessSheet
-          visible={accessSheet}
-          onClose={() => setAccessSheet(false)}
-          initialStatus={accessStatus}
-          onStatusChange={setAccessStatus}
         />
       </View>
     );
@@ -161,12 +129,6 @@ export default function Shorts() {
           <IconButton icon={muted ? 'volume-mute' : 'volume-high'} label={muted ? 'Unmute' : 'Mute'} onPress={() => setMuted((m) => !m)} tone="onMedia" />
         </View>
       </View>
-      <VideoAccessSheet
-        visible={accessSheet}
-        onClose={() => setAccessSheet(false)}
-        initialStatus={accessStatus}
-        onStatusChange={setAccessStatus}
-      />
     </View>
   );
 }

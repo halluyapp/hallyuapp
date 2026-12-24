@@ -692,3 +692,46 @@ export async function adminListAuditLog(
     targetName: r.target_name ? String(r.target_name) : null,
   }));
 }
+
+export interface AdminMemberEmailRow {
+  id: string;
+  email: string;
+  handle: string | null;
+  displayName: string | null;
+  createdAt: string;
+}
+
+/**
+ * Fetch all real member email addresses from `auth.users` via the admin-only
+ * `admin_list_member_emails()` RPC. (`admin_search_users` intentionally returns
+ * `email: null` since migration 62 so moderators cannot read member emails.)
+ */
+export async function adminListMemberEmails(): Promise<AdminMemberEmailRow[]> {
+  if (!supabase || !(await ensureBackendSessionToken())) {
+    throw new Error('Admin sign-in is required to load member emails.');
+  }
+  const { data, error } = await supabase.rpc('admin_list_member_emails');
+  if (error) {
+    const code = (error as { code?: string }).code ?? '';
+    const msg = error.message ?? '';
+    if (
+      code === 'PGRST202' ||
+      code === '42883' ||
+      /admin_list_member_emails/i.test(msg) && /not find|does not exist/i.test(msg)
+    ) {
+      throw new Error('MIGRATION_REQUIRED:admin_list_member_emails');
+    }
+    throw new Error(msg || 'Could not load member emails.');
+  }
+  const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
+  return rows
+    .filter((r) => typeof r.email === 'string' && r.email.trim().length > 0)
+    .map((r) => ({
+      id: String(r.id ?? ''),
+      email: String(r.email).trim().toLowerCase(),
+      handle: r.handle ? String(r.handle) : null,
+      displayName: r.display_name ? String(r.display_name) : null,
+      createdAt: String(r.created_at ?? ''),
+    }));
+}
+

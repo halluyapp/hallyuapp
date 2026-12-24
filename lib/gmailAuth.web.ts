@@ -21,6 +21,7 @@ const provider = new GoogleAuthProvider();
 for (const scope of PROMO_EMAIL_SCOPES) {
   provider.addScope(scope);
 }
+provider.setCustomParameters({ prompt: 'select_account' });
 
 // Keep the OAuth access token strictly in memory — never persist to Web Storage or AsyncStorage.
 let isSigningIn = false;
@@ -46,7 +47,7 @@ export function initGmailAuth(
         cachedAccessToken = null;
         onAuthFailure?.();
       }
-    } else {
+    } else if (!isSigningIn) {
       cachedAccessToken = null;
       onAuthFailure?.();
     }
@@ -57,12 +58,17 @@ export async function signInWithGmail(): Promise<{
   user: GmailAuthUser;
   accessToken: string;
 } | null> {
+  if (typeof window === 'undefined') {
+    throw new Error('Google sign-in is only available in a web browser.');
+  }
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('Could not obtain Gmail send permission from Google.');
+      throw new Error(
+        'Google signed you in, but did not return a Gmail send token. Please accept the Gmail send permission box when prompted.',
+      );
     }
     cachedAccessToken = credential.accessToken;
     return { user: mapUser(result.user), accessToken: cachedAccessToken };

@@ -5,6 +5,7 @@ import {
   buildPromoEmailHtml,
   chunkRecipients,
   encodeMimeSubject,
+  formatGmailAuthError,
   isRealMemberEmail,
   parseRecipientEmails,
   PROMO_APK_URL,
@@ -98,4 +99,18 @@ test('buildMimeRawEmail builds valid base64url RFC 2822 HTML message with BCC', 
   assert.match(decoded, /\r\nContent-Type: text\/html; charset=UTF-8\r\n/);
   assert.ok(decoded.includes(PROMO_WHATSAPP_URL));
   assert.ok(decoded.includes('Welcome to Hallyu'));
+});
+
+test('formatGmailAuthError reports real error codes honestly', () => {
+  const unauth = formatGmailAuthError({ code: 'auth/unauthorized-domain' }, 'hallyuapp.vercel.app');
+  assert.ok(unauth.includes('hallyuapp.vercel.app'));
+  assert.ok(unauth.includes('auth/unauthorized-domain'));
+  assert.ok(unauth.includes('Zero Sign-In'));
+
+  const blocked = formatGmailAuthError({ code: 'auth/popup-blocked' }, 'hallyuapp.vercel.app');
+  assert.ok(blocked.includes('auth/popup-blocked'));
+
+  const unknown = formatGmailAuthError({ code: 'auth/custom-err', message: 'Boom' });
+  assert.ok(unknown.includes('auth/custom-err'));
+  assert.ok(unknown.includes('Boom'));
 });

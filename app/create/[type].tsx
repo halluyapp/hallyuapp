@@ -197,9 +197,6 @@ export default function Composer() {
       .then((s) => {
         if (!alive) return;
         setVideoAccess(s);
-        if (type === 'short' && !s.allowed && !editing) {
-          setVideoAccessOpen(true);
-        }
       })
       .catch((err) => {
         if (!alive) return;
@@ -208,7 +205,7 @@ export default function Composer() {
     return () => {
       alive = false;
     };
-  }, [auth.status, type, editing, isStaff, me.role]);
+  }, [auth.status, editing, isStaff, me.role]);
   /**
    * What the publish is doing right now. A spinner on the Post button was the whole story before:
    * a 45MB clip took minutes and the screen looked frozen. Every entry here is a step that really
@@ -338,24 +335,9 @@ export default function Composer() {
     if (auth.status !== 'signedIn') {
       return router.push({ pathname: '/(auth)/gate', params: { reason: 'publish videos & Shorts' } });
     }
-    if (!isStaff) {
-      let access = videoAccess;
-      if (!access) {
-        try {
-          access = await fetchVideoAccessStatus();
-          setVideoAccess(access);
-        } catch (err) {
-          reportError('composer.pickVideoAccess', err);
-          return toast.show({
-            message: 'Could not verify creator video access — check your connection and try again.',
-            tone: 'danger',
-          });
-        }
-      }
-      if (!access.allowed) {
-        setVideoAccessOpen(true);
-        return;
-      }
+    if (!isStaff && videoAccess && !videoAccess.allowed && videoAccess.status !== 'signed_out') {
+      setVideoAccessOpen(true);
+      return;
     }
     if (!(await videoUploadsAvailable()))
       return toast.show({ message: 'Video uploads aren’t available right now — the backend has no media bucket.', tone: 'danger' });

@@ -110,6 +110,44 @@ export function chunkRecipients(
 }
 
 /**
+ * Translate Firebase/Google OAuth error codes into honest, actionable messages
+ * instead of blaming pop-up blockers for unrelated errors like unauthorized domains.
+ */
+export function formatGmailAuthError(err: unknown, currentHost?: string): string {
+  const host = currentHost || 'this site';
+  const obj =
+    typeof err === 'object' && err !== null
+      ? (err as { code?: unknown; message?: unknown })
+      : null;
+  const code = typeof obj?.code === 'string' ? obj.code : '';
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof obj?.message === 'string'
+        ? obj.message
+        : 'Unknown sign-in error.';
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Google blocked sign-in because "${host}" is not in Firebase Authorized Domains yet (${code}). Use the "Send in Normal Gmail (Zero Sign-In)" buttons above right now—or add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
+    case 'auth/popup-blocked':
+      return `Your browser blocked the Google pop-up window (${code}). Allow pop-ups for ${host} and try again, or use the "Send in Normal Gmail (Zero Sign-In)" buttons above.`;
+    case 'auth/popup-closed-by-user':
+      return `The Google sign-in window closed before finishing (${code}). Click the button once to try again, or use the "Send in Normal Gmail (Zero Sign-In)" buttons above.`;
+    case 'auth/cancelled-popup-request':
+      return `A previous Google sign-in request was cancelled (${code}). Wait a moment and click Sign in with Google once.`;
+    case 'auth/operation-not-allowed':
+      return `Google sign-in is disabled for this project (${code}). Use the "Send in Normal Gmail (Zero Sign-In)" buttons above.`;
+    case 'auth/network-request-failed':
+      return `Could not reach Google (${code}). Check your internet connection and try again.`;
+    case 'auth/internal-error':
+      return `Google sign-in hit an internal browser error (${code}): ${message}. Try opening in a normal browser tab or use the "Send in Normal Gmail (Zero Sign-In)" buttons above.`;
+    default:
+      return code ? `Google sign-in failed (${code}): ${message}` : message;
+  }
+}
+
+/**
  * Strip CR/LF control characters from MIME header values to prevent header injection.
  */
 export function sanitizeHeaderValue(value: string): string {

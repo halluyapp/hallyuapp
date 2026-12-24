@@ -173,8 +173,11 @@ export default function StudioPublish() {
   if (!project || !budget || !timeline) return null;
 
   const totalMs = timeline.totalMs;
-  const accessAllowed = !access || access.allowed;
-  const accessLeft = access ? Math.max(0, access.monthlyBudget - access.usedThisMonth) : null;
+  const accessAllowed = !access || access.allowed || access.status === 'signed_out';
+  const accessLeft =
+    access && access.monthlyBudget > 0
+      ? Math.max(0, access.monthlyBudget - access.usedThisMonth)
+      : null;
 
   const cancel = () => {
     abortRef.current.aborted = true;
@@ -697,16 +700,16 @@ export default function StudioPublish() {
         <View style={styles.card}>
           <Pressable
             onPress={() => (accessAllowed ? undefined : setAccessSheet(true))}
-            style={[styles.accessPill, access && !access.allowed && styles.accessPillBlocked]}
+            style={[styles.accessPill, access && !accessAllowed && styles.accessPillBlocked]}
             accessibilityRole="button"
           >
             <Ionicons name={accessAllowed ? 'checkmark-circle' : 'alert-circle'} size={18} color={accessAllowed ? colors.success : colors.warning} />
             <Text variant="bodySmall" tone={accessAllowed ? 'primary' : 'secondary'} numberOfLines={1}>
               {access === null
-                ? 'Checking video access…'
-                : access.allowed
-                  ? `Hallyu Upload Ready · ${accessLeft != null ? fmtBytes(accessLeft) : ''} left`
-                  : 'Video upload access needed — tap to request'}
+                ? 'Ready to upload — open to all members'
+                : accessAllowed
+                  ? `Open to all members${accessLeft != null ? ` · ${fmtBytes(accessLeft)} left` : ''}`
+                  : 'Video uploads paused for this account — tap for details'}
             </Text>
           </Pressable>
 

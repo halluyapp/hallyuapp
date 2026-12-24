@@ -1,16 +1,16 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
+import * as Clipboard from 'expo-clipboard';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
   Platform,
-  Pressable,
   StyleSheet,
   View,
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { colors, radius, space } from '../../constants/theme';
-import { adminSearchUsers } from '../../lib/api/recognition';
+import { adminListMemberEmails } from '../../lib/api/recognition';
 import {
   getGmailAccessToken,
   initGmailAuth,
@@ -24,6 +24,7 @@ import {
   buildMimeRawEmail,
   buildPromoEmailHtml,
   chunkRecipients,
+  formatGmailAuthError,
   isRealMemberEmail,
   parseRecipientEmails,
   PROMO_APP_URL,
@@ -53,8 +54,45 @@ interface PendingSend {
   subject: string;
 }
 
-const MAX_DIRECTORY_PAGES = 20;
-const DIRECTORY_PAGE_SIZE = 100;
+const ADMIN_EMAIL_SQL_SNIPPET = `create or replace function public.admin_list_member_emails()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'admin privilege required' using errcode = 'insufficient_privilege';
+  end if;
+  return coalesce((
+    select jsonb_agg(
+      jsonb_build_object(
+        'id', u.id,
+        'email', lower(btrim(u.email)),
+        'handle', p.handle,
+        'display_name', p.display_name,
+        'created_at', u.created_at
+      )
+      order by u.created_at desc
+    )
+    from auth.users u
+    left join public.profiles p on p.id = u.id
+    where u.email is not null
+      and btrim(u.email) <> ''
+      and coalesce(p.account_status, 'active') <> 'deleted'
+      and lower(coalesce(p.handle::text, '')) not like 'pw_adm_%'
+      and lower(coalesce(p.handle::text, '')) not like 'verify_%'
+      and lower(btrim(u.email)) not like '%@example.invalid'
+      and lower(btrim(u.email)) not like '%@test.invalid'
+      and lower(btrim(u.email)) not like '%@example.com'
+      and lower(btrim(u.email)) not like 'pw.%'
+      and lower(btrim(u.email)) not like 'hallyu.verify.%'
+  ), '[]'::jsonb);
+end;
+$$;
+revoke all on function public.admin_list_member_emails() from public, anon;
+grant execute on function public.admin_list_member_emails() to authenticated, service_role;`;
 
 function GoogleLogoSvg() {
   return (
@@ -81,9 +119,91 @@ function GoogleLogoSvg() {
 }
 
 /**
- * Render the actual full HTML email inside an isolated sandboxed iframe on Web
- * so the admin sees the exact layout, screenshots, buttons, and Awards poster.
+ * Native HTML `<button>` on Web guarantees a genuine synchronous user gesture
+ * for Firebase's `signInWithPopup` (React Native Web's `Pressable` responder
+ * can lose gesture activation on Chrome/Safari/mobile browsers).
  */
+function NativeGoogleSignInButton({
+  onClick,
+  loading,
+}: {
+  onClick: () => void;
+  loading: boolean;
+}) {
+  if (Platform.OS !== 'web') return null;
+  return React.createElement(
+    'button',
+    {
+      type: 'button',
+      disabled: loading,
+      onClick,
+      style: {
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 10,
+        height: 44,
+        padding: '0 18px',
+        borderRadius: 10,
+        backgroundColor: '#FFFFFF',
+        border: '1px solid #DADCE0',
+        color: '#1F1F1F',
+        fontSize: 14,
+        fontWeight: 600,
+        cursor: loading ? 'wait' : 'pointer',
+        opacity: loading ? 0.72 : 1,
+        fontFamily: 'inherit',
+      },
+    },
+    loading
+      ? React.createElement(ActivityIndicator, { size: 'small', color: '#1F1F1F' })
+      : React.createElement(GoogleLogoSvg),
+    loading ? 'Connecting…' : 'Sign in with Google',
+  );
+}
+
+function OpenGmailComposeAnchor({ subject }: { subject: string }) {
+  const url = `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(
+    subject || PROMO_EMAIL_DEFAULT_SUBJECT,
+  )}`;
+  if (Platform.OS !== 'web') {
+    return (
+      <Button
+        label="Open Gmail"
+        variant="secondary"
+        icon="open-outline"
+        onPress={() => {
+          void Linking.openURL(url);
+        }}
+      />
+    );
+  }
+  return React.createElement(
+    'a',
+    {
+      href: url,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      style: {
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        height: 44,
+        padding: '0 16px',
+        borderRadius: 12,
+        backgroundColor: '#1DB954',
+        color: '#04150B',
+        fontSize: 14,
+        fontWeight: 700,
+        textDecoration: 'none',
+        cursor: 'pointer',
+      },
+    },
+    '3. Open Gmail Compose ↗',
+  );
+}
+
 function EmailHtmlIframePreview({ html }: { html: string }) {
   if (Platform.OS !== 'web') return null;
   return React.createElement('iframe', {
@@ -99,6 +219,32 @@ function EmailHtmlIframePreview({ html }: { html: string }) {
       display: 'block',
     },
   });
+}
+
+async function copyRichHtmlForGmail(html: string): Promise<'rich' | 'plain'> {
+  if (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    typeof ClipboardItem !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.write === 'function'
+  ) {
+    try {
+      const plainText =
+        'Welcome to Hallyu — Your dramas. Your people. Your world. Open: https://hallyuapp.vercel.app';
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plainText], { type: 'text/plain' }),
+        }),
+      ]);
+      return 'rich';
+    } catch {
+      // Fall through to plain copy below.
+    }
+  }
+  await Clipboard.setStringAsync(html);
+  return 'plain';
 }
 
 export function PromoEmailSection(): React.JSX.Element {
@@ -118,7 +264,7 @@ export function PromoEmailSection(): React.JSX.Element {
   const [membersLoadMeta, setMembersLoadMeta] = useState<{
     loaded: number;
     skippedTest: number;
-    missingEmail: number;
+    needsMigration?: boolean;
     error?: string;
   } | null>(null);
   const didAutoLoadRef = useRef(false);
@@ -128,8 +274,6 @@ export function PromoEmailSection(): React.JSX.Element {
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [results, setResults] = useState<BatchResult[]>([]);
 
-  // Use the live dev/current origin in preview so newly added screenshots under
-  // `public/promo/` render right away; actual sent emails always use canonical URLs.
   const previewHtml = useMemo(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
       return buildPromoEmailHtml(window.location.origin);
@@ -140,33 +284,20 @@ export function PromoEmailSection(): React.JSX.Element {
   const loadAllMemberEmails = useCallback(async (fillField = true) => {
     setLoadingMembers(true);
     try {
+      const rows = await adminListMemberEmails();
       const seen = new Set<string>();
       const collected: string[] = [];
       let skippedTest = 0;
-      let missingEmail = 0;
 
-      for (let page = 0; page < MAX_DIRECTORY_PAGES; page += 1) {
-        const rows = await adminSearchUsers(
-          '',
-          'all',
-          DIRECTORY_PAGE_SIZE,
-          page * DIRECTORY_PAGE_SIZE,
-        );
-        for (const row of rows) {
-          const email = row.email?.trim().toLowerCase() ?? '';
-          if (!email) {
-            missingEmail += 1;
-            continue;
-          }
-          if (!isRealMemberEmail(email)) {
-            skippedTest += 1;
-            continue;
-          }
-          if (seen.has(email)) continue;
-          seen.add(email);
-          collected.push(email);
+      for (const row of rows) {
+        const email = row.email.trim().toLowerCase();
+        if (!isRealMemberEmail(email)) {
+          skippedTest += 1;
+          continue;
         }
-        if (rows.length < DIRECTORY_PAGE_SIZE) break;
+        if (seen.has(email)) continue;
+        seen.add(email);
+        collected.push(email);
       }
 
       if (fillField && collected.length > 0) {
@@ -175,15 +306,24 @@ export function PromoEmailSection(): React.JSX.Element {
       setMembersLoadMeta({
         loaded: collected.length,
         skippedTest,
-        missingEmail,
       });
     } catch (err) {
-      setMembersLoadMeta({
-        loaded: 0,
-        skippedTest: 0,
-        missingEmail: 0,
-        error: err instanceof Error ? err.message : 'Could not load member directory.',
-      });
+      const message = err instanceof Error ? err.message : 'Could not load member emails.';
+      if (message === 'MIGRATION_REQUIRED:admin_list_member_emails') {
+        setMembersLoadMeta({
+          loaded: 0,
+          skippedTest: 0,
+          needsMigration: true,
+          error:
+            'Your live Supabase database needs migration 134 (admin_list_member_emails) before the app can read member emails directly (the old user search RPC intentionally returns email: null).',
+        });
+      } else {
+        setMembersLoadMeta({
+          loaded: 0,
+          skippedTest: 0,
+          error: message,
+        });
+      }
     } finally {
       setLoadingMembers(false);
     }
@@ -208,8 +348,6 @@ export function PromoEmailSection(): React.JSX.Element {
     return unsubscribe;
   }, []);
 
-  // Automatically fetch every real member email from Hallyu's directory on load
-  // so the draft is completely ready before the admin even presses Send.
   useEffect(() => {
     if (didAutoLoadRef.current) return;
     didAutoLoadRef.current = true;
@@ -218,6 +356,45 @@ export function PromoEmailSection(): React.JSX.Element {
 
   const parsed = useMemo(() => parseRecipientEmails(recipientsRaw), [recipientsRaw]);
   const batches = useMemo(() => chunkRecipients(parsed.valid, PROMO_BATCH_SIZE), [parsed.valid]);
+
+  const handleCopyEmails = async (emails: string[], label: string) => {
+    if (emails.length === 0) {
+      toast.show({ message: 'No valid emails to copy yet', tone: 'danger' });
+      return;
+    }
+    await Clipboard.setStringAsync(emails.join(', '));
+    toast.show({ message: `Copied ${label} for Gmail BCC`, tone: 'success' });
+  };
+
+  const handleCopyRichEmail = async () => {
+    const mode = await copyRichHtmlForGmail(PROMO_EMAIL_HTML);
+    toast.show({
+      message:
+        mode === 'rich'
+          ? 'Full designed email copied! Paste (Ctrl+V / Cmd+V) directly into Gmail.'
+          : 'HTML source copied to clipboard.',
+      tone: 'success',
+    });
+  };
+
+  const handleCopySubject = async () => {
+    await Clipboard.setStringAsync(subject.trim() || PROMO_EMAIL_DEFAULT_SUBJECT);
+    toast.show({ message: 'Subject copied', tone: 'success' });
+  };
+
+  const handleDownloadHtml = () => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const blob = new Blob([PROMO_EMAIL_HTML], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'welcome-to-hallyu.html';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.show({ message: 'Downloaded welcome-to-hallyu.html', tone: 'success' });
+  };
 
   const handleLogin = async () => {
     setIsLoggingIn(true);
@@ -233,10 +410,12 @@ export function PromoEmailSection(): React.JSX.Element {
           tone: 'success',
         });
       }
-    } catch {
-      setAuthNotice(
-        'Sign-in was cancelled or blocked. Please allow pop-ups and try again.',
-      );
+    } catch (err) {
+      const host =
+        Platform.OS === 'web' && typeof window !== 'undefined'
+          ? window.location.hostname
+          : 'this site';
+      setAuthNotice(formatGmailAuthError(err, host));
     } finally {
       setIsLoggingIn(false);
     }
@@ -375,245 +554,277 @@ export function PromoEmailSection(): React.JSX.Element {
         <View style={{ flex: 1 }}>
           <Text variant="title">Promo Email</Text>
           <Text variant="caption" tone="secondary">
-            Full Welcome to Hallyu promotional email — auto-loaded with all member emails
+            Welcome to Hallyu campaign — send in normal Gmail (zero pop-ups) or via Google API
           </Text>
         </View>
       </View>
 
-      {/* Non-web fallback */}
-      {!isGmailWebSupported ? (
-        <View style={styles.card}>
-          <Text variant="titleSmall">Open Hallyu Admin on the Web</Text>
-          <Text variant="bodySmall" tone="secondary">
-            Connecting Gmail and sending promotional emails runs inside your browser to keep
-            the Android app light and your Google token strictly in memory.
+      {/* OPTION 1 — Zero Sign-In (Works instantly in normal Gmail!) */}
+      <View style={[styles.card, styles.recommendedCard]}>
+        <View style={{ gap: 4 }}>
+          <Text variant="caption" style={{ color: colors.success, letterSpacing: 1.2 }}>
+            FASTEST · NO SIGN-IN OR POP-UPS NEEDED
           </Text>
+          <Text variant="titleSmall">Send in Normal Gmail (already signed in on your phone/PC)</Text>
+          <Text variant="bodySmall" tone="secondary">
+            Click 1 → paste into Gmail&rsquo;s BCC box. Click 2 → paste directly into the Gmail
+            message body (keeps colors, real screenshots, buttons &amp; Awards poster!). Click 3 →
+            hit Send.
+          </Text>
+        </View>
+
+        <View style={styles.actionRow}>
+          <Button
+            label={
+              parsed.valid.length > 0
+                ? `1. Copy ${parsed.valid.length} Emails (BCC)`
+                : '1. Copy Emails (BCC)'
+            }
+            variant="secondary"
+            icon="people-outline"
+            disabled={parsed.valid.length === 0}
+            onPress={() => {
+              void handleCopyEmails(parsed.valid, `${parsed.valid.length} member emails`);
+            }}
+          />
+          <Button
+            label="2. Copy Full Email Design"
+            variant="secondary"
+            icon="copy-outline"
+            onPress={() => {
+              void handleCopyRichEmail();
+            }}
+          />
+          <OpenGmailComposeAnchor subject={subject} />
+          <Button
+            label="Copy Subject"
+            variant="ghost"
+            size="sm"
+            onPress={() => {
+              void handleCopySubject();
+            }}
+          />
+          {Platform.OS === 'web' ? (
+            <Button
+              label="Download HTML"
+              variant="ghost"
+              size="sm"
+              icon="download-outline"
+              onPress={handleDownloadHtml}
+            />
+          ) : null}
+        </View>
+
+        {batches.length > 1 ? (
+          <View style={styles.batchRow}>
+            <Text variant="caption" tone="secondary">
+              Copy by batch ({PROMO_BATCH_SIZE}/email):
+            </Text>
+            {batches.map((b, i) => (
+              <Button
+                key={i}
+                label={`Batch ${i + 1} (${b.length})`}
+                variant="ghost"
+                size="sm"
+                onPress={() => {
+                  void handleCopyEmails(b, `batch ${i + 1} (${b.length} emails)`);
+                }}
+              />
+            ))}
+          </View>
+        ) : null}
+      </View>
+
+      {/* Auto-loaded Member Emails & Subject */}
+      <View style={styles.card}>
+        <TextField
+          label="Email Subject"
+          value={subject}
+          onChangeText={setSubject}
+          placeholder={PROMO_EMAIL_DEFAULT_SUBJECT}
+          editable={!isSending}
+        />
+
+        <View style={{ gap: 8 }}>
+          <View style={styles.rowBetween}>
+            <Text variant="label" tone="secondary">
+              All Member Emails (admin-only loader from auth.users)
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              <Button
+                label={loadingMembers ? 'Loading…' : 'Reload all users'}
+                variant="secondary"
+                size="sm"
+                icon="refresh-outline"
+                loading={loadingMembers}
+                disabled={isSending || loadingMembers}
+                onPress={() => {
+                  void loadAllMemberEmails(true);
+                }}
+              />
+              <Button
+                label="Test only"
+                variant="ghost"
+                size="sm"
+                disabled={isSending}
+                onPress={() => setRecipientsRaw(user?.email ?? PROMO_EMAIL_TEST_RECIPIENT)}
+              />
+              {recipientsRaw ? (
+                <Button
+                  label="Clear"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isSending}
+                  onPress={() => {
+                    setRecipientsRaw('');
+                    setResults([]);
+                  }}
+                />
+              ) : null}
+            </View>
+          </View>
+
+          {membersLoadMeta?.error ? (
+            <View style={{ gap: 8 }}>
+              <InlineNotice text={membersLoadMeta.error} tone="warning" />
+              {membersLoadMeta.needsMigration ? (
+                <View style={styles.actionRow}>
+                  <Button
+                    label="Copy 1-Time Supabase SQL"
+                    variant="secondary"
+                    size="sm"
+                    icon="copy-outline"
+                    onPress={() => {
+                      void Clipboard.setStringAsync(ADMIN_EMAIL_SQL_SNIPPET).then(() => {
+                        toast.show({
+                          message:
+                            'SQL copied! Paste into Supabase SQL Editor → Run, then tap Reload all users.',
+                          tone: 'success',
+                        });
+                      });
+                    }}
+                  />
+                </View>
+              ) : null}
+            </View>
+          ) : membersLoadMeta && membersLoadMeta.loaded > 0 ? (
+            <InlineNotice
+              tone="success"
+              text={`Loaded ${membersLoadMeta.loaded} real member email${
+                membersLoadMeta.loaded === 1 ? '' : 's'
+              } automatically${
+                membersLoadMeta.skippedTest > 0
+                  ? ` (${membersLoadMeta.skippedTest} test account${
+                      membersLoadMeta.skippedTest === 1 ? '' : 's'
+                    } excluded)`
+                  : ''
+              }.`}
+            />
+          ) : null}
+
+          <TextField
+            value={recipientsRaw}
+            onChangeText={setRecipientsRaw}
+            multiline
+            multilineHeight={125}
+            editable={!isSending}
+            placeholder={'Loading member emails automatically…\nOr paste emails separated by commas or new lines.'}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+
+          <View style={styles.statsRow}>
+            <View style={styles.statChip}>
+              <Text variant="caption" style={{ color: colors.textPrimary }}>
+                {parsed.valid.length} valid
+              </Text>
+            </View>
+            <View style={styles.statChip}>
+              <Text variant="caption" tone="secondary">
+                {batches.length} batch{batches.length === 1 ? '' : 'es'}
+              </Text>
+            </View>
+            {parsed.duplicateCount > 0 ? (
+              <View style={styles.statChip}>
+                <Text variant="caption" tone="secondary">
+                  {parsed.duplicateCount} duplicate{parsed.duplicateCount === 1 ? '' : 's'} skipped
+                </Text>
+              </View>
+            ) : null}
+            {parsed.invalid.length > 0 ? (
+              <View style={[styles.statChip, { borderColor: colors.danger }]}>
+                <Text variant="caption" tone="danger">
+                  {parsed.invalid.length} invalid
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </View>
+      </View>
+
+      {/* OPTION 2 — Optional Direct In-App Send via Google */}
+      <View style={styles.card}>
+        <View style={{ gap: 4 }}>
+          <Text variant="titleSmall">Optional: Send Directly Inside Admin (Google API)</Text>
+          <Text variant="caption" tone="secondary">
+            Google keeps browser send-tokens in memory only (they clear when you refresh the tab),
+            so this asks once per open tab. If your browser blocks pop-ups or your domain is not
+            authorized yet, use the Zero Sign-In Gmail buttons above.
+          </Text>
+        </View>
+
+        {!isGmailWebSupported ? (
           <Button
             label="Open Web Admin"
-            variant="primary"
+            variant="secondary"
             icon="open-outline"
             onPress={() => {
               void Linking.openURL(`${PROMO_APP_URL}/admin?section=email`);
             }}
           />
-        </View>
-      ) : isCheckingAuth ? (
-        <View style={[styles.card, styles.centerBox]}>
-          <ActivityIndicator color={colors.accent} size="small" />
-          <Text variant="bodySmall" tone="secondary">
-            Checking Gmail connection…
-          </Text>
-        </View>
-      ) : needsAuth ? (
-        /* Signed-out Connect Screen + Live Full Email Preview */
-        <>
-          <View style={styles.card}>
-            <View style={{ gap: 6 }}>
-              <Text variant="titleSmall">Connect Gmail to send the drafted campaign</Text>
-              <Text variant="bodySmall" tone="secondary">
-                Your full Welcome to Hallyu promotional email and member list are ready below.
-                Connect your Google account so you can review and press Send from your Gmail.
-              </Text>
+        ) : isCheckingAuth ? (
+          <View style={styles.progressRow}>
+            <ActivityIndicator color={colors.accent} size="small" />
+            <Text variant="bodySmall" tone="secondary">
+              Checking Google session…
+            </Text>
+          </View>
+        ) : needsAuth ? (
+          <View style={{ gap: space.x3 }}>
+            {authNotice ? <InlineNotice text={authNotice} tone="warning" /> : null}
+            <NativeGoogleSignInButton onClick={() => void handleLogin()} loading={isLoggingIn} />
+          </View>
+        ) : (
+          <View style={{ gap: space.x3 }}>
+            <View style={styles.connectedBar}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <Ionicons name="checkmark-circle" size={18} color={colors.success} />
+                <View style={{ flex: 1 }}>
+                  <Text variant="label" numberOfLines={1}>
+                    {user?.email ?? 'Connected Google Account'}
+                  </Text>
+                  <Text variant="caption" tone="secondary">
+                    Connected for this tab session (send-only)
+                  </Text>
+                </View>
+              </View>
+              <Button
+                label="Sign out"
+                variant="ghost"
+                size="sm"
+                onPress={handleLogout}
+                disabled={isSending}
+              />
             </View>
 
             {authNotice ? <InlineNotice text={authNotice} tone="warning" /> : null}
-
-            <View style={styles.scopeList}>
-              <View style={styles.scopeItem}>
-                <Ionicons name="checkmark-circle-outline" size={16} color={colors.success} />
-                <Text variant="caption" tone="secondary">
-                  Send-only Gmail access (never reads or deletes your emails)
-                </Text>
-              </View>
-              <View style={styles.scopeItem}>
-                <Ionicons name="checkmark-circle-outline" size={16} color={colors.success} />
-                <Text variant="caption" tone="secondary">
-                  Always shows a confirmation dialog before anything sends
-                </Text>
-              </View>
-            </View>
-
-            <Pressable
-              onPress={handleLogin}
-              disabled={isLoggingIn}
-              accessibilityRole="button"
-              accessibilityLabel="Sign in with Google"
-              style={({ pressed }) => [
-                styles.googleButton,
-                pressed ? styles.googleButtonPressed : null,
-                isLoggingIn ? { opacity: 0.7 } : null,
-              ]}
-            >
-              {isLoggingIn ? (
-                <ActivityIndicator size="small" color="#1F1F1F" />
-              ) : (
-                <GoogleLogoSvg />
-              )}
-              <Text variant="button" style={styles.googleButtonText}>
-                {isLoggingIn ? 'Connecting…' : 'Sign in with Google'}
-              </Text>
-            </Pressable>
-          </View>
-
-          {/* Show the full actual email preview even before connecting Gmail */}
-          <View style={styles.card}>
-            <View style={styles.rowBetween}>
-              <Text variant="titleSmall">Drafted Email Preview</Text>
-              <Button
-                label={showPreview ? 'Hide Preview' : 'Show Preview'}
-                variant="ghost"
-                size="sm"
-                onPress={() => setShowPreview((v) => !v)}
-              />
-            </View>
-            {showPreview ? <EmailHtmlIframePreview html={previewHtml} /> : null}
-          </View>
-        </>
-      ) : (
-        /* Authenticated Composer */
-        <>
-          <View style={styles.connectedBar}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-              <Ionicons name="checkmark-circle" size={18} color={colors.success} />
-              <View style={{ flex: 1 }}>
-                <Text variant="label" numberOfLines={1}>
-                  {user?.email ?? 'Connected Google Account'}
-                </Text>
-                <Text variant="caption" tone="secondary">
-                  Gmail send-only session (token kept in memory only)
-                </Text>
-              </View>
-            </View>
-            <Button
-              label="Sign out"
-              variant="ghost"
-              size="sm"
-              onPress={handleLogout}
-              disabled={isSending}
-            />
-          </View>
-
-          {authNotice ? <InlineNotice text={authNotice} tone="warning" /> : null}
-
-          <InlineNotice
-            tone="info"
-            text="Deploy the latest web build to hallyuapp.vercel.app before sending to all members so the 3 real screenshots in public/promo/ load inside every Gmail inbox."
-          />
-
-          {/* Campaign Form */}
-          <View style={styles.card}>
-            <TextField
-              label="Email Subject"
-              value={subject}
-              onChangeText={setSubject}
-              placeholder={PROMO_EMAIL_DEFAULT_SUBJECT}
-              editable={!isSending}
-            />
-
-            <View style={{ gap: 8 }}>
-              <View style={styles.rowBetween}>
-                <Text variant="label" tone="secondary">
-                  All Member Emails (BCC batches of {PROMO_BATCH_SIZE})
-                </Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                  <Button
-                    label={loadingMembers ? 'Loading…' : 'Reload all users'}
-                    variant="secondary"
-                    size="sm"
-                    icon="refresh-outline"
-                    loading={loadingMembers}
-                    disabled={isSending || loadingMembers}
-                    onPress={() => {
-                      void loadAllMemberEmails(true);
-                    }}
-                  />
-                  <Button
-                    label="Test only"
-                    variant="ghost"
-                    size="sm"
-                    disabled={isSending}
-                    onPress={() => setRecipientsRaw(user?.email ?? PROMO_EMAIL_TEST_RECIPIENT)}
-                  />
-                  {recipientsRaw ? (
-                    <Button
-                      label="Clear"
-                      variant="ghost"
-                      size="sm"
-                      disabled={isSending}
-                      onPress={() => {
-                        setRecipientsRaw('');
-                        setResults([]);
-                      }}
-                    />
-                  ) : null}
-                </View>
-              </View>
-
-              {membersLoadMeta?.error ? (
-                <InlineNotice text={membersLoadMeta.error} tone="warning" />
-              ) : membersLoadMeta && membersLoadMeta.loaded > 0 ? (
-                <InlineNotice
-                  tone="success"
-                  text={`Loaded ${membersLoadMeta.loaded} real member email${membersLoadMeta.loaded === 1 ? '' : 's'} automatically from Hallyu${
-                    membersLoadMeta.skippedTest > 0
-                      ? ` (${membersLoadMeta.skippedTest} test account${membersLoadMeta.skippedTest === 1 ? '' : 's'} excluded)`
-                      : ''
-                  }. Just press Review & Send.`}
-                />
-              ) : null}
-
-              <TextField
-                value={recipientsRaw}
-                onChangeText={setRecipientsRaw}
-                multiline
-                multilineHeight={130}
-                editable={!isSending}
-                placeholder={'Loading member emails automatically…\nOr paste emails separated by commas or new lines.'}
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
-
-              <View style={styles.statsRow}>
-                <View style={styles.statChip}>
-                  <Text variant="caption" style={{ color: colors.textPrimary }}>
-                    {parsed.valid.length} valid
-                  </Text>
-                </View>
-                <View style={styles.statChip}>
-                  <Text variant="caption" tone="secondary">
-                    {batches.length} batch{batches.length === 1 ? '' : 'es'}
-                  </Text>
-                </View>
-                {parsed.duplicateCount > 0 ? (
-                  <View style={styles.statChip}>
-                    <Text variant="caption" tone="secondary">
-                      {parsed.duplicateCount} duplicate{parsed.duplicateCount === 1 ? '' : 's'} skipped
-                    </Text>
-                  </View>
-                ) : null}
-                {parsed.invalid.length > 0 ? (
-                  <View style={[styles.statChip, { borderColor: colors.danger }]}>
-                    <Text variant="caption" tone="danger">
-                      {parsed.invalid.length} invalid
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-
-              {parsed.invalid.length > 0 ? (
-                <Text variant="caption" tone="danger">
-                  Ignored invalid entries: {parsed.invalid.slice(0, 5).join(', ')}
-                  {parsed.invalid.length > 5 ? ` (+${parsed.invalid.length - 5} more)` : ''}
-                </Text>
-              ) : null}
-            </View>
 
             <View style={styles.actionRow}>
               <Button
                 label={
                   parsed.valid.length > 0
-                    ? `Review & Send (${parsed.valid.length})`
-                    : 'Review & Send'
+                    ? `Send via Google (${parsed.valid.length})`
+                    : 'Send via Google'
                 }
                 variant="primary"
                 icon="send-outline"
@@ -628,12 +839,6 @@ export function PromoEmailSection(): React.JSX.Element {
                 disabled={isSending}
                 onPress={openConfirmForTest}
               />
-              <Button
-                label={showPreview ? 'Hide Full Preview' : 'Show Full Preview'}
-                variant="ghost"
-                icon={showPreview ? 'eye-off-outline' : 'eye-outline'}
-                onPress={() => setShowPreview((v) => !v)}
-              />
             </View>
 
             {sendProgress && isSending ? (
@@ -645,44 +850,47 @@ export function PromoEmailSection(): React.JSX.Element {
                 </Text>
               </View>
             ) : null}
-          </View>
 
-          {/* Send Results (real current-session results only) */}
-          {results.length > 0 ? (
-            <View style={styles.card}>
-              <Text variant="titleSmall">Send Results</Text>
-              {results.map((r) => (
-                <View key={r.batchIndex} style={styles.resultRow}>
-                  <Ionicons
-                    name={r.ok ? 'checkmark-circle' : 'alert-circle'}
-                    size={16}
-                    color={r.ok ? colors.success : colors.danger}
-                  />
-                  <Text variant="bodySmall" style={{ flex: 1 }}>
-                    Batch {r.batchIndex} ({r.count} recipient{r.count === 1 ? '' : 's'})
-                    {r.ok ? ' — sent via Gmail' : ` — ${r.error ?? 'failed'}`}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          ) : null}
-
-          {/* Exact full HTML Email Preview inside isolated iframe */}
-          {showPreview ? (
-            <View style={styles.card}>
-              <View style={styles.rowBetween}>
-                <Text variant="titleSmall">Full Email Preview (exact Gmail layout)</Text>
-                <Text variant="caption" tone="secondary">
-                  Scroll inside to inspect every section
-                </Text>
+            {results.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Text variant="label">Send Results</Text>
+                {results.map((r) => (
+                  <View key={r.batchIndex} style={styles.resultRow}>
+                    <Ionicons
+                      name={r.ok ? 'checkmark-circle' : 'alert-circle'}
+                      size={16}
+                      color={r.ok ? colors.success : colors.danger}
+                    />
+                    <Text variant="bodySmall" style={{ flex: 1 }}>
+                      Batch {r.batchIndex} ({r.count} recipient{r.count === 1 ? '' : 's'})
+                      {r.ok ? ' — sent via Gmail' : ` — ${r.error ?? 'failed'}`}
+                    </Text>
+                  </View>
+                ))}
               </View>
-              <EmailHtmlIframePreview html={previewHtml} />
-            </View>
-          ) : null}
-        </>
-      )}
+            ) : null}
+          </View>
+        )}
+      </View>
 
-      {/* Mandatory Confirmation Dialog before ANY email is sent */}
+      <InlineNotice
+        tone="info"
+        text="Before sending to everyone, deploy this web build to hallyuapp.vercel.app so the 3 real screenshots in public/promo/ load inside every Gmail inbox."
+      />
+
+      <View style={styles.card}>
+        <View style={styles.rowBetween}>
+          <Text variant="titleSmall">Full Email Preview (exact Gmail layout)</Text>
+          <Button
+            label={showPreview ? 'Hide Preview' : 'Show Preview'}
+            variant="ghost"
+            size="sm"
+            onPress={() => setShowPreview((v) => !v)}
+          />
+        </View>
+        {showPreview ? <EmailHtmlIframePreview html={previewHtml} /> : null}
+      </View>
+
       <Sheet
         visible={!!pendingSend}
         onClose={() => {
@@ -732,7 +940,9 @@ export function PromoEmailSection(): React.JSX.Element {
               <Text variant="bodySmall">
                 {pendingSend.recipients.length === 1
                   ? pendingSend.recipients[0]
-                  : `${pendingSend.recipients.length} members across ${pendingBatches.length} BCC batch${pendingBatches.length === 1 ? '' : 'es'}`}
+                  : `${pendingSend.recipients.length} members across ${pendingBatches.length} BCC batch${
+                      pendingBatches.length === 1 ? '' : 'es'
+                    }`}
               </Text>
             </View>
             {pendingSend.recipients.length > 1 ? (
@@ -782,39 +992,9 @@ const styles = StyleSheet.create({
     padding: space.x4,
     gap: space.x3,
   },
-  centerBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: space.x6,
-  },
-  scopeList: {
-    gap: 8,
-    paddingVertical: space.x1,
-  },
-  scopeItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  googleButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
-    height: 44,
-    paddingHorizontal: 18,
-    borderRadius: 10,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#DADCE0',
-    alignSelf: 'flex-start',
-  },
-  googleButtonPressed: {
-    backgroundColor: '#F1F3F4',
-  },
-  googleButtonText: {
-    color: '#1F1F1F',
-    fontWeight: '600',
+  recommendedCard: {
+    backgroundColor: '#101A14',
+    borderColor: '#1E5438',
   },
   connectedBar: {
     flexDirection: 'row',
@@ -823,8 +1003,8 @@ const styles = StyleSheet.create({
     gap: space.x2,
     paddingHorizontal: space.x3,
     paddingVertical: space.x2,
-    backgroundColor: colors.surface1,
-    borderRadius: radius.lg,
+    backgroundColor: colors.surface2,
+    borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.glassBorder,
   },
@@ -834,6 +1014,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     flexWrap: 'wrap',
     gap: 8,
+  },
+  batchRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: '#1E3E2C',
   },
   statsRow: {
     flexDirection: 'row',
