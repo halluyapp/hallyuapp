@@ -968,6 +968,36 @@ export function AdminDashboard({
               {/* ── 1. OVERVIEW ────────────────────────────────────────────────────────── */}
               {section === 'overview' ? (
                 <>
+                  <View style={{ padding: space.x4, borderRadius: radius.lg, backgroundColor: 'rgba(217,178,95,0.08)', borderWidth: 1, borderColor: 'rgba(217,178,95,0.35)', gap: space.x2 }}>
+                    <Text variant="label" style={{ color: '#F3D58C' }}>
+                      Hallyu 2026 Wrapped & Awards Ceremony · Ready for Dec 31, 8 PM WAT
+                    </Text>
+                    <Text variant="caption" tone="secondary">
+                      Voting is extended to Dec 30, 9 PM WAT. On Dec 31 at 8 PM WAT, signed-in members open their personal Wrapped first and then enter the typewriter + petal reveal ceremony.
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: space.x2, flexWrap: 'wrap', marginTop: 4 }}>
+                      <Button
+                        label="Preview 2026 Wrapped"
+                        size="sm"
+                        icon="sparkles-outline"
+                        onPress={() => router.push('/wrapped?preview=1')}
+                      />
+                      <Button
+                        label="Preview Ceremony Show"
+                        size="sm"
+                        variant="secondary"
+                        icon="trophy-outline"
+                        onPress={() => router.push('/awards/ceremony?preview=1&mode=reveal')}
+                      />
+                      <Button
+                        label="Awards Control Room"
+                        size="sm"
+                        variant="ghost"
+                        icon="settings-outline"
+                        onPress={() => router.push('/awards/admin')}
+                      />
+                    </View>
+                  </View>
                   <View style={styles.kpiGrid}>
                     <KpiTile
                       label="Total Members"

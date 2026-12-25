@@ -8,7 +8,7 @@ export const AWARDS_PROGRAMS = [
 export const AWARDS_TZ = 'Africa/Lagos';
 
 /** Default closing deadline configured by the admin at activation (spec §7). */
-export const AWARDS_DEFAULT_CLOSE_ISO = '2026-12-25T21:00:00+01:00';
+export const AWARDS_DEFAULT_CLOSE_ISO = '2026-12-30T21:00:00+01:00';
 
 export function formatWAT(iso: string | null | undefined): string {
   if (!iso) return 'To be scheduled';

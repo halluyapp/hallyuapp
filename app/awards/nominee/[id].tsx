@@ -184,7 +184,7 @@ export default function NomineeScreen() {
               ) : null}
 
               {pending ? (
-                <Notice tone="warn">Still airing across the 25 December deadline · final eligibility pending verification.</Notice>
+                <Notice tone="warn">Still airing across the 30 December deadline · final eligibility pending verification.</Notice>
               ) : null}
               {confirmCredit ? (
                 <Notice tone="info">Official studio credit (artist / performer) is pending final confirmation.</Notice>

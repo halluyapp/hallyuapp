@@ -123,7 +123,7 @@ export default function Composer() {
   const toast = useToast();
   const auth = useAuth();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ type: PostType; dramaId?: string; season?: string; episode?: string; actorId?: string; communityId?: string; draftId?: string; tag?: string; editId?: string; poll?: string; ost?: string; fromCut?: string }>();
+  const params = useLocalSearchParams<{ type: PostType; dramaId?: string; season?: string; episode?: string; actorId?: string; communityId?: string; draftId?: string; tag?: string; editId?: string; poll?: string; ost?: string; fromCut?: string; draftBody?: string }>();
   const { state, dispatch, me, getDrama, getPost, watch } = useApp();
   const type: PostType = (CREATE_TYPES.some((t) => t.type === params.type) ? params.type : 'post') as PostType;
   const meta = CREATE_TYPES.find((t) => t.type === type)!;
@@ -131,7 +131,9 @@ export default function Composer() {
   const editing = useMemo(() => getPost(params.editId), [getPost, params.editId]);
   const initialParsed = useMemo(() => extractOstFromBody(draft?.body ?? editing?.body ?? ''), [draft?.body, editing?.body]);
 
-  const [body, setBody] = useState(initialParsed.textWithoutOst || (params.tag ? `#${params.tag} ` : ''));
+  const [body, setBody] = useState(
+    initialParsed.textWithoutOst || params.draftBody || (params.tag ? `#${params.tag} ` : ''),
+  );
   const [ostTrack, setOstTrack] = useState<OstTrack | null>(() => parseOstParam(params.ost) ?? initialParsed.ost);
   const [ostPickerOpen, setOstPickerOpen] = useState(false);
   const [ostInitialQuery, setOstInitialQuery] = useState<string | undefined>(undefined);

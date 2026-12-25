@@ -37,6 +37,7 @@ import { installPushTokenRotationListener, registerDevicePushToken } from '../li
 import { AuthProvider, useAuth } from '../lib/auth';
 import { SeasonalProvider } from '../lib/seasonal';
 import { SeasonalMoment } from '../components/seasonal/SeasonalMoment';
+import { WrappedLaunchWatcher } from '../components/wrapped/WrappedLaunchWatcher';
 import { markBoot } from '../lib/boot';
 import { ensureAndroidNotificationChannels, installNotificationHandler, presentServerNotificationBanner, reminderUrl, remindersSupported, syncEpisodeReminders, syncLivePulseBanner } from '../lib/reminders';
 import { catalog } from '../lib/catalog';
@@ -163,6 +164,9 @@ export default function RootLayout() {
               <ErrorBoundary scope="SeasonalMoment" silent>
                 <SeasonalMoment />
               </ErrorBoundary>
+              <ErrorBoundary scope="WrappedLaunchWatcher" silent>
+                <WrappedLaunchWatcher />
+              </ErrorBoundary>
               <ErrorBoundary scope="AppAutoUpdater" silent>
                 <AppAutoUpdater />
               </ErrorBoundary>
@@ -218,6 +222,13 @@ export default function RootLayout() {
                     presentation: 'fullScreenModal',
                     animation: 'fade',
                     gestureEnabled: false,
+                  }}
+                />
+                <Stack.Screen
+                  name="wrapped"
+                  options={{
+                    presentation: 'fullScreenModal',
+                    animation: 'fade',
                   }}
                 />
                 <Stack.Screen

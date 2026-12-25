@@ -3,17 +3,17 @@
  * Empty until administrators publish verified results; no fabricated entries, ever.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Skeleton, TopBar, Text } from '../../components/ui';
-import { AwardsEmpty, Notice } from '../../components/awards/kit';
+import { AwardsEmpty, Notice, shareAwardsUrl } from '../../components/awards/kit';
 import { AWARDS_POSTER, Eyebrow, GOLD, GOLD_SOFT, NomineeTile, Reveal, SectionTitle, Serif } from '../../components/awards/event';
 import { palette, radius, space } from '../../constants/theme';
-import { awardImageUrl, awardsPaths, fetchHallOfFame, type AwardEdition, type AwardRecognition } from '../../lib/api/awards';
+import { awardsPaths, awardsShareUrl, fetchHallOfFame, type AwardEdition, type AwardRecognition } from '../../lib/api/awards';
 
 export default function HallOfFame() {
   const router = useRouter();
@@ -67,6 +67,22 @@ export default function HallOfFame() {
             <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.72)', textAlign: 'center', marginTop: 6 }}>
               Verified champions etched into Hallyu history after each live ceremony.
             </Text>
+            <View style={{ flexDirection: 'row', gap: space.x2, marginTop: space.x4, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <Pressable
+                onPress={() => void shareAwardsUrl(awardsShareUrl('/awards/hall-of-fame'), '🏆 Explore the official Hallyu Awards Hall of Fame — Class of 2026!')}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, height: 38, borderRadius: radius.full, borderWidth: 1, borderColor: 'rgba(217,178,95,0.55)', backgroundColor: 'rgba(217,178,95,0.12)' }}
+              >
+                <Ionicons name="share-social-outline" size={15} color={GOLD_SOFT} />
+                <Text variant="label" style={{ color: GOLD_SOFT }}>Share Hall of Fame</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => router.push('/awards/ceremony')}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, height: 38, borderRadius: radius.full, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.28)' }}
+              >
+                <Ionicons name="sparkles-outline" size={15} color={palette.white} />
+                <Text variant="label" style={{ color: palette.white }}>Ceremony Wrap</Text>
+              </Pressable>
+            </View>
           </Reveal>
         </View>
 

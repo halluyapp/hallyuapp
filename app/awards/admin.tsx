@@ -106,7 +106,7 @@ export default function AwardsAdmin() {
 
   const extend = (c: AwardCategory, iso: string) => {
     const t = Date.parse(iso);
-    if (!Number.isFinite(t)) { setError('Enter a valid deadline, e.g. 2026-12-25T21:00:00+01:00'); return; }
+    if (!Number.isFinite(t)) { setError('Enter a valid deadline, e.g. 2026-12-30T21:00:00+01:00'); return; }
     run(() => adminExtendDeadline(c.id, new Date(t).toISOString(), 'dashboard extend'), `Deadline for “${c.title}” set to ${formatWAT(new Date(t).toISOString())}`);
   };
 
@@ -170,6 +170,26 @@ export default function AwardsAdmin() {
                     onPress={() => void run(() => adminSetCeremonyLive(liveEdition.id, !liveEdition.ceremony_live), liveEdition.ceremony_live ? 'The show has ended.' : 'You are live. The ceremony screen now shows reveals in real time.')}
                   />
                   <Button label="Open ceremony screen" variant="ghost" onPress={() => router.push('/awards/ceremony')} />
+                </View>
+                <View style={{ flexDirection: 'row', gap: space.x2, flexWrap: 'wrap' }}>
+                  <Button
+                    label="Preview 2026 Wrapped"
+                    variant="secondary"
+                    icon="sparkles-outline"
+                    onPress={() => router.push('/wrapped?preview=1')}
+                  />
+                  <Button
+                    label="Preview Ceremony Show"
+                    variant="secondary"
+                    icon="trophy-outline"
+                    onPress={() => router.push('/awards/ceremony?preview=1&mode=reveal')}
+                  />
+                  <Button
+                    label="Open Hall of Fame"
+                    variant="ghost"
+                    icon="ribbon-outline"
+                    onPress={() => router.push('/awards/hall-of-fame')}
+                  />
                 </View>
                 {nextReveal ? (
                   <View style={styles.nextCard}>

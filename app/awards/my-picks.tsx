@@ -72,7 +72,7 @@ export default function MyPicksScreen() {
 
   const link = awardsInviteUrl('share_picks', world);
   const worldLabel = world === 'all' ? null : AWARDS_WORLDS.find((w) => w.key === world)?.label ?? null;
-  const caption = `My Hallyu Awards 2026 picks${worldLabel ? ` (${worldLabel})` : ''} 🏆 Who are you voting for? Voting closes Dec 25. ${link}`;
+  const caption = `My Hallyu Awards 2026 picks${worldLabel ? ` (${worldLabel})` : ''} 🏆 Who are you voting for? Voting closes Dec 30. ${link}`;
 
   async function captureWeb(): Promise<Blob> {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -222,7 +222,7 @@ export default function MyPicksScreen() {
                 </View>
                 <View style={styles.cardFoot}>
                   <Text style={styles.footBig}>Who are you voting for?</Text>
-                  <Text style={styles.footSmall}>Vote free until Dec 25 · Winners live Dec 27, 8 PM WAT</Text>
+                  <Text style={styles.footSmall}>Vote free until Dec 30 · Winners & Wrapped Dec 31, 8 PM WAT</Text>
                   <Text style={styles.footLink}>hallyuapp.vercel.app/awards</Text>
                 </View>
               </View>
