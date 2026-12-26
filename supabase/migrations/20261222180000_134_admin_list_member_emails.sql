@@ -30,7 +30,7 @@ begin
       order by u.created_at desc
     )
     from auth.users u
-    left join public.profiles p on p.id = u.id
+    left join public.profiles p on p.auth_sub = u.id::text
     where u.email is not null
       and btrim(u.email) <> ''
       and coalesce(p.account_status, 'active') <> 'deleted'
