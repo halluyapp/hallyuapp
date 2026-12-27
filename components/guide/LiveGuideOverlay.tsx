@@ -125,6 +125,15 @@ export function LiveGuideOverlay() {
     };
   }, []);
 
+  // Let the screen paint and load first; the tip arrives a moment later instead of covering a
+  // half-rendered feed.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    setSettled(false);
+    const t = setTimeout(() => setSettled(true), 1500);
+    return () => clearTimeout(t);
+  }, [screenKey]);
+
   // Reset per-visit dismissal when navigating to a new unseen route
   useEffect(() => {
     setStepIdx(0);
@@ -137,6 +146,7 @@ export function LiveGuideOverlay() {
   const isAuthScreen = pathname?.includes('(auth)') || pathname?.includes('(onboarding)');
   const shouldShow =
     loaded &&
+    settled &&
     hydrated &&
     onboarded &&
     auth.status !== 'loading' &&
@@ -175,17 +185,9 @@ export function LiveGuideOverlay() {
     if (!shouldShow || !currentStep) {
       return;
     }
-    setTypedLen(0);
-    const full = currentStep.typewriterText;
-    const charTimer = setInterval(() => {
-      setTypedLen((n) => {
-        if (n >= full.length) {
-          clearInterval(charTimer);
-          return full.length;
-        }
-        return n + 1;
-      });
-    }, 22);
+    // Text appears whole. The old 22ms typewriter re-rendered the overlay ~45 times a second while
+    // the feed underneath was still loading, which made first launch stutter on low-end phones.
+    setTypedLen(currentStep.typewriterText.length);
 
     if (lastSpokenStepRef.current !== currentStep.id) {
       lastSpokenStepRef.current = currentStep.id;
@@ -194,9 +196,6 @@ export function LiveGuideOverlay() {
       }
     }
 
-    return () => {
-      clearInterval(charTimer);
-    };
   }, [shouldShow, currentStep, guideState.muted]);
 
   if (!shouldShow || !screenDef || !currentStep || !screenKey) return null;

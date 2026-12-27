@@ -120,13 +120,17 @@ export default function Index() {
   const [conn, setConn] = useState<ConnectionStatus | null>(configured ? null : 'misconfigured');
   // A configured build opens the app only on a proven RPC. An unconfigured build has no backend to
   // prove, so it resolves immediately to the local-mode path.
-  const gateSatisfied = configured ? conn === 'connected' : conn !== null;
+  //
+  // Speed contract (Dec 2026): the app opens the moment the device has what it needs — auth restored
+  // and the cached store hydrated. The connection probe keeps running in the background and feeds
+  // the backend-health store, so screens refresh themselves once it answers and the offline banner
+  // shows when it cannot. Waiting on the probe here held every cold start for up to ~17s on a weak
+  // connection. The one state that still stops here is a build whose backend is misconfigured,
+  // because that is a broken release, not a slow network.
+  const gateSatisfied = configured ? conn !== 'misconfigured' : conn !== null;
   const ready = coreReady && gateSatisfied;
-  // A configured build that could not connect is blocked on screen in the app shells. On web the gate
-  // never blocks: the public landing page must load even when the backend does not answer, so visitors
-  // see the product instead of an "unavailable" wall.
-  const blocked = configured && coreReady && conn !== null && conn !== 'connected' && Platform.OS !== 'web';
-  const webLanding = configured && conn !== null && conn !== 'connected' && Platform.OS === 'web';
+  const blocked = configured && coreReady && conn === 'misconfigured' && Platform.OS !== 'web';
+  const webLanding = configured && conn === 'misconfigured' && Platform.OS === 'web';
   const fade = useRef(new Animated.Value(0)).current;
   const hasNavigated = useRef(false);
   const [stuck, setStuck] = useState(false);
@@ -295,12 +299,12 @@ export default function Index() {
       {blocked ? (
         <View style={styles.blocked} accessibilityLiveRegion="polite">
           <Text variant="body" tone="primary" style={styles.blockedTitle}>
-            {conn === 'offline' ? 'Offline Mode' : conn === 'misconfigured' ? 'Backend not configured' : 'Cannot reach Hallyu'}
+            {String(conn) === 'offline' ? 'Offline Mode' : conn === 'misconfigured' ? 'Backend not configured' : 'Cannot reach Hallyu'}
           </Text>
           <Text variant="caption" tone="secondary" style={styles.blockedBody}>
             {gateDetail(conn)}
           </Text>
-          {conn === 'offline' ? (
+          {String(conn) === 'offline' ? (
             <View style={styles.buttonGroup}>
               <Pressable
                 onPress={goToDownloads}

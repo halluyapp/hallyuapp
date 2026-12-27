@@ -435,6 +435,34 @@ function authFailure(e: unknown, isGoogle = false): AuthError {
   return new AuthError('unknown', `${rawMessage}${hint}`);
 }
 
+/**
+ * The last account this device finished provisioning, keyed by the identity's `sub`. Cold start
+ * uses it to open the app instantly for a returning member while `register_profile` re-confirms
+ * the account in the background — instead of holding the splash for that round trip (which on a
+ * weak connection took up to a minute, and offline ended in the recovery screen).
+ */
+const LAST_USER_KEY = 'hallyu.auth.lastUser.v1';
+
+async function readCachedUser(sub: string): Promise<AuthUser | null> {
+  try {
+    const raw = await AsyncStorage.getItem(LAST_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { sub?: string; user?: AuthUser };
+    if (parsed?.sub !== sub || !parsed.user?.id) return null;
+    return parsed.user;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(sub: string, user: AuthUser): void {
+  void AsyncStorage.setItem(LAST_USER_KEY, JSON.stringify({ sub, user })).catch(() => {});
+}
+
+function clearCachedUser(): void {
+  void AsyncStorage.removeItem(LAST_USER_KEY).catch(() => {});
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -445,9 +473,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const booted = useRef(false);
 
   const completeBackendProvisioning = useCallback(
-    async (identity: RorkAuth.RorkIdentity, preferredName?: string, provider: AuthProviderName = 'google') => {
+    async (identity: RorkAuth.RorkIdentity, preferredName?: string, provider: AuthProviderName = 'google', instant = false) => {
       const generation = sessionGeneration.current;
       const key = `${generation}:${identity.sub}`;
+      // Returning member on cold start: open with the cached account now, confirm in the background.
+      if (instant) {
+        const cached = await readCachedUser(identity.sub);
+        if (cached && generation === sessionGeneration.current) {
+          setProvisioningError(null);
+          setUser(cached);
+          setStatus('signedIn');
+          markBoot(`auth:instant:${cached.id}`);
+          void (async () => {
+            try {
+              const run = provisionWithRetry(
+                () => registerBackendProfile(identity, preferredName, provider),
+                () => generation === sessionGeneration.current,
+              );
+              const next = await run;
+              if (generation !== sessionGeneration.current || !next) return;
+              writeCachedUser(identity.sub, next);
+              setUser((cur) => (cur && cur.id === next.id && cur.handle === next.handle && cur.displayName === next.displayName && cur.avatarUrl === next.avatarUrl ? cur : next));
+            } catch (e) {
+              if (generation !== sessionGeneration.current) return;
+              if ((e instanceof AuthError && e.code === 'credentials') || isUnrecoverableJwtError(e)) {
+                // The server no longer accepts this session: sign out for real.
+                sessionGeneration.current += 1;
+                clearCachedUser();
+                if (provider === 'google') await RorkAuth.clearStoredTokens().catch(() => {});
+                setBackendAccessToken(null);
+                setUser(null);
+                setProvisioningError(authFailure(e, provider === 'google').message);
+                setStatus('signedOut');
+                return;
+              }
+              // Network trouble: stay in the app on cached data; the next launch or refresh retries.
+              reportError('auth.instant.confirm', e);
+            }
+          })();
+          return cached;
+        }
+      }
       try {
         let run = provisioning.current?.key === key ? provisioning.current.run : null;
         if (!run) {
@@ -470,6 +536,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProvisioningError(null);
         setUser(next);
         setStatus('signedIn');
+        writeCachedUser(identity.sub, next);
         markBoot(`auth:profile-ready:${next.id}`);
         return next;
       } catch (e) {
@@ -611,7 +678,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           } else {
             try {
               setBackendAccessToken(tokens.accessToken);
-              await completeBackendProvisioning(identity, undefined, 'google');
+              await completeBackendProvisioning(identity, undefined, 'google', true);
               markBoot('auth:session-restored');
               return;
             } catch (err) {
@@ -644,7 +711,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setBackendAccessToken(session.access_token);
             const { identity, preferredName } = supabaseIdentityFromUser(session.user);
             const provider = detectSupabaseProvider(session.user as { app_metadata?: Record<string, unknown>; identities?: { provider?: string }[] });
-            await completeBackendProvisioning(identity, preferredName, provider);
+            await completeBackendProvisioning(identity, preferredName, provider, true);
             markBoot(provider === 'google' ? 'auth:google-session-restored' : 'auth:email-session-restored');
             return;
           }
@@ -908,6 +975,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     await AsyncStorage.removeItem(GUEST_KEY).catch(() => {});
     await AsyncStorage.removeItem(ACCOUNT_KEY).catch(() => {});
+    clearCachedUser();
     setUser(null);
     setRecoveryPending(false);
     setProvisioningError(null);
@@ -933,6 +1001,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       clearLocalAccountStorage: async () => {
         await AsyncStorage.removeItem(ACCOUNT_KEY).catch(() => {});
         await AsyncStorage.removeItem(GUEST_KEY).catch(() => {});
+        clearCachedUser();
       },
       clearLocalSessionState: () => {
         setBackendAccessToken(null);

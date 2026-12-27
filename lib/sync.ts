@@ -50,6 +50,7 @@ import { isServerPostRemoved, pruneInactivePosts, selectReconcileCandidateIds } 
 import type { AppState, Action, Prefs } from './store';
 import type { Collection, Comment, Community, Drama, FandomId, Post, ReactionKind, User, WatchlistItem } from './model';
 import { formatFandomOf } from './fandoms';
+import { enqueue, isDeviceOnline, isRetryableNetworkFailure, supersede } from './outbox';
 
 // ── Failed writes ──────────────────────────────────────────────────────────────────────────────
 
@@ -203,11 +204,72 @@ export function adoptLocal(action: Action): void {
   applyLocal(action);
 }
 
-function write(action: Action, prev: AppState, scope: string, work: Promise<unknown>): void {
-  void work.catch((e) => {
+/**
+ * Writes that are safe to replay later when the network drops. Everything else (deletes of posts,
+ * reports, profile edits with media) rolls back on failure as before.
+ */
+const REPLAYABLE_SCOPES = new Set([
+  'addPost',
+  'addComment',
+  'react',
+  'save',
+  'follow',
+  'dramaNotify',
+  'watch.remove',
+  'watch.upsert',
+  'watch.progress',
+  'prefs',
+  'onboarding',
+  'readNotifications',
+  'deleteNotifications',
+  'muteUser',
+  'muteDrama',
+  'collectionItem',
+  'joinCommunity',
+]);
+
+function outboxKey(action: Action, scope: string): string {
+  const a = action as unknown as Record<string, unknown>;
+  const id =
+    (a.targetId as string | undefined) ??
+    (a.postId as string | undefined) ??
+    (a.dramaId as string | undefined) ??
+    (a.userId as string | undefined) ??
+    ((a.post as { id?: string } | undefined)?.id) ??
+    ((a.comment as { id?: string } | undefined)?.id) ??
+    (a.id as string | undefined) ??
+    (a.collectionId ? `${String(a.collectionId)}:${String(a.dramaId ?? '')}` : undefined);
+  // Prefs/onboarding/notification writes are "latest wins"; ids keep separate targets apart.
+  return `${scope}:${(a.kind as string | undefined) ?? ''}:${id ?? Math.random().toString(36).slice(2)}`;
+}
+
+function write(action: Action, prev: AppState, scope: string, send: () => Promise<unknown>): void {
+  const key = outboxKey(action, scope);
+  const giveUp = (e: unknown) => {
     revert(action, prev);
     reportError(`sync.${scope}`, e);
     publishFailure({ scope, message: FAILURE_COPY[scope] ?? 'That change was not saved', rolledBack: true, error: e });
+  };
+  supersede(key);
+  const replayable = REPLAYABLE_SCOPES.has(scope);
+  if (replayable && !isDeviceOnline()) {
+    // Known offline: do not wait for a request deadline — park it now, it sends on reconnect.
+    enqueue({ key, scope, run: send, onGiveUp: giveUp });
+    return;
+  }
+  let work: Promise<unknown>;
+  try {
+    work = send();
+  } catch (e) {
+    work = Promise.reject(e);
+  }
+  void work.catch((e) => {
+    if (replayable && isRetryableNetworkFailure(e)) {
+      // Weak or no connection: keep the change on screen and send it when the network is back.
+      enqueue({ key, scope, run: send, onGiveUp: giveUp });
+      return;
+    }
+    giveUp(e);
   });
 }
 
@@ -230,68 +292,64 @@ export function mirrorAction(action: Action, prev: AppState, next: AppState): vo
 
   switch (action.type) {
     case 'addPost':
-      write(action, prev, 'addPost', social.insertPost(action.post, action.post.authorId ?? me, worldOf(next, action.post.context.dramaId)));
+      write(action, prev, 'addPost', () => social.insertPost(action.post, action.post.authorId ?? me, worldOf(next, action.post.context.dramaId)));
       return;
     case 'editPost':
-      write(action, prev, 'editPost', social.updatePost(action.id, action.patch, worldOf(next, action.patch.context?.dramaId)));
+      write(action, prev, 'editPost', () => social.updatePost(action.id, action.patch, worldOf(next, action.patch.context?.dramaId)));
       return;
     case 'deletePost':
-      write(action, prev, 'deletePost', social.deletePost(action.id));
+      write(action, prev, 'deletePost', () => social.deletePost(action.id));
       return;
     case 'addComment':
-      write(action, prev, 'addComment', social.insertComment(action.comment, action.comment.authorId || me));
+      write(action, prev, 'addComment', () => social.insertComment(action.comment, action.comment.authorId || me));
       return;
     case 'deleteComment':
-      write(action, prev, 'deleteComment', social.deleteComment(action.id));
+      write(action, prev, 'deleteComment', () => social.deleteComment(action.id));
       return;
     case 'react': {
       const target = action.isComment ? { commentId: action.targetId } : { postId: action.targetId };
-      write(action, prev, 'react', social.setReaction(me, target, action.kind));
+      write(action, prev, 'react', () => social.setReaction(me, target, action.kind));
       return;
     }
     case 'save': {
       const on = next.saves.includes(action.postId);
-      if (on !== prev.saves.includes(action.postId)) write(action, prev, 'save', social.setSaved(me, action.postId, on));
+      if (on !== prev.saves.includes(action.postId)) write(action, prev, 'save', () => social.setSaved(me, action.postId, on));
       return;
     }
     case 'follow': {
       const on = next.follows[action.kind].includes(action.id);
       if (on !== prev.follows[action.kind].includes(action.id)) {
-        write(action, prev, 'follow', social.setFollow(FOLLOW_KINDS[action.kind], action.id, on));
+        write(action, prev, 'follow', () => social.setFollow(FOLLOW_KINDS[action.kind], action.id, on));
       }
       return;
     }
     case 'dramaNotify':
-      write(action, prev, 'dramaNotify', social.setTitleAlert(action.id, action.on));
+      write(action, prev, 'dramaNotify', () => social.setTitleAlert(action.id, action.on));
       return;
     case 'watch': {
       if (action.status === null) {
-        write(action, prev, 'watch.remove', social.removeWatchlist(action.dramaId));
+        write(action, prev, 'watch.remove', () => social.removeWatchlist(action.dramaId));
       } else {
         const item = next.watchlist[action.dramaId];
-        if (item) write(action, prev, 'watch.upsert', social.upsertWatchlist(action.dramaId, item));
+        if (item) write(action, prev, 'watch.upsert', () => social.upsertWatchlist(action.dramaId, item));
       }
       return;
     }
     case 'progress':
     case 'note': {
       const item = next.watchlist[action.dramaId];
-      if (item) write(action, prev, 'watch.progress', social.upsertWatchlist(action.dramaId, item));
+      if (item) write(action, prev, 'watch.progress', () => social.upsertWatchlist(action.dramaId, item));
       return;
     }
     case 'prefs':
-      write(action, prev, 'prefs', social.mergePreferences(action.patch));
+      write(action, prev, 'prefs', () => social.mergePreferences(action.patch));
       return;
     case 'profile':
-      write(action, prev, 'profile', social.updateProfile(me, action.patch));
+      write(action, prev, 'profile', () => social.updateProfile(me, action.patch));
       return;
     case 'onboarding':
       if ('done' in action.patch || 'step' in action.patch || 'fandoms' in action.patch || 'genres' in action.patch) {
-        write(
-          action,
-          prev,
-          'onboarding',
-          social.completeOnboarding({ worlds: next.onboarding.fandoms, genres: next.onboarding.genres, step: next.onboarding.step }),
+        write(action, prev, 'onboarding', () => social.completeOnboarding({ worlds: next.onboarding.fandoms, genres: next.onboarding.genres, step: next.onboarding.step }),
         );
       }
       return;
@@ -303,7 +361,7 @@ export function mirrorAction(action: Action, prev: AppState, next: AppState): vo
       } else {
         pendingReadGroupUntil = { group: group ?? null, until };
       }
-      write(action, prev, 'readNotifications', social.markNotificationsRead(action.id ? [action.id] : undefined, group));
+      write(action, prev, 'readNotifications', () => social.markNotificationsRead(action.id ? [action.id] : undefined, group));
       return;
     }
     case 'deleteNotifications': {
@@ -314,45 +372,45 @@ export function mirrorAction(action: Action, prev: AppState, next: AppState): vo
       } else {
         pendingDeleteGroupUntil = { group: group ?? null, until };
       }
-      write(action, prev, 'deleteNotifications', social.deleteNotifications(action.ids, group));
+      write(action, prev, 'deleteNotifications', () => social.deleteNotifications(action.ids, group));
       return;
     }
     case 'block': {
       const on = next.blockedUsers.includes(action.userId);
-      if (on !== prev.blockedUsers.includes(action.userId)) write(action, prev, 'block', social.setBlock(action.userId, on));
+      if (on !== prev.blockedUsers.includes(action.userId)) write(action, prev, 'block', () => social.setBlock(action.userId, on));
       return;
     }
     case 'muteUser': {
       const on = next.mutedUsers.includes(action.userId);
-      if (on !== prev.mutedUsers.includes(action.userId)) write(action, prev, 'muteUser', social.setMute('user', action.userId, on));
+      if (on !== prev.mutedUsers.includes(action.userId)) write(action, prev, 'muteUser', () => social.setMute('user', action.userId, on));
       return;
     }
     case 'muteDrama': {
       const on = next.mutedDramas.includes(action.dramaId);
-      if (on !== prev.mutedDramas.includes(action.dramaId)) write(action, prev, 'muteDrama', social.setMute('title', action.dramaId, on));
+      if (on !== prev.mutedDramas.includes(action.dramaId)) write(action, prev, 'muteDrama', () => social.setMute('title', action.dramaId, on));
       return;
     }
     case 'report':
-      write(action, prev, 'report', social.reportContent(action.targetType ?? 'post', action.id, action.reason ?? 'other', action.detail));
+      write(action, prev, 'report', () => social.reportContent(action.targetType ?? 'post', action.id, action.reason ?? 'other', action.detail));
       return;
     case 'upsertCollection': {
       const collection = next.collections.find((c) => c.id === action.collection.id);
-      if (collection) write(action, prev, 'upsertCollection', social.upsertCollection(collection, me));
+      if (collection) write(action, prev, 'upsertCollection', () => social.upsertCollection(collection, me));
       return;
     }
     case 'deleteCollection':
-      write(action, prev, 'deleteCollection', social.deleteCollection(action.id));
+      write(action, prev, 'deleteCollection', () => social.deleteCollection(action.id));
       return;
     case 'collectionItem': {
       const collection = next.collections.find((c) => c.id === action.collectionId);
       const item = collection?.items.find((i) => i.dramaId === action.dramaId);
-      write(action, prev, 'collectionItem', social.setCollectionItem(action.collectionId, action.dramaId, action.on, item?.note));
+      write(action, prev, 'collectionItem', () => social.setCollectionItem(action.collectionId, action.dramaId, action.on, item?.note));
       return;
     }
     case 'joinCommunity': {
       const on = next.joinedCommunities.includes(action.id);
       if (on !== prev.joinedCommunities.includes(action.id)) {
-        write(action, prev, 'joinCommunity', social.joinCommunity(action.id, on));
+        write(action, prev, 'joinCommunity', () => social.joinCommunity(action.id, on));
       }
       return;
     }

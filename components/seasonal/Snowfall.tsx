@@ -1,3 +1,4 @@
+import { deviceTier } from '../../lib/deviceTier';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, AppState, Easing, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useReduceMotion } from '../../lib/hooks';
@@ -43,9 +44,11 @@ function makeFlakes(count: number, width: number): Flake[] {
 export function Snowfall({ count, intensity = 'normal' }: { count?: number; intensity?: 'light' | 'normal' }) {
   const { themeKey, snowEnabled } = useSeasonal();
   const reduce = useReduceMotion();
-  const on = themeKey === 'christmas' && snowEnabled && !reduce;
+  // Low-end phones skip the effect entirely: dozens of animated views over a scrolling feed cost
+  // frames there, and smooth scrolling matters more than decoration.
+  const on = themeKey === 'christmas' && snowEnabled && !reduce && deviceTier() !== 'low';
   if (!on) return null;
-  return <SnowLayer count={count ?? (intensity === 'light' ? 16 : 30)} />;
+  return <SnowLayer count={count ?? (intensity === 'light' ? 10 : 18)} />;
 }
 
 function SnowLayer({ count }: { count: number }) {
