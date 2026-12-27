@@ -156,6 +156,23 @@ export function Wordmark({ size = 24 }: { size?: number }) {
           }}
         />
       </View>
+      {/* 한류 — "Hallyu" in Hangul, the Korean wave the app is named for. System font carries the glyphs. */}
+      <Animated.Text
+        accessibilityElementsHidden
+        importantForAccessibility="no"
+        style={{
+          fontSize: size * 0.46,
+          lineHeight: size * 0.6,
+          fontWeight: '700',
+          color: colors.textTertiary,
+          marginLeft: size * 0.3,
+          marginTop: size * 0.5,
+          letterSpacing: 0.5,
+          opacity: dot,
+        }}
+      >
+        한류
+      </Animated.Text>
     </View>
   );
 }

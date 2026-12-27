@@ -9,7 +9,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
-import { colors, motion, space } from '../../constants/theme';
+import { colors, space } from '../../constants/theme';
 import { haptic } from '../../lib/hooks';
 import { Text } from './Text';
 
@@ -43,13 +43,15 @@ export function Segmented<T extends string>({
   const x = useRef(new Animated.Value(0)).current;
   const w = useRef(new Animated.Value(0)).current;
   const scrollRef = useRef<ScrollView>(null);
+  const inset = (tabW: number) => (isScrollable ? space.x3 : Math.max(space.x3, tabW * 0.32));
 
   useEffect(() => {
     const l = layouts[value];
     if (!l) return;
     Animated.parallel([
-      Animated.timing(x, { toValue: l.x, duration: motion.short, useNativeDriver: false }),
-      Animated.timing(w, { toValue: l.w, duration: motion.short, useNativeDriver: false }),
+      // A short rounded bar centred under the label reads cleaner than a full-width rule.
+      Animated.spring(x, { toValue: l.x + inset(l.w), useNativeDriver: false, speed: 22, bounciness: 4 }),
+      Animated.spring(w, { toValue: Math.max(16, l.w - inset(l.w) * 2), useNativeDriver: false, speed: 22, bounciness: 4 }),
     ]).start();
     if (isScrollable) scrollRef.current?.scrollTo({ x: Math.max(0, l.x - 80), animated: true });
   }, [value, layouts, x, w, isScrollable]);
@@ -96,7 +98,7 @@ export function Segmented<T extends string>({
               <Text
                 variant={variant === 'pill' ? 'label' : 'titleSmall'}
                 numberOfLines={1}
-                style={{ color: active ? colors.textPrimary : colors.textSecondary }}
+                style={{ color: active ? colors.textPrimary : colors.textTertiary }}
               >
                 {it.label}
               </Text>
@@ -140,16 +142,16 @@ const styles = StyleSheet.create({
     minHeight: 45,
     backgroundColor: colors.canvas,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(255,255,255,0.07)',
+    borderBottomColor: 'rgba(255,255,255,0.08)',
     zIndex: 2,
   },
   pillOuter: { flexShrink: 0, zIndex: 2 },
   row: { flexDirection: 'row', position: 'relative', minHeight: 44 },
   tab: { paddingHorizontal: space.x3, height: 44, justifyContent: 'center' },
   labelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  indicator: { position: 'absolute', bottom: 0, height: 2, backgroundColor: colors.accent, borderRadius: 1 },
+  indicator: { position: 'absolute', bottom: 0, height: 3, backgroundColor: colors.textPrimary, borderRadius: 2 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent },
-  pillWrap: { flexDirection: 'row', backgroundColor: colors.surface1, borderRadius: 999, padding: 3, gap: 2 },
+  pillWrap: { flexDirection: 'row', backgroundColor: colors.surface1, borderRadius: 999, padding: 3, gap: 2, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.borderSubtle },
   pill: { flex: 1, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 999 },
-  pillActive: { backgroundColor: colors.surface3 },
+  pillActive: { backgroundColor: colors.surface3, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.borderStrong },
 });

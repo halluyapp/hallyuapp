@@ -9,10 +9,10 @@ import { SEASONAL_THEME_COLORS, type SeasonalColorOverride, type SeasonalThemeKe
 export const palette = {
   ink1000: '#000000',
   ink950: '#0A0A0A',
-  ink900: '#0F0F10',
-  ink850: '#161618',
-  ink800: '#1C1C1F',
-  ink700: '#26262B',
+  ink900: '#0E0E11',
+  ink850: '#151519',
+  ink800: '#1C1C21',
+  ink700: '#27272E',
   ink600: '#34343A',
   ink500: '#4B4B53',
   ink450: '#61616B',
@@ -46,12 +46,12 @@ export const colors = {
   surface2: palette.ink850,
   surface3: palette.ink800,
   /** Glass layers: 4% white fill, 6% white border, blurred backdrop. */
-  glass: 'rgba(255,255,255,0.04)',
-  glassBorder: 'rgba(255,255,255,0.06)',
-  borderSubtle: palette.ink800,
-  borderStrong: palette.ink450,
+  glass: 'rgba(255,255,255,0.05)',
+  glassBorder: 'rgba(255,255,255,0.08)',
+  borderSubtle: 'rgba(255,255,255,0.08)',
+  borderStrong: 'rgba(255,255,255,0.16)',
   textPrimary: palette.white,
-  textSecondary: palette.gray500,
+  textSecondary: '#9A9AA3',
   // 4.95:1 on the canvas and 4.52:1 on surface1 — the previous #48484A measured 2.30:1, which is
   // below every legibility threshold there is. Tertiary still reads as the quietest text tier
   // because secondary and primary are lighter still; it is now quiet *and* readable.
@@ -157,17 +157,17 @@ export const type = {
   title: t(18, 24, fonts.bold, { letterSpacing: -0.25 }),
   titleSmall: t(15.5, 21, fonts.bold, { letterSpacing: -0.15 }),
   /** --text-body 16/1.55/500 — dark-mode optical compensation for crisp OLED reading. */
-  bodyLarge: t(16.5, 25.5, fonts.medium, { letterSpacing: 0.05 }),
-  body: t(15.5, 23.5, fonts.medium, { letterSpacing: 0.05 }),
+  bodyLarge: t(16.5, 25, fonts.regular, { letterSpacing: 0 }),
+  body: t(15.5, 22.5, fonts.regular, { letterSpacing: 0 }),
   /** --text-callout 15/1.42/400 — list items. */
-  bodySmall: t(14.5, 21, fonts.regular, { letterSpacing: 0.05 }),
+  bodySmall: t(14.5, 20.5, fonts.regular, { letterSpacing: 0 }),
   label: t(13.5, 18, fonts.semibold, { letterSpacing: -0.05 }),
   /** --text-caption 13/1.35/500 — metadata. */
-  caption: t(12.5, 17, fonts.medium, { color: colors.textSecondary }),
+  caption: t(13, 17.5, fonts.regular, { color: colors.textSecondary }),
   /** --text-overline 11/1.2/700 uppercase, letter-spacing 0.08em. */
-  overline: t(11, 14, fonts.bold, { letterSpacing: 0.9, textTransform: 'uppercase', color: colors.textSecondary }),
+  overline: t(11, 14, fonts.semibold, { letterSpacing: 1.1, textTransform: 'uppercase', color: colors.textSecondary }),
   button: t(14.5, 19, fonts.bold, { letterSpacing: -0.05 }),
-  tabLabel: t(11, 14, fonts.semibold),
+  tabLabel: t(10.5, 13, fonts.semibold, { letterSpacing: 0.1 }),
 } as const;
 
 export type TypeVariant = keyof typeof type;
@@ -188,17 +188,17 @@ export const space = {
   section: 32,
 } as const;
 
-export const radius = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, full: 999 } as const;
+export const radius = { xs: 6, sm: 10, md: 14, lg: 20, xl: 28, full: 999 } as const;
 
 export const sizes = {
   touch: 48,
   topBar: 56,
-  tabBar: 64,
+  tabBar: 60,
   /** left navigation rail on medium/expanded widths */
   rail: 80,
   /** Create circle — 56dp, radius 28, elevated above the tab pill. */
-  createButton: 56,
-  avatar: { xs: 24, sm: 32, md: 40, lg: 56, xl: 88 },
+  createButton: 44,
+  avatar: { xs: 24, sm: 32, md: 38, lg: 56, xl: 88 },
   poster: { s: 72, m: 104, l: 140, xl: 180 },
   readingColumn: 640,
   heroMax: 420,
@@ -223,7 +223,7 @@ export const motion = {
 
 /** Shadows are always pure black, never coloured. 1 cards · 2 floating · 3 sheets/modals. */
 export const shadows = {
-  card: { shadowColor: '#000', shadowOpacity: 0.4, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
+  card: { shadowColor: '#000', shadowOpacity: 0.35, shadowRadius: 12, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
   float: { shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 24, shadowOffset: { width: 0, height: 8 }, elevation: 12 },
   modal: { shadowColor: '#000', shadowOpacity: 0.6, shadowRadius: 48, shadowOffset: { width: 0, height: 16 }, elevation: 24 },
 } as const;

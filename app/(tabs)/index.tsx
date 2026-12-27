@@ -660,28 +660,19 @@ function Home() {
           center={<Wordmark />}
           right={
             <>
+              <LiveIndicator count={tonightCount} onPress={() => router.push('/events')} />
               <IconButton
                 icon="search-outline"
                 label="Search"
+                size={23}
                 onPress={() => router.push('/search')}
-                style={wc === 'compact' ? styles.compactBarBtn : undefined}
-              />
-              <IconButton
-                icon="trophy-outline"
-                label="Hallyu Awards 2026"
-                onPress={() => router.push('/awards')}
-                style={wc === 'compact' ? styles.compactBarBtn : undefined}
-              />
-              <IconButton
-                icon="flame-outline"
-                label={t('home.liveEvents')}
-                onPress={() => router.push('/events')}
                 style={wc === 'compact' ? styles.compactBarBtn : undefined}
               />
               {!guest ? (
                 <View style={{ position: 'relative' }}>
                   <IconButton
-                    icon="chatbubble-ellipses-outline"
+                    icon="paper-plane-outline"
+                    size={23}
                     label="Direct messages"
                     onPress={() => router.push('/messages')}
                     style={wc === 'compact' ? styles.compactBarBtn : undefined}
@@ -709,14 +700,17 @@ function Home() {
                   ) : null}
                 </View>
               ) : null}
-              <LiveIndicator count={tonightCount} onPress={() => router.push('/events')} />
               {guest ? (
-                <IconButton
-                  icon="person-circle-outline"
-                  label="Sign in"
+                <Pressable
                   onPress={() => router.push('/(auth)/welcome')}
-                  style={wc === 'compact' ? styles.compactBarBtn : undefined}
-                />
+                  accessibilityRole="button"
+                  accessibilityLabel="Sign in"
+                  style={({ pressed }) => [styles.signInPill, pressed ? { opacity: 0.8 } : null]}
+                >
+                  <Text variant="label" style={{ color: '#000' }}>
+                    Sign in
+                  </Text>
+                </Pressable>
               ) : null}
             </>
           }
@@ -1202,11 +1196,11 @@ const styles = StyleSheet.create({
   },
   guest: {
     margin: space.margin,
-    marginTop: 0,
+    marginTop: space.x3,
     padding: space.x4,
     backgroundColor: colors.surface1,
     borderRadius: radius.lg,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderSubtle,
   },
   liveStrip: {
@@ -1256,7 +1250,17 @@ const styles = StyleSheet.create({
   },
   pillHost: { position: 'absolute', top: 108, left: 0, right: 0, alignItems: 'center' },
   compactBarBtn: {
-    width: 38,
+    width: 42,
+  },
+  signInPill: {
+    height: 32,
+    paddingHorizontal: 14,
+    marginLeft: 6,
+    marginRight: 8,
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pill: {
     flexDirection: 'row',

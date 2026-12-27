@@ -5,7 +5,7 @@ import { usePathname } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, fonts, radius, space } from '../../constants/theme';
+import { colors, fonts, radius, sizes, space } from '../../constants/theme';
 import { useAuth } from '../../lib/auth';
 import { haptic } from '../../lib/hooks';
 import {
@@ -247,6 +247,7 @@ export function LiveGuideOverlay() {
     screenKey === 'explore' ||
     screenKey === 'shorts' ||
     screenKey === 'create' ||
+    screenKey === 'activity' ||
     screenKey === 'you';
 
   // One accent per app: the guide follows the live brand (or seasonal) accent; only the awards
@@ -254,7 +255,8 @@ export function LiveGuideOverlay() {
   const tint = screenKey === 'awards' ? currentStep.accentColor : colors.accentText;
   const fill = screenKey === 'awards' ? currentStep.accentColor : colors.accent;
 
-  const cardBottom = isMainTab ? Math.max(insets.bottom + 74, 82) : Math.max(insets.bottom + 16, 20);
+  // Sits just above the docked tab bar (60pt + safe area) on main tabs.
+  const cardBottom = isMainTab ? insets.bottom + sizes.tabBar + 10 : Math.max(insets.bottom + 16, 20);
 
   return (
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
@@ -285,15 +287,12 @@ export function LiveGuideOverlay() {
               />
               <Ionicons
                 name={screenDef.icon as keyof typeof Ionicons.glyphMap}
-                size={18}
+                size={15}
                 color={tint}
               />
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text numberOfLines={1} style={[styles.guideEyebrow, { color: tint }]}>
-                GUIDE · {screenDef.screenLabel.toUpperCase()}
-              </Text>
-              <Text numberOfLines={2} variant="titleSmall" style={{ color: '#fff', fontFamily: fonts.bold, lineHeight: 19 }}>
+              <Text numberOfLines={1} variant="titleSmall" style={{ color: '#fff', fontFamily: fonts.bold, lineHeight: 19 }}>
                 {currentStep.title}
               </Text>
             </View>
@@ -306,7 +305,7 @@ export function LiveGuideOverlay() {
             >
               <Ionicons
                 name={guideState.muted ? 'volume-mute-outline' : 'volume-high-outline'}
-                size={17}
+                size={15}
                 color={guideState.muted ? colors.textTertiary : '#fff'}
               />
             </Pressable>
@@ -317,7 +316,7 @@ export function LiveGuideOverlay() {
               accessibilityLabel="End live guide"
               style={styles.miniIcon}
             >
-              <Ionicons name="close" size={17} color={colors.textTertiary} />
+              <Ionicons name="close" size={15} color={colors.textTertiary} />
             </Pressable>
           </View>
 
@@ -369,13 +368,14 @@ const styles = StyleSheet.create({
     maxWidth: 520,
     backgroundColor: Platform.OS === 'web' ? 'rgba(13, 13, 20, 0.82)' : '#0D0D14',
     ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(24px) saturate(180%)' } as object) : null),
-    borderRadius: radius.xl,
+    borderRadius: radius.lg,
     borderWidth: StyleSheet.hairlineWidth * 2,
     borderColor: 'rgba(255,255,255,0.10)',
     overflow: 'hidden',
-    paddingHorizontal: space.x4,
-    paddingVertical: space.x3 + 2,
-    gap: space.x2 + 2,
+    paddingHorizontal: space.x3 + 2,
+    paddingTop: space.x3,
+    paddingBottom: space.x2 + 2,
+    gap: space.x2,
     shadowColor: '#000',
     shadowOpacity: 0.65,
     shadowRadius: 24,
@@ -383,11 +383,11 @@ const styles = StyleSheet.create({
     elevation: 18,
   },
   accentEdge: { position: 'absolute', top: 0, left: space.x6, right: space.x6, height: 1.5, borderRadius: 1, opacity: 0.9 },
-  cardTop: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
+  cardTop: { flexDirection: 'row', alignItems: 'center', gap: space.x2 + 2 },
   beaconCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     borderWidth: 1.5,
     backgroundColor: 'rgba(255,255,255,0.04)',
     alignItems: 'center',
@@ -395,7 +395,7 @@ const styles = StyleSheet.create({
   },
   beaconRing: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: 18,
+    borderRadius: 14,
     borderWidth: 1.5,
   },
   guideEyebrow: {
@@ -404,19 +404,18 @@ const styles = StyleSheet.create({
     letterSpacing: 1.4,
   },
   miniIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.06)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   typewriterText: {
-    fontFamily: fonts.medium,
-    fontSize: 14,
-    lineHeight: 20,
-    color: '#E4E4E9',
-    minHeight: 40,
+    fontFamily: fonts.regular,
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: '#C9C9D1',
   },
   footer: {
     flexDirection: 'row',
@@ -432,8 +431,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 14,
-    minHeight: 36,
+    paddingHorizontal: 13,
+    minHeight: 32,
     borderRadius: radius.full,
   },
 });

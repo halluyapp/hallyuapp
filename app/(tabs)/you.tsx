@@ -47,8 +47,7 @@ export default function You() {
         <View style={styles.guestWrap}>
           <LinearGradient
             pointerEvents="none"
-            colors={[withAlpha(colors.accent, 0.14), withAlpha(colors.accent, 0.04), 'rgba(0,0,0,0)']}
-            locations={[0, 0.55, 1]}
+            colors={[withAlpha(colors.accent, 0.06), 'rgba(0,0,0,0)']}
             style={styles.ambientGlow}
           />
           <View style={styles.guest}>
@@ -142,7 +141,7 @@ export default function You() {
 }
 
 const styles = StyleSheet.create({
-  guestWrap: { flex: 1, justifyContent: 'center' },
+  guestWrap: { flex: 1, justifyContent: 'flex-start', paddingTop: space.x6 },
   ambientGlow: { position: 'absolute', left: 0, right: 0, top: 0, height: 320 },
   guest: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.margin, paddingBottom: space.x12, maxWidth: 440, alignSelf: 'center', width: '100%' },
   identityCard: {

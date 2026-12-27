@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, SectionList, StyleSheet, View } from 'react-native';
@@ -265,13 +264,13 @@ export default function Activity() {
     return (
       <Screen header={<TopBar mode="root" title="Activity" large />}>
         <View style={styles.guestWrap}>
-          <LinearGradient
-            pointerEvents="none"
-            colors={[withAlpha(colors.accent, 0.14), withAlpha(colors.accent, 0.04), 'rgba(0,0,0,0)']}
-            locations={[0, 0.55, 1]}
-            style={styles.ambientGlow}
-          />
           <View style={styles.guestInner}>
+            <Text variant="headline" align="center">
+              Your activity lives here
+            </Text>
+            <Text variant="body" tone="secondary" align="center" style={{ marginTop: space.x2, marginBottom: space.x6 }}>
+              Reactions, replies, episode nights and mentions — once you join.
+            </Text>
             <View style={styles.previewCard}>
               <Text variant="overline" tone="tertiary" style={{ marginBottom: space.x2 }}>
                 WHAT SHOWS UP HERE
@@ -288,12 +287,6 @@ export default function Activity() {
                 </View>
               ))}
             </View>
-            <Text variant="headline" align="center" style={{ marginTop: space.x6 }}>
-              Your activity lives here
-            </Text>
-            <Text variant="body" tone="secondary" align="center" style={{ marginTop: space.x2 }}>
-              Reactions, replies, episode nights and mentions — once you join.
-            </Text>
             <View style={{ gap: space.x2 + 2, marginTop: space.x6, width: '100%' }}>
               <Button label="Join Hallyu" size="lg" block onPress={() => router.push('/(auth)/sign-up')} />
               <Button label="Sign in" variant="secondary" size="lg" block onPress={() => router.push('/(auth)/sign-in')} />
@@ -685,7 +678,7 @@ const styles = StyleSheet.create({
   },
   detailScroll: { maxHeight: 320 },
   detailContent: { paddingHorizontal: space.margin, paddingBottom: space.x4 },
-  guestWrap: { flex: 1, justifyContent: 'center' },
+  guestWrap: { flex: 1, justifyContent: 'flex-start', paddingTop: space.x8 },
   ambientGlow: { position: 'absolute', left: 0, right: 0, top: 0, height: 320 },
   guestInner: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.margin, paddingBottom: space.x12, maxWidth: 440, alignSelf: 'center', width: '100%' },
   previewCard: {

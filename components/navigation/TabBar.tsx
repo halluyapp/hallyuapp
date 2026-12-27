@@ -6,7 +6,7 @@ import { useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, fonts, motion, radius, shadows, sizes, space } from '../../constants/theme';
+import { colors, fonts, motion, radius, sizes, space } from '../../constants/theme';
 import { haptic, useApp, useLayout, useReduceMotion, useRequireMember } from '../../lib/hooks';
 import { springs } from '../../lib/motion';
 import { emitTabReTap, type TabRouteName } from '../../lib/tabEvents';
@@ -41,7 +41,7 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
   const rail = wc !== 'compact';
   const currentKey = state.routes[state.index]?.name as TabKey;
   const { hidden, reveal } = useTabBarMotion();
-  const translateY = hidden.interpolate({ inputRange: [0, 1], outputRange: [0, 96] });
+  const translateY = hidden.interpolate({ inputRange: [0, 1], outputRange: [0, sizes.tabBar + insets.bottom + 8] });
 
   const go = (key: TabKey) => {
     reveal();
@@ -109,7 +109,7 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
       ) : (
         <Animated.View
           pointerEvents="box-none"
-          style={[styles.bar, { bottom: insets.bottom + space.x4, height: sizes.tabBar, transform: [{ translateY }] }]}
+          style={[styles.bar, { height: sizes.tabBar + insets.bottom, paddingBottom: insets.bottom, transform: [{ translateY }] }]}
           accessibilityRole="tablist"
         >
           {items}
@@ -155,7 +155,7 @@ function TabItem({
       Animated.spring(pop, { toValue: 1, ...springs.snappy }).start();
     }
   }, [focused, flashed, reduce, pop, glow, flashA]);
-  const tint = focused || flashed ? colors.accent : colors.textSecondary;
+  const tint = focused ? colors.textPrimary : flashed ? colors.textPrimary : colors.textTertiary;
   const { themeKey } = useSeasonal();
   const snowCap = themeKey === 'christmas' && focused && !avatar;
   return (
@@ -180,7 +180,7 @@ function TabItem({
             <Avatar uri={avatar.uri} name={avatar.name} size={24} />
           </View>
         ) : (
-          <Ionicons name={icon} size={24} color={tint} />
+          <Ionicons name={icon} size={26} color={tint} />
         )}
         {snowCap ? (
           <View pointerEvents="none" style={styles.snowCap}>
@@ -196,9 +196,6 @@ function TabItem({
       </Animated.View>
       {rail ? null : (
         <>
-          <Text variant="tabLabel" style={{ color: tint }} maxFontSizeMultiplier={1.4} numberOfLines={1}>
-            {label}
-          </Text>
           {/* The Signal under the active tab — follows the active theme accent. */}
           <Animated.View pointerEvents="none" style={[styles.activeDot, { backgroundColor: colors.accentGlow, shadowColor: colors.accentGlow, opacity: glow, transform: [{ scale: glow }] }]} />
         </>
@@ -223,9 +220,9 @@ function CreateTab({ rail, onPress, onLongPress }: { rail: boolean; onPress: () 
       accessibilityHint="Tap to choose what to post. Hold for a quick post."
       style={[styles.item, rail ? styles.railCreateItem : null]}
     >
-      <Animated.View style={[styles.createLift, rail ? null : { transform: [{ translateY: -12 }, { scale: press }] }]}>
+      <Animated.View style={[styles.createLift, { transform: [{ scale: press }] }]}>
         <LinearGradient colors={[colors.accentGlow, colors.accent]} start={{ x: 0.3, y: 0 }} end={{ x: 0.7, y: 1 }} style={[styles.create, { shadowColor: colors.accent }]}>
-          <Ionicons name="add" size={26} color={colors.onAccent} />
+          <Ionicons name="add" size={24} color={colors.onAccent} />
         </LinearGradient>
       </Animated.View>
       {rail ? (
@@ -243,18 +240,16 @@ const styles = StyleSheet.create({
   snowCapDrip: { position: 'absolute', top: 4, left: 5, width: 4, height: 5, borderRadius: 2, backgroundColor: '#F8FAFC' },
   bar: {
     position: 'absolute',
-    left: space.x4,
-    right: space.x4,
+    left: 0,
+    right: 0,
+    bottom: 0,
     flexDirection: 'row',
     alignItems: 'stretch',
-    borderRadius: radius.full,
-    backgroundColor: Platform.OS === 'web' ? 'rgba(12, 12, 16, 0.72)' : 'rgba(12, 12, 16, 0.94)',
-    // Real Liquid-Glass frosted backdrop where supported (web); native keeps dense OLED fill.
-    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(28px) saturate(190%)' } as object) : null),
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.16)',
-    overflow: 'visible',
-    ...shadows.float,
+    paddingHorizontal: space.x2,
+    backgroundColor: Platform.OS === 'web' ? 'rgba(0, 0, 0, 0.94)' : '#000000',
+    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(24px) saturate(180%)' } as object) : null),
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255, 255, 255, 0.10)',
   },
   rail: { position: 'absolute', left: 0, top: 0, bottom: 0, width: sizes.rail, backgroundColor: colors.canvas, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: 'rgba(255,255,255,0.07)', alignItems: 'center' },
   railMark: { width: 44, height: 44, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', marginBottom: space.x6 },
@@ -263,25 +258,20 @@ const styles = StyleSheet.create({
   railItems: { alignItems: 'center', gap: space.x2 + 2 },
   railIndicator: { position: 'absolute', width: 48, height: 44, borderRadius: radius.md, backgroundColor: 'rgba(255,255,255,0.065)' },
   railActiveBar: { position: 'absolute', left: -10, width: 3, height: 20, borderRadius: 2, backgroundColor: colors.accent },
-  item: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  activeDot: { position: 'absolute', bottom: 5, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.accentGlow, shadowColor: colors.accentGlow, shadowOpacity: 0.9, shadowRadius: 4, shadowOffset: { width: 0, height: 0 } },
+  item: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3, minHeight: 48 },
+  activeDot: { position: 'absolute', bottom: 4, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.accentGlow, shadowColor: colors.accentGlow, shadowOpacity: 0.9, shadowRadius: 4, shadowOffset: { width: 0, height: 0 } },
   railItem: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', width: 60, height: 52, minHeight: 52, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingVertical: 6 },
   railCreateItem: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', width: 64, minHeight: 78, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingVertical: 4 },
-  flashPill: { ...StyleSheet.absoluteFillObject, borderRadius: radius.full, backgroundColor: colors.accent },
+  flashPill: { position: 'absolute', top: 6, bottom: 6, left: 8, right: 8, borderRadius: radius.md, backgroundColor: colors.accent },
   avatarRing: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
   avatarRingOn: { borderColor: colors.accent },
   createLift: { alignItems: 'center', justifyContent: 'center' },
   create: {
-    width: sizes.createButton,
-    height: sizes.createButton,
-    borderRadius: sizes.createButton / 2,
+    width: 48,
+    height: 34,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: colors.accent,
-    shadowOpacity: 0.42,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 0 },
-    elevation: 12,
   },
   unreadBadge: {
     position: 'absolute',

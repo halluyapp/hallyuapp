@@ -25,13 +25,13 @@ interface ButtonProps {
   testID?: string;
 }
 
-const heights: Record<ButtonSize, number> = { sm: 36, md: 44, lg: 52 };
-const paddings: Record<ButtonSize, number> = { sm: 12, md: 16, lg: 20 };
+const heights: Record<ButtonSize, number> = { sm: 34, md: 44, lg: 52 };
+const paddings: Record<ButtonSize, number> = { sm: 14, md: 20, lg: 24 };
 
 export function Button({ label, onPress, variant = 'primary', size = 'md', icon, iconRight, loading, disabled, block, style, accessibilityLabel, accessibilityState, testID }: ButtonProps) {
-  const bg = variant === 'primary' ? colors.accent : variant === 'danger' ? colors.dangerFill : variant === 'accentSoft' ? colors.accentSoft : variant === 'secondary' ? colors.surface2 : 'transparent';
+  const bg = variant === 'primary' ? colors.accent : variant === 'danger' ? colors.dangerFill : variant === 'accentSoft' ? colors.accentSoft : variant === 'secondary' ? colors.surface3 : 'transparent';
   const fg = variant === 'primary' || variant === 'danger' ? colors.onAccent : variant === 'accentSoft' ? colors.accentText : colors.textPrimary;
-  const border = variant === 'secondary' ? colors.borderStrong : 'transparent';
+  const border = variant === 'secondary' ? colors.borderSubtle : 'transparent';
   const h = heights[size];
   return (
     <Tap
@@ -42,14 +42,14 @@ export function Button({ label, onPress, variant = 'primary', size = 'md', icon,
       accessibilityState={{ disabled: !!disabled, busy: !!loading, ...accessibilityState }}
       testID={testID}
       hitSlop={size === 'sm' ? { top: 6, bottom: 6, left: 4, right: 4 } : 0}
-      style={[styles.base, { height: h, minHeight: h, paddingHorizontal: paddings[size], backgroundColor: bg, borderColor: border, borderWidth: variant === 'secondary' ? 1 : 0, alignSelf: block ? 'stretch' : 'flex-start' }, block ? { width: '100%' } : null, style]}
+      style={[styles.base, { height: h, minHeight: h, paddingHorizontal: paddings[size], backgroundColor: bg, borderColor: border, borderWidth: variant === 'secondary' ? StyleSheet.hairlineWidth : 0, alignSelf: block ? 'stretch' : 'flex-start' }, block ? { width: '100%' } : null, style]}
     >
       <View style={styles.row}>
         {loading ? (
           <ActivityIndicator color={fg} size="small" />
         ) : (
           <>
-            {icon ? <Ionicons name={icon} size={size === 'sm' ? 16 : 18} color={fg} style={{ marginRight: 8 }} /> : null}
+            {icon ? <Ionicons name={icon} size={size === 'sm' ? 15 : 18} color={fg} style={{ marginRight: size === 'sm' ? 6 : 8 }} /> : null}
             <Text variant={size === 'sm' ? 'label' : 'button'} style={{ color: fg }} numberOfLines={1}>
               {label}
             </Text>
@@ -62,7 +62,7 @@ export function Button({ label, onPress, variant = 'primary', size = 'md', icon,
 }
 
 const styles = StyleSheet.create({
-  base: { borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+  base: { borderRadius: radius.full, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 0 },
 });
 

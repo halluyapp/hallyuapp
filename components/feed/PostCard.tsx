@@ -3,7 +3,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
-import { aspect, colors, radius, space } from '../../constants/theme';
+import { aspect, colors, fonts, radius, space } from '../../constants/theme';
 import { dramaLabel } from '../../lib/fandoms';
 import { compact, seasonEpisodeLabel, timeAgo } from '../../lib/format';
 import { haptic, useApp, useLayout, useRequireMember } from '../../lib/hooks';
@@ -30,6 +30,9 @@ import { VerificationSeal } from '../recognition/VerificationSeal';
 import * as Clipboard from 'expo-clipboard';
 import { localDone, saveImage, saveVideo, MediaError } from '../../lib/media';
 import { videoUrl } from '../../lib/video';
+
+const AVATAR = 38;
+const GUTTER = 12;
 
 export const KIND_LABEL: Record<DiscussionKind, string> = { general: 'Discussion', theory: 'Theory', ending: 'Ending talk', character: 'Character', scene: 'Scene', question: 'Question' };
 export const TYPE_LABEL: Record<Post['type'], string> = { post: 'Post', reaction: 'Reaction', discussion: 'Discussion', review: 'Review', recommendation: 'Recommendation', short: 'Short' };
@@ -59,7 +62,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
   const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savePct, setSavePct] = useState(0);
-  const [toDevice, setToDevice] = useState(false);
+  const [, setToDevice] = useState(false);
   const author = getUser(post.authorId);
   const drama = getDrama(post.context.dramaId);
   const secondary = getDrama(post.context.secondaryDramaId);
@@ -69,7 +72,7 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
   // Follow straight from the feed — shown only for authors you don't follow yet.
   const showFollow = Boolean(author && !isMine && !detail && !state.follows.users.includes(post.authorId));
   const epLabel = seasonEpisodeLabel(post.context.season, post.context.episode, drama?.seasons.length);
-  const imageW = Math.min(width - margin * 2, 640);
+  const imageW = Math.min(width - margin * 2 - AVATAR - GUTTER, 600);
 
   const open = () => router.push(`/post/${post.id}`);
   const share = () => {
@@ -367,175 +370,160 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
     </View>
   );
 
+  const openAuthor = () => author && router.push(`/user/${author.handle}`);
   return (
     <>
       <View style={[styles.card, style]}>
         {reason ? (
           <View style={styles.reason}>
-            <Ionicons name="sparkles-outline" size={12} color={colors.textTertiary} />
+            <Ionicons name="sparkles" size={11} color={colors.textTertiary} />
             <Text variant="caption" tone="tertiary" numberOfLines={1}>
               {reason}
             </Text>
           </View>
         ) : null}
-
-        {/* Author */}
-        <View style={styles.author}>
-          <Pressable onPress={() => author && router.push(`/user/${author.handle}`)} accessibilityRole="link" accessibilityLabel={`${author?.displayName ?? 'Unknown'} profile`} hitSlop={6}>
-            <Avatar uri={author?.avatarUrl} avatarPath={author?.avatarPath} name={author?.displayName ?? '?'} size="md" />
+        <View style={styles.row}>
+          {/* Avatar column — Threads-style: the author anchors the left edge, the content reads in one clean column. */}
+          <Pressable onPress={openAuthor} accessibilityRole="link" accessibilityLabel={`${author?.displayName ?? 'Unknown'} profile`} hitSlop={6} style={styles.avatarCol}>
+            <Avatar uri={author?.avatarUrl} avatarPath={author?.avatarPath} name={author?.displayName ?? '?'} size={AVATAR} />
           </Pressable>
-          <View style={{ flex: 1, gap: 2 }}>
-            <View style={styles.nameRow}>
-              <Text variant="titleSmall" numberOfLines={1} onPress={() => author && router.push(`/user/${author.handle}`)}>
-                {author?.displayName ?? 'Unknown'}
-              </Text>
-              <VerificationSeal tier={author?.verificationTier} verified={author?.verified} size={15} />
-              {foundingSerial != null ? (
-                <Text variant="caption" tone="warm" numeric style={{ fontWeight: '700' }}>
-                  #{foundingSerial}
+          <View style={styles.content}>
+            {/* Author line */}
+            <View style={styles.author}>
+              <View style={styles.nameRow}>
+                <Text variant="titleSmall" numberOfLines={1} style={styles.name} onPress={openAuthor}>
+                  {author?.displayName ?? 'Unknown'}
                 </Text>
-              ) : null}
+                <VerificationSeal tier={author?.verificationTier} verified={author?.verified} size={14} />
+                {foundingSerial != null ? (
+                  <Text variant="caption" tone="warm" numeric style={{ fontFamily: fonts.bold }}>
+                    #{foundingSerial}
+                  </Text>
+                ) : null}
+                <Text variant="caption" tone="tertiary" numberOfLines={1} style={{ flexShrink: 1 }}>
+                  {timeAgo(post.createdAt)}
+                  {post.type !== 'post' ? ` · ${TYPE_LABEL[post.type]}` : ''}
+                  {post.editedAt ? ' · edited' : ''}
+                </Text>
+                <SpoilerTag level={post.spoiler} compact />
+              </View>
+              {showFollow && author ? <FollowButton kind="users" id={author.id} name={author.displayName} size="sm" tone="quiet" /> : null}
+              <Pressable
+                onPress={() => setMenu(true)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="More options"
+                style={({ pressed }) => [styles.more, pressed ? styles.actionPressed : null]}
+              >
+                <Ionicons name="ellipsis-horizontal" size={18} color={colors.textTertiary} />
+              </Pressable>
             </View>
-            <View style={styles.metaRow}>
-              <Text variant="caption" tone="tertiary" numberOfLines={1} style={{ flexShrink: 1 }}>
-                @{author?.handle} · {timeAgo(post.createdAt)}
-                {post.type !== 'post' ? ` · ${TYPE_LABEL[post.type]}` : ''}
-                {post.editedAt ? ' · edited' : ''}
-              </Text>
-              <SpoilerTag level={post.spoiler} compact />
-            </View>
-          </View>
-          {showFollow && author ? <FollowButton kind="users" id={author.id} name={author.displayName} size="sm" tone="quiet" /> : null}
-          <Pressable
-            onPress={() => setMenu(true)}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="More options"
-            style={({ pressed }) => [styles.more, pressed ? styles.actionPressed : null]}
-          >
-            <Ionicons name="ellipsis-horizontal" size={19} color={colors.textSecondary} />
-          </Pressable>
-        </View>
 
-        {/* Quiet unboxed editorial context row — thumbnail + typographic dots for X-fast scanning */}
-        {!hideContext && drama ? (
-          <View style={styles.context}>
-            <Pressable
-              onPress={() => router.push(post.context.episode ? `/episode/${drama.id}/${post.context.season ?? 1}/${post.context.episode}` : `/drama/${drama.id}`)}
-              style={({ pressed }) => [styles.contextMain, pressed ? { opacity: 0.72 } : null]}
-              accessibilityRole="link"
-              accessibilityLabel={`${drama.title}${epLabel ? ` ${epLabel}` : ''}`}
-            >
-              <Poster drama={drama} width={20} rounded={4} />
-              <Text variant="caption" tone="tertiary" numberOfLines={1}>
-                {dramaLabel(drama)}
-              </Text>
-              <Text variant="caption" tone="tertiary" accessibilityElementsHidden>
-                ·
-              </Text>
-              <Text variant="label" numberOfLines={1} style={{ flexShrink: 1, color: colors.textPrimary }}>
-                {drama.title}
-              </Text>
-              {epLabel ? (
-                <>
+            {/* Quiet unboxed editorial context row — thumbnail + typographic dots for X-fast scanning */}
+            {!hideContext && drama ? (
+              <View style={styles.context}>
+                <Pressable
+                  onPress={() => router.push(post.context.episode ? `/episode/${drama.id}/${post.context.season ?? 1}/${post.context.episode}` : `/drama/${drama.id}`)}
+                  style={({ pressed }) => [styles.contextMain, pressed ? { opacity: 0.72 } : null]}
+                  accessibilityRole="link"
+                  accessibilityLabel={`${drama.title}${epLabel ? ` ${epLabel}` : ''}`}
+                >
+                  <Poster drama={drama} width={20} rounded={4} />
+                  <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                    {dramaLabel(drama)}
+                  </Text>
                   <Text variant="caption" tone="tertiary" accessibilityElementsHidden>
                     ·
                   </Text>
-                  <Text variant="caption" tone="accent" numeric style={{ fontWeight: '700' }}>
-                    {epLabel}
+                  <Text variant="label" numberOfLines={1} style={{ flexShrink: 1, color: colors.textPrimary }}>
+                    {drama.title}
                   </Text>
-                </>
-              ) : null}
-            </Pressable>
-            {actors.length ? (
-              <Pressable
-                onPress={() => router.push(`/actor/${actors[0]!.id}`)}
-                hitSlop={6}
-                accessibilityRole="link"
-                accessibilityLabel={actors.map((a) => a!.name).join(', ')}
-                style={{ flexShrink: 1 }}
-              >
-                <Text variant="caption" tone="tertiary" numberOfLines={1}>
-                  · {actors.map((a) => a!.name).join(', ')}
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
-
-        {/* Body (veiled or not) */}
-        <SpoilerBlock id={post.id} level={post.spoiler} drama={drama} season={post.context.season} episode={post.context.episode} veiled={veiled}>
-          {Body}
-          {post.poll ? <PollBlock postId={post.id} poll={post.poll} /> : null}
-        </SpoilerBlock>
-
-        {/* Hashtags not already inline in the body */}
-        {post.hashtags.length && !veiled ? (
-          <View style={styles.tagRow}>
-            {post.hashtags
-              .filter((t) => detail || !post.body.toLowerCase().includes(`#${t.toLowerCase()}`))
-              .slice(0, 5)
-              .map((t) => (
-                <Pressable
-                  key={t}
-                  onPress={() => router.push({ pathname: '/search', params: { q: `#${t}`, scope: 'posts' } })}
-                  hitSlop={4}
-                  accessibilityRole="link"
-                  accessibilityLabel={`#${t}`}
-                >
-                  <Text variant="caption" tone="accent">
-                    #{t}
-                  </Text>
+                  {epLabel ? (
+                    <>
+                      <Text variant="caption" tone="tertiary" accessibilityElementsHidden>
+                        ·
+                      </Text>
+                      <Text variant="caption" tone="accent" numeric style={{ fontWeight: '700' }}>
+                        {epLabel}
+                      </Text>
+                    </>
+                  ) : null}
                 </Pressable>
-              ))}
-          </View>
-        ) : null}
-
-        {/* Reaction breakdown gets its own row; keeping it beside every action clipped Like and
-            Comment on narrow phones. The primary controls always remain on one reachable row. */}
-        <ReactionSummary counts={post.reactions} style={styles.reactionSummary} minKinds={2} />
-        <View style={styles.actions}>
-          <ReactionButton targetId={post.id} counts={post.reactions} />
-          <Tap scaleTo={0.86} onPress={onOpenComments ?? open} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel={`${post.commentCount} comments`}>
-            <Ionicons name="chatbubble-outline" size={19} color={colors.textSecondary} />
-            {post.commentCount ? (
-              <Text variant="label" tone="secondary" numeric>
-                {compact(post.commentCount)}
-              </Text>
+                {actors.length ? (
+                  <Pressable
+                    onPress={() => router.push(`/actor/${actors[0]!.id}`)}
+                    hitSlop={6}
+                    accessibilityRole="link"
+                    accessibilityLabel={actors.map((a) => a!.name).join(', ')}
+                    style={{ flexShrink: 1 }}
+                  >
+                    <Text variant="caption" tone="tertiary" numberOfLines={1}>
+                      · {actors.map((a) => a!.name).join(', ')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
             ) : null}
-          </Tap>
-          <Tap scaleTo={0.86} onPress={save} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel={saved ? 'Remove bookmark' : 'Bookmark post'} accessibilityState={{ selected: saved }}>
-            <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={19} color={saved ? colors.accentText : colors.textSecondary} />
-          </Tap>
-          <Tap scaleTo={0.86}
-            onPress={() => {
-              haptic.light();
-              setSnapshotOpen(true);
-            }}
-            hitSlop={8}
-            style={styles.action}
-            accessibilityRole="button"
-            accessibilityLabel={hasVideoOrOst ? 'Save post as video' : 'Save post as image'}
-          >
-            <Ionicons name={hasVideoOrOst ? 'videocam-outline' : 'camera-outline'} size={20} color={colors.textSecondary} />
-          </Tap>
-          {(post.video || post.images?.length) ? (
-            <Tap scaleTo={0.86} onPress={download} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel={toDevice ? 'Saved to device' : 'Download media'} accessibilityState={{ busy: saving }}>
+
+            {/* Body (veiled or not) */}
+            <SpoilerBlock id={post.id} level={post.spoiler} drama={drama} season={post.context.season} episode={post.context.episode} veiled={veiled}>
+              {Body}
+              {post.poll ? <PollBlock postId={post.id} poll={post.poll} /> : null}
+            </SpoilerBlock>
+
+            {/* Hashtags not already inline in the body */}
+            {post.hashtags.length && !veiled ? (
+              <View style={styles.tagRow}>
+                {post.hashtags
+                  .filter((t) => detail || !post.body.toLowerCase().includes(`#${t.toLowerCase()}`))
+                  .slice(0, 5)
+                  .map((t) => (
+                    <Pressable
+                      key={t}
+                      onPress={() => router.push({ pathname: '/search', params: { q: `#${t}`, scope: 'posts' } })}
+                      hitSlop={4}
+                      accessibilityRole="link"
+                      accessibilityLabel={`#${t}`}
+                    >
+                      <Text variant="caption" tone="accent">
+                        #{t}
+                      </Text>
+                    </Pressable>
+                  ))}
+              </View>
+            ) : null}
+
+
+            <ReactionSummary counts={post.reactions} style={styles.reactionSummary} minKinds={2} />
+            {/* Four primary actions, Instagram-order: react, comment, share — save sits apart on the right.
+                Save-as-image and download live in the ••• menu so the row never crowds on small phones. */}
+            <View style={styles.actions}>
+              <View style={styles.actionsLeft}>
+                <ReactionButton targetId={post.id} counts={post.reactions} />
+                <Tap scaleTo={0.86} onPress={onOpenComments ?? open} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel={`${post.commentCount} comments`}>
+                  <Ionicons name="chatbubble-outline" size={20} color={colors.textSecondary} />
+                  {post.commentCount ? (
+                    <Text variant="label" tone="secondary" numeric>
+                      {compact(post.commentCount)}
+                    </Text>
+                  ) : null}
+                </Tap>
+                <Tap scaleTo={0.86} onPress={share} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel="Share post">
+                  <Ionicons name="paper-plane-outline" size={20} color={colors.textSecondary} />
+                </Tap>
+              </View>
               {saving ? (
-                <Text variant="label" tone="accent" numeric>
-                  {savePct > 0 ? `${savePct}%` : '…'}
+                <Text variant="caption" tone="accent" numeric>
+                  {savePct > 0 ? `Saving ${savePct}%` : 'Saving…'}
                 </Text>
-              ) : (
-                <Ionicons name={toDevice ? 'download' : 'download-outline'} size={19} color={toDevice ? colors.accentText : colors.textSecondary} />
-              )}
-            </Tap>
-          ) : null}
-          <Tap scaleTo={0.86} onPress={share} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel="Share post">
-            <Ionicons name="share-outline" size={19} color={colors.textSecondary} />
-          </Tap>
+              ) : null}
+              <Tap scaleTo={0.86} onPress={save} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel={saved ? 'Remove bookmark' : 'Bookmark post'} accessibilityState={{ selected: saved }}>
+                <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={20} color={saved ? colors.textPrimary : colors.textSecondary} />
+              </Tap>
+            </View>
+          </View>
         </View>
       </View>
-
       <Sheet visible={menu} onClose={() => setMenu(false)} title={author ? `${TYPE_LABEL[post.type]} by ${author.displayName}` : TYPE_LABEL[post.type]}>
         <SheetRow
           icon={saved ? 'bookmark' : 'bookmark-outline'}
@@ -690,19 +678,23 @@ function PostCardBase({ post, reason, detail, hideContext, style, onOpenComments
 const styles = StyleSheet.create({
   card: {
     paddingHorizontal: space.margin,
-    paddingTop: space.x4 + 2,
-    paddingBottom: space.x2 + 2,
-    gap: 11,
+    paddingTop: space.x4,
+    paddingBottom: space.x1,
+    gap: space.x2,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(255,255,255,0.065)',
+    borderBottomColor: 'rgba(255,255,255,0.08)',
     backgroundColor: colors.canvas,
   },
-  tombstone: { flexDirection: 'row', alignItems: 'center', gap: space.x2 },
-  reason: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: -3 },
-  author: { flexDirection: 'row', alignItems: 'center', gap: space.x3 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  tombstone: { flexDirection: 'row', alignItems: 'center', gap: space.x2, paddingBottom: space.x4 },
+  reason: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: AVATAR + GUTTER - 17, marginBottom: -2 },
+  row: { flexDirection: 'row', gap: GUTTER },
+  avatarCol: { width: AVATAR, alignItems: 'center' },
+  content: { flex: 1, minWidth: 0, gap: 9 },
+  author: { flexDirection: 'row', alignItems: 'center', gap: space.x2, minHeight: 24, marginTop: -2 },
+  nameRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  name: { flexShrink: 1, fontSize: 15, lineHeight: 20 },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 1 },
-  more: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginRight: -10 },
+  more: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', marginRight: -6 },
   actionPressed: { backgroundColor: 'rgba(255,255,255,0.06)' },
   context: {
     flexDirection: 'row',
@@ -779,8 +771,9 @@ const styles = StyleSheet.create({
   quietTopicsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2 },
   tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, marginTop: -4 },
   reactionSummary: { alignSelf: 'flex-start', marginBottom: -4 },
-  actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.x1, marginTop: -2 },
-  action: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 44, minWidth: 40, paddingHorizontal: 4 },
+  actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.x2, marginTop: -4, marginLeft: -8 },
+  actionsLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.x3 },
+  action: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 44, minWidth: 40, paddingHorizontal: 6 },
   shortFallback: {
     borderRadius: radius.md,
     overflow: 'hidden',
