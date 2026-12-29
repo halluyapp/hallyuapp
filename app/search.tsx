@@ -151,19 +151,33 @@ export default function Search() {
         />
       }
     >
-      {!idle ? <Segmented scrollable items={[{ key: 'all', label: 'All' }, { key: 'dramas', label: 'Dramas' }, { key: 'actors', label: 'Actors' }, { key: 'people', label: 'People' }, { key: 'posts', label: 'Posts' }, { key: 'collections', label: 'Collections' }]} value={scope} onChange={setScope} /> : null}
+      {!idle ? (
+        <Segmented
+          scrollable
+          items={[
+            { key: 'all', label: 'All' },
+            { key: 'dramas', label: 'Dramas' },
+            { key: 'actors', label: 'Actors' },
+            { key: 'people', label: 'People' },
+            { key: 'posts', label: 'Posts' },
+            { key: 'collections', label: 'Collections' },
+          ]}
+          value={scope}
+          onChange={setScope}
+        />
+      ) : null}
 
       {idle ? (
         <ScrollView contentContainerStyle={padding} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           {/* Vibe Finder entry: describe a mood in a sentence. Examples fill the box and show results. */}
           <View style={styles.group}>
-            <Text variant="overline" tone="accent">
-              VIBE FINDER
-            </Text>
-            <Text variant="body" tone="secondary" style={{ marginTop: space.x1 }}>
-              Describe the drama you’re in the mood for, or type any world like Thai BL, GL, Anime, Cartoons, or Documentaries.
-            </Text>
-            <ChipRow style={{ marginTop: space.x2 }}>
+            <View style={{ paddingHorizontal: space.margin }}>
+              <Text variant="titleSmall">Search by mood</Text>
+              <Text variant="bodySmall" tone="secondary" style={{ marginTop: 2 }}>
+                Describe what you feel like watching, or type a world like Thai BL, GL or Anime.
+              </Text>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.margin, gap: space.x2, marginTop: space.x3 }}>
               {[
                 'A Thai Boys Love drama with campus romance',
                 'A completed C-Drama with a powerful female lead',
@@ -171,16 +185,21 @@ export default function Search() {
                 'Girls Love romance across Asian dramas',
                 'An animated series or cartoon with great battles',
               ].map((example) => (
-                <Chip key={example} label={example} onPress={() => { haptic.select(); setQ(example); }} />
+                <Chip
+                  key={example}
+                  label={example}
+                  onPress={() => {
+                    haptic.select();
+                    setQ(example);
+                  }}
+                />
               ))}
-            </ChipRow>
+            </ScrollView>
           </View>
           {/* Multi-Filter Catalog Discovery + Tonight's Pick */}
           <View style={styles.group}>
             <View style={styles.groupHead}>
-              <Text variant="overline" tone="accent">
-                MULTI-FILTER CATALOG BROWSER
-              </Text>
+              <Text variant="titleSmall">Browse the catalog</Text>
               {hasFilters ? (
                 <Pressable
                   onPress={() => {
@@ -203,17 +222,14 @@ export default function Search() {
                 <Pressable
                   onPress={async () => {
                     haptic.medium();
-                    const pick = await discoverCatalogTitles(
-                      { world: fWorld, genre: fGenre, provider: fProvider, minRating: 7.2, sort: 'random', limit: 1 },
-                      state.importedDramas,
-                    );
+                    const pick = await discoverCatalogTitles({ world: fWorld, genre: fGenre, provider: fProvider, minRating: 7.2, sort: 'random', limit: 1 }, state.importedDramas);
                     if (pick[0]) openDrama(pick[0]);
                   }}
                   hitSlop={8}
                   accessibilityRole="button"
                 >
                   <Text variant="label" tone="accent">
-                    ✨ Surprise me
+                    Surprise me
                   </Text>
                 </Pressable>
               )}
@@ -274,11 +290,13 @@ export default function Search() {
                   }}
                 />
               ))}
-              {([
-                { key: 'rating', label: 'Top Rated' },
-                { key: 'popular', label: 'Most Popular' },
-                { key: 'newest', label: 'Newest' },
-              ] as const).map((s) => (
+              {(
+                [
+                  { key: 'rating', label: 'Top Rated' },
+                  { key: 'popular', label: 'Most Popular' },
+                  { key: 'newest', label: 'Newest' },
+                ] as const
+              ).map((s) => (
                 <Chip
                   key={s.key}
                   label={s.label}
@@ -311,9 +329,7 @@ export default function Search() {
             {hasFilters ? (
               <View style={{ marginTop: space.x3 }}>
                 <View style={styles.groupHead}>
-                  <Text variant="overline">
-                    MATCHING TITLES {filterLoad.data ? `· ${filterLoad.data.length}` : ''}
-                  </Text>
+                  <Text variant="overline">MATCHING TITLES {filterLoad.data ? `· ${filterLoad.data.length}` : ''}</Text>
                 </View>
                 {filterLoad.showSkeleton ? <ListSkeleton rows={4} /> : null}
                 {(filterLoad.data ?? []).map((d) => (
@@ -354,22 +370,31 @@ export default function Search() {
               ))}
             </View>
           ) : null}
+          {trendingHashtags(state, 1).length > 0 ? (
+            <View style={styles.group}>
+              <Text variant="titleSmall" style={{ paddingHorizontal: space.margin, marginBottom: space.x3 }}>
+                Trending tags
+              </Text>
+              <ChipRow style={{ paddingHorizontal: space.margin }}>
+                {trendingHashtags(state, 12).map(({ tag: t }) => (
+                  <Chip
+                    key={t}
+                    label={`#${t}`}
+                    onPress={() => {
+                      setQ(`#${t}`);
+                      setScope('posts');
+                    }}
+                  />
+                ))}
+              </ChipRow>
+            </View>
+          ) : null}
           <View style={styles.group}>
-            <Text variant="overline" style={{ paddingHorizontal: space.margin, marginBottom: space.x2 }}>
-              Trending tags
-            </Text>
-            <ChipRow style={{ paddingHorizontal: space.margin }}>
-              {trendingHashtags(state, 12).map(({ tag: t }) => (
-                <Chip key={t} label={`#${t}`} onPress={() => { setQ(`#${t}`); setScope('posts'); }} />
-              ))}
-            </ChipRow>
-          </View>
-          <View style={styles.group}>
-            <Text variant="overline" style={{ paddingHorizontal: space.margin, marginBottom: space.x2 }}>
+            <Text variant="titleSmall" style={{ paddingHorizontal: space.margin, marginBottom: space.x2 }}>
               Trending dramas
             </Text>
             {trendingDramas(state, 6).map((d) => (
-              <DramaListRow key={d.id} drama={d} subtitle={`${d.year} · ${d.genres.slice(0, 2).join(', ')}`} />
+              <DramaListRow key={d.id} drama={d} style={{ paddingHorizontal: space.margin }} subtitle={`${d.year} · ${d.genres.slice(0, 2).join(', ')}`} />
             ))}
           </View>
           {!catalog.available ? (
@@ -396,7 +421,13 @@ export default function Search() {
               {(scope === 'all' || scope === 'dramas') && (
                 <Group title="Dramas" count={dramas.length} scopeKey="dramas">
                   {dramas.slice(0, limit(4)).map((d) => (
-                    <DramaListRow key={d.id} drama={d} subtitle={`${d.year}${d.network ? ` · ${d.network}` : ''} · ${d.genres.slice(0, 2).join(', ')}`} badge={d.provider && !state.importedDramas.some((x) => x.id === d.id) ? 'TMDB' : undefined} onPress={() => openDrama(d)} />
+                    <DramaListRow
+                      key={d.id}
+                      drama={d}
+                      subtitle={`${d.year}${d.network ? ` · ${d.network}` : ''} · ${d.genres.slice(0, 2).join(', ')}`}
+                      badge={d.provider && !state.importedDramas.some((x) => x.id === d.id) ? 'TMDB' : undefined}
+                      onPress={() => openDrama(d)}
+                    />
                   ))}
                   {remote.showSkeleton ? <ListSkeleton rows={2} /> : null}
                 </Group>
@@ -404,7 +435,13 @@ export default function Search() {
               {(scope === 'all' || scope === 'dramas') && local.episodes.length ? (
                 <Group title="Episodes" count={local.episodes.length} scopeKey="dramas">
                   {local.episodes.slice(0, limit(3)).map(({ drama, episode }) => (
-                    <DramaListRow key={episode.id} drama={drama} title={`${drama.title} · Ep ${episode.number}`} subtitle={episode.title ?? ''} onPress={() => router.push(`/episode/${drama.id}/${episode.season}/${episode.number}`)} />
+                    <DramaListRow
+                      key={episode.id}
+                      drama={drama}
+                      title={`${drama.title} · Ep ${episode.number}`}
+                      subtitle={episode.title ?? ''}
+                      onPress={() => router.push(`/episode/${drama.id}/${episode.season}/${episode.number}`)}
+                    />
                   ))}
                 </Group>
               ) : null}
@@ -446,7 +483,13 @@ export default function Search() {
                 </View>
               ) : null}
               {!total && !remote.loading ? (
-                <EmptyState icon="search-outline" title={`Nothing for “${debounced}”`} body={isTag ? 'No posts carry this tag yet. Be the first — tag it in a post.' : 'Check the spelling, try the original or English title, or search an actor’s name.'} actionLabel={isTag ? 'Post with this tag' : 'Browse Explore'} onAction={() => (isTag ? router.push({ pathname: '/create/post', params: { tag: debounced.slice(1) } }) : router.replace('/(tabs)/explore'))} />
+                <EmptyState
+                  icon="search-outline"
+                  title={`Nothing for “${debounced}”`}
+                  body={isTag ? 'No posts carry this tag yet. Be the first — tag it in a post.' : 'Check the spelling, try the original or English title, or search an actor’s name.'}
+                  actionLabel={isTag ? 'Post with this tag' : 'Browse Explore'}
+                  onAction={() => (isTag ? router.push({ pathname: '/create/post', params: { tag: debounced.slice(1) } }) : router.replace('/(tabs)/explore'))}
+                />
               ) : null}
               {debounced.length === 1 ? (
                 <Text variant="caption" tone="tertiary" style={{ paddingHorizontal: space.margin, marginTop: space.x3 }}>

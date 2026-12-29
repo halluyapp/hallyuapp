@@ -55,9 +55,11 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
   const [customBias, setCustomBias] = useState('');
 
   useEffect(() => {
-    AsyncStorage.getItem(`@hallyu/user_bias_${user.id}`).then((val) => {
-      if (val) setBias(val);
-    }).catch(() => {});
+    AsyncStorage.getItem(`@hallyu/user_bias_${user.id}`)
+      .then((val) => {
+        if (val) setBias(val);
+      })
+      .catch(() => {});
   }, [user.id]);
 
   const handleSelectBias = (name: string) => {
@@ -70,8 +72,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
   const syncProfile = useCallback(async () => {
     const syncCb = {
       getState,
-      apply: (patch: Parameters<typeof adoptBackendState>[0]['apply'] extends (p: infer P) => void ? P : never) =>
-        adoptLocal({ type: 'hydrate', state: patch }),
+      apply: (patch: Parameters<typeof adoptBackendState>[0]['apply'] extends (p: infer P) => void ? P : never) => adoptLocal({ type: 'hydrate', state: patch }),
       addPosts: (incoming: Post[]) => {
         for (const post of incoming) adoptLocal({ type: 'addPost', post });
       },
@@ -79,9 +80,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
     if (isMe) {
       await Promise.all([
         adoptBackendState(syncCb).catch(() => {}),
-        user.handle && user.handle !== 'you' && user.handle !== 'guest'
-          ? adoptProfileByHandle(user.handle, syncCb).catch(() => {})
-          : Promise.resolve(),
+        user.handle && user.handle !== 'you' && user.handle !== 'guest' ? adoptProfileByHandle(user.handle, syncCb).catch(() => {}) : Promise.resolve(),
       ]);
     } else if (user.handle && user.handle !== 'guest') {
       await adoptProfileByHandle(user.handle, syncCb).catch(() => {});
@@ -137,20 +136,20 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
     for (const w of myWorlds) {
       worldTally[w.id] = (worldTally[w.id] ?? 0) + 2;
     }
-    const totalWeight = Math.max(1, Object.values(worldTally).reduce((s, n) => s + n, 0));
-    const segments = FANDOM_IDS
-      .map((id) => ({
-        world: fandomById(id),
-        pct: Math.round(((worldTally[id] ?? 0) / totalWeight) * 100),
-      }))
+    const totalWeight = Math.max(
+      1,
+      Object.values(worldTally).reduce((s, n) => s + n, 0),
+    );
+    const segments = FANDOM_IDS.map((id) => ({
+      world: fandomById(id),
+      pct: Math.round(((worldTally[id] ?? 0) / totalWeight) * 100),
+    }))
       .filter((seg) => seg.pct > 0)
       .sort((a, b) => b.pct - a.pct);
     return {
       episodesWatched,
       hoursWatched: Math.round(minutesWatched / 60),
-      completedCount: isMe
-        ? items.filter((w) => w.status === 'completed').length
-        : user.favoriteDramaIds.length,
+      completedCount: isMe ? items.filter((w) => w.status === 'completed').length : user.favoriteDramaIds.length,
       segments,
     };
   }, [isMe, state.watchlist, getDrama, favorites, myWorlds, user.favoriteDramaIds.length]);
@@ -160,15 +159,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
   const header = (
     <View>
       {/* Cinema Cover Backdrop Hero */}
-      <Backdrop
-        uri={coverUri}
-        fallbackColor={coverTone}
-        width="100%"
-        height={138}
-        cinemaGradient
-        accentGlow={coverTone}
-        label={`${user.displayName} cover backdrop`}
-      />
+      <Backdrop uri={coverUri} fallbackColor={coverTone} width="100%" height={138} cinemaGradient accentGlow={coverTone} label={`${user.displayName} cover backdrop`} />
 
       <View style={[styles.head, { marginTop: -34 }]}>
         <View style={styles.avatarHeroRing}>
@@ -179,36 +170,16 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
             <Text variant="titleLarge" numberOfLines={1} style={{ flexShrink: 1 }}>
               {user.displayName}
             </Text>
-            <VerificationSeal
-              tier={user.verificationTier}
-              verified={user.verified}
-              size={19}
-              showPill
-              interactive
-              note={user.verificationNote}
-              handle={user.handle}
-            />
+            <VerificationSeal tier={user.verificationTier} verified={user.verified} size={19} showPill interactive note={user.verificationNote} handle={user.handle} />
             {user.isPrivate ? <Ionicons name="lock-closed" size={14} color={colors.textTertiary} /> : null}
           </View>
           <Text variant="bodySmall" tone="secondary">
             @{user.handle}
           </Text>
           <View style={styles.stats}>
-            <Stat
-              n={user.followers}
-              label="followers"
-              onPress={() => router.push({ pathname: '/user/[handle]/connections', params: { handle: user.handle, tab: 'followers' } })}
-            />
-            <Stat
-              n={user.following}
-              label="following"
-              onPress={() => router.push({ pathname: '/user/[handle]/connections', params: { handle: user.handle, tab: 'following' } })}
-            />
-            <Stat
-              n={watchDna.completedCount}
-              label={isMe ? 'completed' : 'favorites'}
-              onPress={() => (isMe ? router.push({ pathname: '/watchlist', params: { status: 'completed' } }) : undefined)}
-            />
+            <Stat n={user.followers} label="followers" onPress={() => router.push({ pathname: '/user/[handle]/connections', params: { handle: user.handle, tab: 'followers' } })} />
+            <Stat n={user.following} label="following" onPress={() => router.push({ pathname: '/user/[handle]/connections', params: { handle: user.handle, tab: 'following' } })} />
+            <Stat n={watchDna.completedCount} label={isMe ? 'completed' : 'favorites'} onPress={() => (isMe ? router.push({ pathname: '/watchlist', params: { status: 'completed' } }) : undefined)} />
           </View>
         </View>
       </View>
@@ -246,13 +217,13 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
       <View style={styles.actions}>
         {isMe ? (
           <>
-            <Button label="Edit profile" variant="secondary" size="sm" icon="create-outline" onPress={() => router.push('/edit-profile')} />
+            <Button label="Edit profile" variant="secondary" size="sm" onPress={() => router.push('/edit-profile')} style={{ flex: 1 }} />
             {hasModeratorAccess(user.role) ? (
-              <Button label="Admin" variant="primary" size="sm" icon="shield-half-outline" onPress={() => router.push('/admin')} />
+              <Button label="Admin" variant="secondary" size="sm" onPress={() => router.push('/admin')} style={{ flex: 1 }} />
             ) : (
-              <Button label="Messages" variant="secondary" size="sm" icon="chatbubble-ellipses-outline" onPress={() => router.push('/messages')} />
+              <Button label="Messages" variant="secondary" size="sm" onPress={() => router.push('/messages')} style={{ flex: 1 }} />
             )}
-            <Button label="Share card" variant="secondary" size="sm" icon="share-social-outline" onPress={share} />
+            <IconButton icon="share-social-outline" label="Share profile card" onPress={share} filled />
           </>
         ) : blocked ? (
           <Button
@@ -266,14 +237,10 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
           />
         ) : (
           <>
-            <FollowButton kind="users" id={user.id} name={user.displayName} style={{ flex: 1 }} />
-            <Button
-              label="Message"
-              variant="secondary"
-              size="sm"
-              icon="chatbubble-ellipses-outline"
-              onPress={() => router.push(`/messages/${user.handle}`)}
-            />
+            <View style={{ flex: 1 }}>
+              <FollowButton kind="users" id={user.id} name={user.displayName} block />
+            </View>
+            <Button label="Message" variant="secondary" size="sm" onPress={() => router.push(`/messages/${user.handle}`)} style={{ flex: 1 }} />
             <IconButton icon="share-social-outline" label="Share profile" onPress={share} filled />
             <IconButton icon="ellipsis-horizontal" label="More" onPress={() => setMenu(true)} filled />
           </>
@@ -287,7 +254,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
           <AwardsShelf user={user} isMe={isMe} />
 
           {/* Watch DNA Identity Card */}
-          {(isMe || watchDna.segments.length > 0) ? (
+          {isMe || watchDna.segments.length > 0 ? (
             <View style={styles.dnaCard}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                 <Text variant="overline" tone="accent">
@@ -524,9 +491,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
       : { title: 'No public collections', body: 'Their shelves are private or empty.' },
   };
 
-  const refreshControl = (
-    <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />
-  );
+  const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />;
 
   return (
     <>
@@ -660,14 +625,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
               'Lisa (BLACKPINK)',
               'Jennie (BLACKPINK)',
             ].map((name) => (
-              <Pressable
-                key={name}
-                onPress={() => handleSelectBias(name)}
-                style={[
-                  styles.biasOptionPill,
-                  bias === name && { borderColor: '#FF6584', backgroundColor: 'rgba(255,101,132,0.18)' },
-                ]}
-              >
+              <Pressable key={name} onPress={() => handleSelectBias(name)} style={[styles.biasOptionPill, bias === name && { borderColor: '#FF6584', backgroundColor: 'rgba(255,101,132,0.18)' }]}>
                 <Text variant="label" style={{ color: bias === name ? '#FF6584' : colors.textPrimary }}>
                   {name}
                 </Text>
@@ -675,13 +633,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
             ))}
           </View>
           <View style={{ flexDirection: 'row', gap: space.x2, marginTop: space.x2 }}>
-            <TextInput
-              value={customBias}
-              onChangeText={setCustomBias}
-              placeholder="Or type custom idol / actor name…"
-              placeholderTextColor={colors.textTertiary}
-              style={styles.customBiasInput}
-            />
+            <TextInput value={customBias} onChangeText={setCustomBias} placeholder="Or type custom idol / actor name…" placeholderTextColor={colors.textTertiary} style={styles.customBiasInput} />
             <Button
               label="Set"
               size="sm"
@@ -766,14 +718,33 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.78)',
   },
   worlds: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, paddingHorizontal: space.margin, marginTop: space.x3 },
-  worldChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, paddingHorizontal: 10, borderRadius: radius.full, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'rgba(255,255,255,0.04)' },
+  worldChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: radius.full,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(255,255,255,0.04)',
+  },
   stats: { flexDirection: 'row', gap: space.x4, marginTop: space.x2 },
   bio: { paddingHorizontal: space.margin, marginTop: space.x4 },
   actions: { flexDirection: 'row', gap: space.x2, paddingHorizontal: space.margin, marginTop: space.x4, alignItems: 'center' },
   shelfHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: space.margin, marginBottom: space.x3 },
   progress: { height: 3, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 2, marginTop: 6, overflow: 'hidden' },
   progressFill: { height: 3, backgroundColor: colors.accent },
-  slot: { width: sizes.poster.s, aspectRatio: 2 / 3, borderRadius: radius.sm, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
+  slot: {
+    width: sizes.poster.s,
+    aspectRatio: 2 / 3,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   hint: {
     flexDirection: 'row',
     alignItems: 'center',

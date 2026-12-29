@@ -1,18 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Image,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, FlatList, Image, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { VoiceReplyButton } from '../components/ai/AiRichCards';
 import { type ComposerImageAttachment } from '../components/operator/OperatorComposer';
@@ -22,28 +12,11 @@ import { Text } from '../components/ui/Text';
 import { useToast } from '../components/ui/Toast';
 import { TopBar } from '../components/ui/TopBar';
 import { colors, radius, space } from '../constants/theme';
-import {
-  NARI_DEFAULT_MODEL,
-  NARI_MODELS,
-  type AgentToolEvent,
-} from '../lib/api/aiGateway';
+import { NARI_DEFAULT_MODEL, NARI_MODELS, type AgentToolEvent } from '../lib/api/aiGateway';
 import { pickImageAttachment } from '../lib/api/imagePick';
-import {
-  clearAllNariThreads,
-  deleteNariThread,
-  listNariMessages,
-  listNariThreads,
-  renameNariThread,
-  type NariChatMessage,
-  type NariThread,
-} from '../lib/api/nariChat';
+import { clearAllNariThreads, deleteNariThread, listNariMessages, listNariThreads, renameNariThread, type NariChatMessage, type NariThread } from '../lib/api/nariChat';
 import { operatorApi } from '../lib/api/operator';
-import {
-  mergeMessagesWithBackgroundRun,
-  nariBackgroundManager,
-  useNariBackgroundRuns,
-  type NariSeedMessage,
-} from '../lib/nariBackground';
+import { mergeMessagesWithBackgroundRun, nariBackgroundManager, useNariBackgroundRuns, type NariSeedMessage } from '../lib/nariBackground';
 import { cancelVoiceNote, startVoiceNote, stopVoiceNote, stopVoicePlayback, voiceApi } from '../lib/api/voice';
 import { timeAgo } from '../lib/format';
 import { haptic, useApp, useRequireMember } from '../lib/hooks';
@@ -62,6 +35,7 @@ type UiMessage = {
 };
 
 export default function NariChatScreen() {
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const toast = useToast();
   const requireMember = useRequireMember();
@@ -131,10 +105,7 @@ export default function NariChatScreen() {
 
   const sending = activeRun?.status === 'running';
 
-  const activeModelMeta = useMemo(
-    () => NARI_MODELS.find((m) => m.id === model) ?? NARI_MODELS[0],
-    [model],
-  );
+  const activeModelMeta = useMemo(() => NARI_MODELS.find((m) => m.id === model) ?? NARI_MODELS[0], [model]);
 
   useEffect(() => {
     return () => {
@@ -261,14 +232,7 @@ export default function NariChatScreen() {
   );
 
   const runTurn = useCallback(
-    (
-      history: UiMessage[],
-      activeThreadId: string | null,
-      userText: string,
-      saveUser = true,
-      attachedImg?: ComposerImageAttachment | null,
-      userMsgId?: string,
-    ) => {
+    (history: UiMessage[], activeThreadId: string | null, userText: string, saveUser = true, attachedImg?: ComposerImageAttachment | null, userMsgId?: string) => {
       const uid = userMsgId ?? history[history.length - 1]?.id ?? `local-user-${Date.now()}`;
       const seedHistory: NariSeedMessage[] = history.map((m) => ({
         id: m.id,
@@ -409,11 +373,7 @@ export default function NariChatScreen() {
                   {ev.status === 'running' ? (
                     <ActivityIndicator size="small" color={colors.accent} />
                   ) : (
-                    <Ionicons
-                      name={ev.status === 'error' ? 'alert-circle-outline' : 'checkmark-circle'}
-                      size={13}
-                      color={ev.status === 'error' ? colors.danger : colors.success}
-                    />
+                    <Ionicons name={ev.status === 'error' ? 'alert-circle-outline' : 'checkmark-circle'} size={13} color={ev.status === 'error' ? colors.danger : colors.success} />
                   )}
                   <Text variant="caption" tone="secondary" style={{ flex: 1, fontSize: 11 }} numberOfLines={2}>
                     <Text variant="caption" style={{ fontWeight: '700', color: colors.textPrimary, fontSize: 11 }}>
@@ -478,13 +438,7 @@ export default function NariChatScreen() {
             </Pressable>
             <VoiceReplyButton text={item.content} />
             {item.id === lastAssistantId ? (
-              <Pressable
-                onPress={handleRegenerate}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Regenerate answer"
-                style={styles.msgActionBtn}
-              >
+              <Pressable onPress={handleRegenerate} hitSlop={8} accessibilityRole="button" accessibilityLabel="Regenerate answer" style={styles.msgActionBtn}>
                 <Ionicons name="refresh" size={13} color={colors.textSecondary} />
                 <Text variant="caption" tone="secondary" style={{ fontSize: 11 }}>
                   Retry
@@ -504,49 +458,55 @@ export default function NariChatScreen() {
       header={
         <TopBar
           mode="stack"
-          title="Nari"
-          subtitle={`${activeModelMeta.label} · real-time streaming`}
           left={
+            <View style={styles.headerSide}>
+              <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} hitSlop={6} accessibilityRole="button" accessibilityLabel="Back" style={styles.headerBtn}>
+                <Ionicons name="chevron-back" size={22} color={colors.textPrimary} />
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setDrawerOpen(true);
+                  void refreshThreads();
+                }}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Open chat history"
+                style={styles.headerBtn}
+              >
+                <Ionicons name="time-outline" size={20} color={colors.textPrimary} />
+              </Pressable>
+            </View>
+          }
+          center={
             <Pressable
-              onPress={() => {
-                setDrawerOpen(true);
-                void refreshThreads();
-              }}
-              hitSlop={8}
+              onPress={() => setModelSheetOpen(true)}
+              hitSlop={6}
               accessibilityRole="button"
-              accessibilityLabel="Open chat history"
-              style={styles.headerBtn}
+              accessibilityLabel={`Nari, using ${activeModelMeta.label}. Choose AI model`}
+              style={styles.headerTitle}
             >
-              <Ionicons name="menu" size={20} color={colors.textPrimary} />
+              <Text variant="title" numberOfLines={1}>
+                Nari
+              </Text>
+              <View style={styles.modelLine}>
+                <Text variant="caption" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
+                  {activeModelMeta.label}
+                </Text>
+                <Ionicons name="chevron-down" size={12} color={colors.textSecondary} />
+              </View>
             </Pressable>
           }
           right={
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Pressable onPress={startNewChat} hitSlop={8} accessibilityRole="button" accessibilityLabel="New chat" style={styles.headerBtn}>
-                <Ionicons name="create-outline" size={17} color={colors.textPrimary} />
-              </Pressable>
-              <Pressable
-                onPress={() => setModelSheetOpen(true)}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Choose AI model"
-                style={[styles.modelChip, { backgroundColor: withAlpha(colors.accent, 0.12), borderColor: withAlpha(colors.accent, 0.3) }]}
-              >
-                <Ionicons name="sparkles" size={12} color={colors.accent} />
-                <Text variant="caption" style={{ color: colors.accent, fontWeight: '700', fontSize: 11 }}>
-                  {activeModelMeta.label}
-                </Text>
+            <View style={[styles.headerSide, { justifyContent: 'flex-end' }]}>
+              <Pressable onPress={startNewChat} hitSlop={6} accessibilityRole="button" accessibilityLabel="New chat" style={styles.headerBtn}>
+                <Ionicons name="create-outline" size={20} color={colors.textPrimary} />
               </Pressable>
             </View>
           }
         />
       }
     >
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={56}
-      >
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={56}>
         <FlatList
           ref={listRef}
           data={messages}
@@ -576,18 +536,8 @@ export default function NariChatScreen() {
                 Your private AI chat across Claude, GPT, and Gemini — text, image vision, and voice notes.
               </Text>
               <View style={styles.starterGrid}>
-                {[
-                  'Recommend a top-rated K-drama to start tonight',
-                  'Where should I start with Korean webtoons?',
-                  'Plan a 5-day Seoul itinerary around film locations',
-                ].map((prompt) => (
-                  <Pressable
-                    key={prompt}
-                    onPress={() => handleSend(prompt)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Ask Nari: ${prompt}`}
-                    style={styles.starterChip}
-                  >
+                {['Recommend a top-rated K-drama to start tonight', 'Where should I start with Korean webtoons?', 'Plan a 5-day Seoul itinerary around film locations'].map((prompt) => (
+                  <Pressable key={prompt} onPress={() => handleSend(prompt)} accessibilityRole="button" accessibilityLabel={`Ask Nari: ${prompt}`} style={styles.starterChip}>
                     <Ionicons name="sparkles-outline" size={14} color={colors.accent} />
                     <Text variant="caption" tone="secondary" style={{ flex: 1 }}>
                       {prompt}
@@ -612,13 +562,7 @@ export default function NariChatScreen() {
         ) : null}
 
         <View style={[styles.composerBar, { paddingBottom: Math.max(insets.bottom, space.x2) }]}>
-          <Pressable
-            onPress={handleAttachImage}
-            hitSlop={6}
-            style={styles.toolIconBtn}
-            accessibilityRole="button"
-            accessibilityLabel="Attach an image"
-          >
+          <Pressable onPress={handleAttachImage} hitSlop={6} style={styles.toolIconBtn} accessibilityRole="button" accessibilityLabel="Attach an image">
             <Ionicons name="image-outline" size={20} color={imageAttachment ? colors.accent : colors.textPrimary} />
           </Pressable>
           <Pressable
@@ -650,12 +594,7 @@ export default function NariChatScreen() {
             }}
           />
           {sending ? (
-            <Pressable
-              onPress={handleStop}
-              style={[styles.sendBtn, { backgroundColor: colors.surface2 }]}
-              accessibilityRole="button"
-              accessibilityLabel="Stop generating"
-            >
+            <Pressable onPress={handleStop} style={[styles.sendBtn, { backgroundColor: colors.surface2 }]} accessibilityRole="button" accessibilityLabel="Stop generating">
               <Ionicons name="stop" size={18} color={colors.textPrimary} />
             </Pressable>
           ) : (
@@ -702,35 +641,19 @@ export default function NariChatScreen() {
                     </Text>
                   </Pressable>
                 ) : null}
-                <Pressable
-                  onPress={startNewChat}
-                  style={[styles.drawerAction, { backgroundColor: colors.accent }]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Start a new chat"
-                >
+                <Pressable onPress={startNewChat} style={[styles.drawerAction, { backgroundColor: colors.accent }]} accessibilityRole="button" accessibilityLabel="Start a new chat">
                   <Ionicons name="add" size={16} color={colors.onAccent} />
                   <Text variant="caption" style={{ color: colors.onAccent, fontWeight: '700' }}>
                     New
                   </Text>
                 </Pressable>
-                <Pressable
-                  onPress={() => setDrawerOpen(false)}
-                  style={styles.headerBtn}
-                  accessibilityRole="button"
-                  accessibilityLabel="Close history"
-                >
+                <Pressable onPress={() => setDrawerOpen(false)} style={styles.headerBtn} accessibilityRole="button" accessibilityLabel="Close history">
                   <Ionicons name="close" size={20} color={colors.textPrimary} />
                 </Pressable>
               </View>
             </View>
             <View style={{ paddingHorizontal: space.margin, paddingBottom: space.x2 }}>
-              <TextInput
-                value={drawerSearch}
-                onChangeText={setDrawerSearch}
-                placeholder="Search saved chats…"
-                placeholderTextColor={colors.textTertiary}
-                style={styles.drawerSearchInput}
-              />
+              <TextInput value={drawerSearch} onChangeText={setDrawerSearch} placeholder="Search saved chats…" placeholderTextColor={colors.textTertiary} style={styles.drawerSearchInput} />
             </View>
             {threadsLoading ? (
               <View style={{ padding: space.x8 }}>
@@ -752,12 +675,7 @@ export default function NariChatScreen() {
                   <View style={styles.threadRow}>
                     {renamingId === item.id ? (
                       <View style={{ flex: 1, flexDirection: 'row', gap: 6, alignItems: 'center' }}>
-                        <TextInput
-                          value={renameText}
-                          onChangeText={setRenameText}
-                          style={[styles.drawerSearchInput, { flex: 1 }]}
-                          autoFocus
-                        />
+                        <TextInput value={renameText} onChangeText={setRenameText} style={[styles.drawerSearchInput, { flex: 1 }]} autoFocus />
                         <Pressable
                           onPress={async () => {
                             const next = renameText.trim();
@@ -776,12 +694,7 @@ export default function NariChatScreen() {
                       </View>
                     ) : (
                       <>
-                        <Pressable
-                          onPress={() => void openThread(item)}
-                          style={styles.threadMain}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Open chat ${item.title}`}
-                        >
+                        <Pressable onPress={() => void openThread(item)} style={styles.threadMain} accessibilityRole="button" accessibilityLabel={`Open chat ${item.title}`}>
                           <Ionicons name="chatbubble-ellipses-outline" size={15} color={colors.textTertiary} />
                           <View style={{ flex: 1, gap: 1 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -814,13 +727,7 @@ export default function NariChatScreen() {
                         >
                           <Ionicons name="pencil-outline" size={15} color={colors.textSecondary} />
                         </Pressable>
-                        <Pressable
-                          onPress={() => void removeThread(item.id)}
-                          hitSlop={8}
-                          accessibilityRole="button"
-                          accessibilityLabel="Delete chat"
-                          style={styles.threadDelete}
-                        >
+                        <Pressable onPress={() => void removeThread(item.id)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Delete chat" style={styles.threadDelete}>
                           <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
                         </Pressable>
                       </>
@@ -834,22 +741,12 @@ export default function NariChatScreen() {
       </Modal>
 
       {/* Model sheet — 6 verified models */}
-      <Modal
-        visible={modelSheetOpen}
-        animationType="fade"
-        transparent
-        onRequestClose={() => setModelSheetOpen(false)}
-      >
+      <Modal visible={modelSheetOpen} animationType="fade" transparent onRequestClose={() => setModelSheetOpen(false)}>
         <View style={styles.drawerScrim}>
           <View style={styles.modelPanel}>
             <View style={styles.drawerHeader}>
               <Text variant="titleSmall">Nari’s models</Text>
-              <Pressable
-                onPress={() => setModelSheetOpen(false)}
-                style={styles.headerBtn}
-                accessibilityRole="button"
-                accessibilityLabel="Close model picker"
-              >
+              <Pressable onPress={() => setModelSheetOpen(false)} style={styles.headerBtn} accessibilityRole="button" accessibilityLabel="Close model picker">
                 <Ionicons name="close" size={20} color={colors.textPrimary} />
               </Pressable>
             </View>
@@ -983,15 +880,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: radius.sm,
-    backgroundColor: colors.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderStrong,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  headerSide: { width: 84, flexDirection: 'row', alignItems: 'center' },
+  headerTitle: { flex: 1, alignItems: 'center', justifyContent: 'center', minWidth: 0 },
+  modelLine: { flexDirection: 'row', alignItems: 'center', gap: 3, maxWidth: '100%' },
   modelChip: {
     flexDirection: 'row',
     alignItems: 'center',

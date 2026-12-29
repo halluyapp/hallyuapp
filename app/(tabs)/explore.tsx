@@ -66,10 +66,7 @@ export default function Explore() {
     setSpinningPick(true);
     haptic.medium();
     try {
-      const picks = await discoverCatalogTitles(
-        { sort: 'random', minRating: 7.2, limit: 1 },
-        state.importedDramas,
-      );
+      const picks = await discoverCatalogTitles({ sort: 'random', minRating: 7.2, limit: 1 }, state.importedDramas);
       if (picks[0]) {
         const [adopted] = adoptDramas([picks[0]]);
         const chosen = adopted ?? picks[0];
@@ -89,22 +86,13 @@ export default function Explore() {
   const topRatedLoad = useDramas((s) => catalog.topRated(1, s));
   const upcomingLoad = useDramas((s) => catalog.upcoming(s));
   const netflixLoad = useDramas((s) => catalog.onProvider(NETFLIX, s));
-  const thisYearLoad = useDramas(
-    () => discoverCatalogTitles({ minYear: currentYear, maxYear: currentYear, sort: 'popular', limit: 40 }, state.importedDramas),
-    [currentYear],
-  );
-  const lastYearLoad = useDramas(
-    () => discoverCatalogTitles({ minYear: lastYear, maxYear: lastYear, sort: 'popular', limit: 40 }, state.importedDramas),
-    [lastYear],
-  );
+  const thisYearLoad = useDramas(() => discoverCatalogTitles({ minYear: currentYear, maxYear: currentYear, sort: 'popular', limit: 40 }, state.importedDramas), [currentYear]);
+  const lastYearLoad = useDramas(() => discoverCatalogTitles({ minYear: lastYear, maxYear: lastYear, sort: 'popular', limit: 40 }, state.importedDramas), [lastYear]);
   const faces = useLoad<Actor[]>(async (s) => adoptActors(await catalog.trendingPeople(s)), [], catalog.available);
 
   const [billboardCategory, setBillboardCategory] = useState<BillboardCategory>('all');
   const categoryLoad = useLoad<Drama[]>(
-    async (s) =>
-      billboardCategory === 'all'
-        ? []
-        : adoptDramas(await catalog.byFandom(billboardCategory, 'trending', 1, s)),
+    async (s) => (billboardCategory === 'all' ? [] : adoptDramas(await catalog.byFandom(billboardCategory, 'trending', 1, s))),
     [billboardCategory],
     catalog.available && billboardCategory !== 'all',
   );
@@ -172,24 +160,13 @@ export default function Explore() {
         trending: trendingLoad.data,
         airing: airingLoad.data,
         popular: popularLoad.data,
-        byWorld:
-          billboardCategory !== 'all' && categoryLoad.data
-            ? { [billboardCategory]: categoryLoad.data }
-            : undefined,
+        byWorld: billboardCategory !== 'all' && categoryLoad.data ? { [billboardCategory]: categoryLoad.data } : undefined,
         posts: state.posts,
         watchlist: state.watchlist,
         category: billboardCategory,
         limit: 10,
       }),
-    [
-      trendingLoad.data,
-      airingLoad.data,
-      popularLoad.data,
-      billboardCategory,
-      categoryLoad.data,
-      state.posts,
-      state.watchlist,
-    ],
+    [trendingLoad.data, airingLoad.data, popularLoad.data, billboardCategory, categoryLoad.data, state.posts, state.watchlist],
   );
 
   const rails = useMemo(
@@ -205,24 +182,11 @@ export default function Explore() {
         currentYearPool: thisYearLoad.data,
         lastYearPool: lastYearLoad.data,
       }),
-    [
-      leadersLoad.data,
-      trendingLoad.data,
-      airingLoad.data,
-      popularLoad.data,
-      topRatedLoad.data,
-      upcomingLoad.data,
-      netflixLoad.data,
-      thisYearLoad.data,
-      lastYearLoad.data,
-    ],
+    [leadersLoad.data, trendingLoad.data, airingLoad.data, popularLoad.data, topRatedLoad.data, upcomingLoad.data, netflixLoad.data, thisYearLoad.data, lastYearLoad.data],
   );
 
   const [selectedLeaderWorld, setSelectedLeaderWorld] = useState<FandomId>('kdrama');
-  const activeLeader = useMemo(
-    () => rails.leaders.find((entry) => entry.world === selectedLeaderWorld) ?? rails.leaders[0] ?? null,
-    [rails.leaders, selectedLeaderWorld],
-  );
+  const activeLeader = useMemo(() => rails.leaders.find((entry) => entry.world === selectedLeaderWorld) ?? rails.leaders[0] ?? null, [rails.leaders, selectedLeaderWorld]);
 
   const pulse = useMemo(() => {
     const since = Date.now() - 86_400_000;
@@ -235,18 +199,22 @@ export default function Explore() {
   }, [state]);
 
   const favGenres = useMemo(() => state.profile.favoriteGenres?.slice(0, 2) ?? [], [state.profile.favoriteGenres]);
-  const forYou = useLoad<Drama[]>(async (signal) => {
-    const lists = await Promise.all(favGenres.map((g) => catalog.byGenre(g, 1, signal)));
-    const seen = new Set<string>();
-    const out: Drama[] = [];
-    for (const d of lists.flat()) {
-      if (!seen.has(d.id)) {
-        seen.add(d.id);
-        out.push(d);
+  const forYou = useLoad<Drama[]>(
+    async (signal) => {
+      const lists = await Promise.all(favGenres.map((g) => catalog.byGenre(g, 1, signal)));
+      const seen = new Set<string>();
+      const out: Drama[] = [];
+      for (const d of lists.flat()) {
+        if (!seen.has(d.id)) {
+          seen.add(d.id);
+          out.push(d);
+        }
       }
-    }
-    return adoptDramas(out);
-  }, [favGenres.join('|')], catalog.available && favGenres.length > 0);
+      return adoptDramas(out);
+    },
+    [favGenres.join('|')],
+    catalog.available && favGenres.length > 0,
+  );
 
   useEffect(() => {
     if (!refresh.refreshing) return;
@@ -274,34 +242,13 @@ export default function Explore() {
   const heroH = Math.round(Math.min(310, heroW * 0.6));
   const catalogDown = !!trendingLoad.error && !trendingLoad.data && !leadersLoad.data;
 
-  const trendingState: Loadable<Drama[]> = useMemo(
-    () => ({ ...trendingLoad, data: trendingLoad.data ? rails.trending : null }),
-    [trendingLoad, rails.trending],
-  );
-  const airingState: Loadable<Drama[]> = useMemo(
-    () => ({ ...airingLoad, data: airingLoad.data ? rails.airing : null }),
-    [airingLoad, rails.airing],
-  );
-  const topRatedState: Loadable<Drama[]> = useMemo(
-    () => ({ ...topRatedLoad, data: topRatedLoad.data ? rails.topRated : null }),
-    [topRatedLoad, rails.topRated],
-  );
-  const upcomingState: Loadable<Drama[]> = useMemo(
-    () => ({ ...upcomingLoad, data: upcomingLoad.data ? rails.upcoming : null }),
-    [upcomingLoad, rails.upcoming],
-  );
-  const netflixState: Loadable<Drama[]> = useMemo(
-    () => ({ ...netflixLoad, data: netflixLoad.data ? rails.netflix : null }),
-    [netflixLoad, rails.netflix],
-  );
-  const thisYearState: Loadable<Drama[]> = useMemo(
-    () => ({ ...thisYearLoad, data: rails.thisYear.length > 0 ? rails.thisYear : thisYearLoad.data }),
-    [thisYearLoad, rails.thisYear],
-  );
-  const lastYearState: Loadable<Drama[]> = useMemo(
-    () => ({ ...lastYearLoad, data: rails.lastYear.length > 0 ? rails.lastYear : lastYearLoad.data }),
-    [lastYearLoad, rails.lastYear],
-  );
+  const trendingState: Loadable<Drama[]> = useMemo(() => ({ ...trendingLoad, data: trendingLoad.data ? rails.trending : null }), [trendingLoad, rails.trending]);
+  const airingState: Loadable<Drama[]> = useMemo(() => ({ ...airingLoad, data: airingLoad.data ? rails.airing : null }), [airingLoad, rails.airing]);
+  const topRatedState: Loadable<Drama[]> = useMemo(() => ({ ...topRatedLoad, data: topRatedLoad.data ? rails.topRated : null }), [topRatedLoad, rails.topRated]);
+  const upcomingState: Loadable<Drama[]> = useMemo(() => ({ ...upcomingLoad, data: upcomingLoad.data ? rails.upcoming : null }), [upcomingLoad, rails.upcoming]);
+  const netflixState: Loadable<Drama[]> = useMemo(() => ({ ...netflixLoad, data: netflixLoad.data ? rails.netflix : null }), [netflixLoad, rails.netflix]);
+  const thisYearState: Loadable<Drama[]> = useMemo(() => ({ ...thisYearLoad, data: rails.thisYear.length > 0 ? rails.thisYear : thisYearLoad.data }), [thisYearLoad, rails.thisYear]);
+  const lastYearState: Loadable<Drama[]> = useMemo(() => ({ ...lastYearLoad, data: rails.lastYear.length > 0 ? rails.lastYear : lastYearLoad.data }), [lastYearLoad, rails.lastYear]);
 
   return (
     <Screen header={<TopBar mode="root" title="Explore" large />}>
@@ -314,30 +261,14 @@ export default function Explore() {
             horizontal
             data={[
               { key: 'awards', label: 'Awards 2026', icon: 'trophy-outline', onPress: () => router.push('/awards') },
-              { key: 'filter', label: 'Filter Catalog', icon: 'options-outline', onPress: () => router.push('/search') },
-              { key: 'surprise', label: spinningPick ? 'Picking…' : 'Surprise Me Tonight', icon: 'sparkles-outline', onPress: () => void surpriseTonight() },
+              { key: 'filter', label: 'Filter', icon: 'options-outline', onPress: () => router.push('/search') },
+              { key: 'surprise', label: spinningPick ? 'Picking…' : 'Surprise me', icon: 'sparkles-outline', onPress: () => void surpriseTonight() },
               { key: 'communities', label: 'Communities', icon: 'people-circle-outline', onPress: () => router.push('/communities') },
             ]}
             keyExtractor={(x) => x.key}
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x3, gap: space.x2 }}
-            renderItem={({ item }) => (
-              <Chip
-                label={item.label}
-                icon={item.icon}
-                tone={item.key === 'awards' ? 'warm' : 'default'}
-                onPress={item.onPress}
-              />
-            )}
-          />
-          <FlatList
-            horizontal
-            data={FANDOMS}
-            keyExtractor={(f) => f.id}
-            showsHorizontalScrollIndicator={false}
-            {...listWindow()}
-            contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
-            renderItem={({ item: f }) => <Chip label={`${f.flag} ${f.short}`} onPress={() => router.push(`/world/${f.id}`)} />}
+            renderItem={({ item }) => <Chip label={item.label} icon={item.icon} tone={item.key === 'awards' ? 'warm' : 'default'} onPress={item.onPress} />}
           />
           {/* Hubs cross worlds. BL is the flagship: a Thai BL and a Korean BL both appear here,
               and search carries the world label on every result. */}
@@ -348,13 +279,7 @@ export default function Explore() {
             showsHorizontalScrollIndicator={false}
             {...listWindow()}
             contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
-            renderItem={({ item: h }) => (
-              <Chip
-                label={h.label}
-                tone="default"
-                onPress={() => router.push(`/hub/${h.id}`)}
-              />
-            )}
+            renderItem={({ item: h }) => <Chip label={h.label} tone="default" onPress={() => router.push(`/hub/${h.id}`)} />}
           />
           {quickTags.length > 0 ? (
             <FlatList
@@ -364,9 +289,7 @@ export default function Explore() {
               showsHorizontalScrollIndicator={false}
               {...listWindow()}
               contentContainerStyle={{ paddingHorizontal: space.margin, paddingTop: space.x2, gap: space.x2 }}
-              renderItem={({ item: t }) => (
-                <Chip label={`#${t}`} tone="accent" onPress={() => router.push({ pathname: '/search', params: { q: `#${t}` } })} />
-              )}
+              renderItem={({ item: t }) => <Chip label={`#${t}`} tone="accent" onPress={() => router.push({ pathname: '/search', params: { q: `#${t}` } })} />}
             />
           ) : null}
         </View>
@@ -381,19 +304,12 @@ export default function Explore() {
           accessibilityRole="button"
           accessibilityLabel="Open Hallyu Awards 2026"
         >
-          <LinearGradient
-            colors={['rgba(38, 10, 18, 0.96)', 'rgba(14, 9, 13, 0.98)', '#08080A']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
+          <LinearGradient colors={['rgba(38, 10, 18, 0.96)', 'rgba(14, 9, 13, 0.98)', '#08080A']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
           <View style={styles.awardsIconWrap}>
             <Ionicons name="trophy-outline" size={20} color="#E6C275" />
           </View>
           <View style={{ flex: 1, gap: 3 }}>
-            <Text style={styles.awardsKicker}>
-              Hallyu Awards · 2026 Edition
-            </Text>
+            <Text style={styles.awardsKicker}>Hallyu Awards · 2026 Edition</Text>
             <Text style={styles.awardsTitle} numberOfLines={2}>
               Vote for this year’s best
             </Text>
@@ -410,13 +326,7 @@ export default function Explore() {
         </Tap>
 
         <View style={styles.section}>
-          <SectionHeader
-            eyebrow="Worlds"
-            title="Every world, one community"
-            subtitle="Every drama industry in one feed. Step into a world when that is what you want."
-            actionLabel="Fandom rooms"
-            onAction={() => router.push('/communities')}
-          />
+          <SectionHeader eyebrow="Worlds" title="Pick a world" actionLabel="Rooms" onAction={() => router.push('/communities')} />
           <FlatList
             horizontal
             data={FANDOMS}
@@ -437,15 +347,11 @@ export default function Explore() {
           />
         ) : catalogDown ? (
           <Pressable onPress={trendingLoad.reload} accessibilityRole="button" accessibilityLabel="Retry loading the catalog" style={{ marginHorizontal: space.margin, marginBottom: space.x6 }}>
-            <InlineNotice
-              tone="warning"
-              icon={online ? 'cloud-offline-outline' : 'wifi-outline'}
-              text={`${friendlyCatalogCopy(health, online).title}. ${friendlyCatalogCopy(health, online).body}`}
-            />
+            <InlineNotice tone="warning" icon={online ? 'cloud-offline-outline' : 'wifi-outline'} text={`${friendlyCatalogCopy(health, online).title}. ${friendlyCatalogCopy(health, online).body}`} />
           </Pressable>
         ) : null}
 
-        {pulse.posts > 0 || pulse.comments > 0 || pulse.people > 1 ? (
+        {pulse.posts > 0 || pulse.comments > 0 ? (
           <View style={styles.section}>
             <SectionHeader eyebrow="Community" title="Recent pulse" subtitle="Posts, replies and members across your feed" />
             <View style={styles.pulseRow}>
@@ -467,10 +373,7 @@ export default function Explore() {
           />
           <FlatList
             horizontal
-            data={[
-              { id: 'all' as BillboardCategory, label: 'All Worlds' },
-              ...FANDOMS.map((f) => ({ id: f.id as BillboardCategory, label: `${f.flag} ${f.short}` })),
-            ]}
+            data={[{ id: 'all' as BillboardCategory, label: 'All Worlds' }, ...FANDOMS.map((f) => ({ id: f.id as BillboardCategory, label: `${f.flag} ${f.short}` }))]}
             keyExtractor={(item) => item.id}
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ paddingHorizontal: space.margin, paddingBottom: space.x3, gap: space.x2 }}
@@ -491,36 +394,19 @@ export default function Explore() {
               {billboard.map((entry, idx) => {
                 const w = fandomById(entry.world);
                 const topThree = entry.rank <= 3;
-                const rankColor =
-                  entry.rank === 1
-                    ? colors.accent
-                    : entry.rank === 2
-                      ? '#E6C275'
-                      : entry.rank === 3
-                        ? '#D6D6DC'
-                        : colors.textTertiary;
+                const rankColor = entry.rank === 1 ? colors.accent : entry.rank === 2 ? '#E6C275' : entry.rank === 3 ? '#D6D6DC' : colors.textTertiary;
                 const rankText = String(entry.rank).padStart(2, '0');
                 return (
                   <Tap
                     key={`${billboardCategory}-${entry.drama.id}`}
                     onPress={() => router.push(`/drama/${entry.drama.id}`)}
                     scaleTo={0.99}
-                    style={[
-                      styles.billboardCard,
-                      idx === billboard.length - 1 ? { borderBottomWidth: 0 } : null,
-                    ]}
+                    style={[styles.billboardCard, idx === billboard.length - 1 ? { borderBottomWidth: 0 } : null]}
                     accessibilityRole="button"
                     accessibilityLabel={`Rank ${entry.rank}: ${entry.drama.title}`}
                   >
                     <View style={styles.billboardRankWrap}>
-                      <Text
-                        numeric
-                        style={[
-                          styles.billboardRankNum,
-                          topThree ? styles.billboardRankTop : null,
-                          { color: rankColor },
-                        ]}
-                      >
+                      <Text numeric style={[styles.billboardRankNum, topThree ? styles.billboardRankTop : null, { color: rankColor }]}>
                         {rankText}
                       </Text>
                     </View>
@@ -557,11 +443,7 @@ export default function Explore() {
         {/* Four genuine calculated world leaders: #1 K-Drama, #1 C-Drama, #1 Anime, #1 Hollywood */}
         {activeLeader ? (
           <View style={styles.section}>
-            <SectionHeader
-              eyebrow="This week’s leaders"
-              title="#1 across every world"
-              subtitle="Calculated per world from airing momentum, community follows, and live audience demand"
-            />
+            <SectionHeader eyebrow="This week’s leaders" title="#1 across every world" subtitle="Calculated per world from airing momentum, community follows, and live audience demand" />
             <FlatList
               horizontal
               data={rails.leaders}
@@ -571,13 +453,7 @@ export default function Explore() {
               renderItem={({ item }) => {
                 const worldMeta = fandomById(item.world);
                 const selected = item.world === activeLeader.world;
-                return (
-                  <Chip
-                    label={`${worldMeta.flag} #1 ${worldMeta.short}`}
-                    selected={selected}
-                    onPress={() => setSelectedLeaderWorld(item.world)}
-                  />
-                );
+                return <Chip label={`${worldMeta.flag} #1 ${worldMeta.short}`} selected={selected} onPress={() => setSelectedLeaderWorld(item.world)} />;
               }}
             />
             <Tap
@@ -636,10 +512,7 @@ export default function Explore() {
                 return (
                   <Tap
                     onPress={() => router.push(`/drama/${item.drama.id}`)}
-                    style={[
-                      styles.leaderMiniCard,
-                      item.world === activeLeader.world && { borderColor: w.tint },
-                    ]}
+                    style={[styles.leaderMiniCard, item.world === activeLeader.world && { borderColor: w.tint }]}
                     accessibilityRole="button"
                     accessibilityLabel={`#1 ${w.short}: ${item.drama.title}`}
                   >
@@ -652,12 +525,7 @@ export default function Explore() {
                         {item.drama.title}
                       </Text>
                       <Text variant="caption" tone="secondary" numberOfLines={1}>
-                        {[
-                          formatDramaStatusLabel(item.drama),
-                          item.drama.rating ? `★ ${item.drama.rating.toFixed(1)}` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
+                        {[formatDramaStatusLabel(item.drama), item.drama.rating ? `★ ${item.drama.rating.toFixed(1)}` : null].filter(Boolean).join(' · ')}
                       </Text>
                     </View>
                   </Tap>
@@ -669,42 +537,15 @@ export default function Explore() {
           <Skeleton width={heroW} height={heroH} radius={radius.lg} style={{ alignSelf: 'center', marginBottom: space.section }} />
         ) : null}
 
-        <LiveRail
-          eyebrow="Trending"
-          title="Everyone’s talking about"
-          subtitle="Balanced across all 13 Hallyu worlds"
-          state={trendingState}
-          size="m"
-          onAction={() => router.push('/trending')}
-        />
+        <LiveRail eyebrow="Trending" title="Everyone’s talking about" subtitle="Balanced across all 13 Hallyu worlds" state={trendingState} size="m" onAction={() => router.push('/trending')} />
 
-        {favGenres.length > 0 ? (
-          <LiveRail
-            eyebrow="For you"
-            title={`Because you love ${favGenres.join(' & ')}`}
-            subtitle="Fresh from your favorite genres"
-            state={forYou}
-            size="m"
-          />
-        ) : null}
+        {favGenres.length > 0 ? <LiveRail eyebrow="For you" title={`Because you love ${favGenres.join(' & ')}`} subtitle="Fresh from your favorite genres" state={forYou} size="m" /> : null}
 
         <LiveRail eyebrow="This week" title="New episodes airing" live state={airingState} size="l" onAction={() => router.push('/schedule')} actionLabel="Schedule" />
 
-        <LiveRail
-          eyebrow={`${rails.currentYearNum} Lineup`}
-          title={`New in ${rails.currentYearNum}`}
-          subtitle="Verified releases from this year across all 13 worlds"
-          state={thisYearState}
-          size="m"
-        />
+        <LiveRail eyebrow={`${rails.currentYearNum} Lineup`} title={`New in ${rails.currentYearNum}`} subtitle="Verified releases from this year across all 13 worlds" state={thisYearState} size="m" />
 
-        <LiveRail
-          eyebrow={`${rails.lastYearNum} Standouts`}
-          title={`Best of ${rails.lastYearNum}`}
-          subtitle="Last year’s highest-momentum dramas, films, and anime"
-          state={lastYearState}
-          size="m"
-        />
+        <LiveRail eyebrow={`${rails.lastYearNum} Standouts`} title={`Best of ${rails.lastYearNum}`} subtitle="Last year’s highest-momentum dramas, films, and anime" state={lastYearState} size="m" />
 
         <View style={styles.section}>
           <SectionHeader eyebrow="Browse" title="By genre" />
@@ -723,9 +564,7 @@ export default function Explore() {
 
         {rails.wall.length > 0 ? (
           <View style={styles.section}>
-            <SectionHeader             eyebrow="Discover"
-            title="The wall"
-            subtitle="More standouts from every world" />
+            <SectionHeader eyebrow="Discover" title="The wall" subtitle="More standouts from every world" />
             <FlatList
               data={rails.wall}
               keyExtractor={(d) => d.id}
@@ -743,12 +582,7 @@ export default function Explore() {
           <SectionHeader eyebrow="Where to watch" title="Official apps and sites" />
           <View style={styles.watchRow}>
             {exploreWatchLinks().map((link) => {
-              const serviceDot =
-                link.service === 'netflix'
-                  ? '#E50914'
-                  : link.service === 'viki'
-                    ? '#1C8CFF'
-                    : '#00A8E8';
+              const serviceDot = link.service === 'netflix' ? '#E50914' : link.service === 'viki' ? '#1C8CFF' : '#00A8E8';
               return (
                 <Tap
                   key={link.service}
@@ -803,11 +637,7 @@ export default function Explore() {
           title="Premieres"
           state={upcomingState}
           size="m"
-          badges={(d) =>
-            d.nextEpisodeAt
-              ? new Date(d.nextEpisodeAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-              : String(d.year)
-          }
+          badges={(d) => (d.nextEpisodeAt ? new Date(d.nextEpisodeAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : String(d.year))}
         />
 
         <View style={styles.section}>
@@ -858,7 +688,9 @@ function PulsePill({ icon, label, value, onPress }: { icon: keyof typeof Ionicon
     <Tap onPress={onPress} style={styles.pill} accessibilityRole="button" accessibilityLabel={`${label}: ${value}`}>
       <Ionicons name={icon} size={18} color={colors.accent} />
       <View>
-        <Text variant="title" numeric>{formatCount(value)}</Text>
+        <Text variant="title" numeric>
+          {formatCount(value)}
+        </Text>
         <Text variant="caption" tone="secondary" numberOfLines={1}>
           {label}
         </Text>

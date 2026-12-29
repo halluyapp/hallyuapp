@@ -22,12 +22,7 @@ export function Tap({ style, scaleTo = 0.97, haptics, onPressIn, onPressOut, chi
   const reduce = useReduceMotion();
   const flat = StyleSheet.flatten(style) as ViewStyle | undefined;
   const pressableLayout: ViewStyle | undefined =
-    flat &&
-    (flat.flex !== undefined ||
-      flat.flexGrow !== undefined ||
-      flat.flexShrink !== undefined ||
-      flat.flexBasis !== undefined ||
-      flat.alignSelf !== undefined)
+    flat && (flat.flex !== undefined || flat.flexGrow !== undefined || flat.flexShrink !== undefined || flat.flexBasis !== undefined || flat.alignSelf !== undefined)
       ? {
           ...(flat.flex !== undefined ? { flex: flat.flex } : null),
           ...(flat.flexGrow !== undefined ? { flexGrow: flat.flexGrow } : null),
@@ -51,7 +46,13 @@ export function Tap({ style, scaleTo = 0.97, haptics, onPressIn, onPressOut, chi
         onPressOut?.(e);
       }}
     >
-      {({ pressed }) => <Animated.View style={[style, { transform: [{ scale }] }, disabled ? { opacity: 0.5 } : pressed && reduce ? { opacity: 0.8 } : null]}>{children}</Animated.View>}
+      {({ pressed }) => (
+        <Animated.View
+          style={[style, pressableLayout?.flex !== undefined ? { alignSelf: 'stretch' } : null, { transform: [{ scale }] }, disabled ? { opacity: 0.5 } : pressed && reduce ? { opacity: 0.8 } : null]}
+        >
+          {children}
+        </Animated.View>
+      )}
     </Pressable>
   );
 }

@@ -33,7 +33,7 @@ export function SectionHeader({ title, eyebrow, subtitle, actionLabel, onAction,
         ) : null}
         <View style={styles.titleRow}>
           {quiet && live ? <View style={styles.live} /> : null}
-          <Text variant={quiet ? 'titleSmall' : 'titleLarge'} accessibilityRole="header" maxFontSizeMultiplier={1.6}>
+          <Text variant={quiet ? 'titleSmall' : 'title'} accessibilityRole="header" maxFontSizeMultiplier={1.6}>
             {title}
           </Text>
           {quiet && eyebrow ? (
@@ -43,7 +43,7 @@ export function SectionHeader({ title, eyebrow, subtitle, actionLabel, onAction,
           ) : null}
         </View>
         {subtitle ? (
-          <Text variant="bodySmall" tone="secondary" style={{ marginTop: 2 }}>
+          <Text variant="bodySmall" tone="secondary" numberOfLines={2} style={{ marginTop: 2 }}>
             {subtitle}
           </Text>
         ) : null}
@@ -79,7 +79,19 @@ export function ProgressBar({ value, max, height = 2, color = colors.accent, sty
  * two half-circle masks rotated by progress, so no SVG dependency. Sits on a dark puck so it
  * reads on any artwork.
  */
-export function WatchRing({ progress, size = 32, thickness = 2.5, color = colors.accent, style }: { progress: number; size?: number; thickness?: number; color?: string; style?: StyleProp<ViewStyle> }) {
+export function WatchRing({
+  progress,
+  size = 32,
+  thickness = 2.5,
+  color = colors.accent,
+  style,
+}: {
+  progress: number;
+  size?: number;
+  thickness?: number;
+  color?: string;
+  style?: StyleProp<ViewStyle>;
+}) {
   const p = Math.min(1, Math.max(0, progress));
   const half = size / 2;
   const ringBase = { width: size, height: size, borderRadius: half, borderWidth: thickness, borderColor: 'transparent' } as const;
@@ -114,7 +126,7 @@ export function KeyValue({ label, value }: { label: string; value: string }) {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: space.margin, marginBottom: space.x3 },
+  wrap: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: space.margin, marginBottom: space.x3, gap: space.x3 },
   wrapQuiet: { alignItems: 'center', marginBottom: space.x2 },
   titleRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' },
   eyebrowRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
