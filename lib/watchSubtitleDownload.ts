@@ -3,7 +3,7 @@
  * Automatically fetches and stores subtitle files alongside downloaded video files,
  * enabling seamless offline playback with subtitles.
  */
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { fetchCaptionCues, fetchMovieboxCaptions } from './api/subtitles';
 import type { WatchEpisodeRef } from './watchStore';
 import type { SubtitleCue } from './subtitles';

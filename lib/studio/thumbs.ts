@@ -44,11 +44,11 @@ export function getThumbCacheStats() {
   };
 }
 
-function getNativeFs(): typeof import('expo-file-system') | null {
+function getNativeFs(): typeof import('expo-file-system/legacy') | null {
   if (!isReactNative()) return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require('expo-file-system') as typeof import('expo-file-system');
+    return require('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
   } catch {
     return null;
   }

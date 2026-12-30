@@ -1,6 +1,9 @@
+import type { FlatList as RNFlatListValue } from 'react-native';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type FlatListRef<T> = RNFlatListValue<T>;
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image as ExpoImage } from 'expo-image';
@@ -100,7 +103,7 @@ function DirectMessageThreadScreen() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [voicePhase, setVoicePhase] = useState<'idle' | 'recording' | 'sending'>('idle');
-  const listRef = useRef<FlatList<DirectMessage>>(null);
+  const listRef = useRef<FlatListRef<DirectMessage>>(null);
 
   // Hallyu AI 2.0 Chat state (strictly isolated to `@hallyu.ai`)
   const [activeModel, setActiveModel] = useState<OperatorActiveModelInfo | null>(null);
@@ -639,7 +642,7 @@ function DirectMessageThreadScreen() {
           keyExtractor={(m) => m.id}
           contentContainerStyle={{ padding: space.margin, gap: space.x3 }}
           onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
-          ListFooterComponent={
+          ListFooterComponent={(
             isOperator && (latestRelevantTask || pendingApprovals.length > 0) ? (
               <View style={{ gap: space.x2, marginTop: space.x2 }}>
                 {latestRelevantTask ? (
@@ -660,7 +663,7 @@ function DirectMessageThreadScreen() {
                 ))}
               </View>
             ) : null
-          }
+          ) ?? undefined}
           ListEmptyComponent={
             loading ? (
               <View style={{ alignItems: 'center', paddingVertical: space.x12 }}>
@@ -1158,19 +1161,24 @@ const styles = StyleSheet.create({
     minWidth: 220,
   },
   bubble: {
-    paddingHorizontal: space.x3 + 2,
-    paddingVertical: space.x2 + 2,
-    borderRadius: radius.lg,
+    paddingHorizontal: space.x3 + 4,
+    paddingVertical: space.x2 + 3,
+    borderRadius: 22,
   },
   bubbleMine: {
     backgroundColor: colors.accent,
-    borderBottomRightRadius: 4,
+    borderBottomRightRadius: 6,
+    shadowColor: colors.accent,
+    shadowOpacity: 0.28,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
   bubbleTheirs: {
     backgroundColor: colors.surface2,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    borderBottomLeftRadius: 4,
+    borderColor: colors.borderStrong,
+    borderBottomLeftRadius: 6,
   },
   msgFooterRow: {
     flexDirection: 'row',
@@ -1190,7 +1198,12 @@ const styles = StyleSheet.create({
   },
   daySeparatorText: {
     fontSize: 11,
-    letterSpacing: 0.4,
+    letterSpacing: 0.6,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+    overflow: 'hidden',
+    backgroundColor: colors.surface1,
   },
   quoteBlock: {
     borderLeftWidth: 2,
@@ -1305,19 +1318,23 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
     gap: space.x2,
     paddingHorizontal: space.margin,
-    paddingTop: space.x2,
-    backgroundColor: colors.canvas,
+    paddingTop: space.x3,
+    backgroundColor: colors.surface1,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.borderSubtle,
+    borderTopColor: colors.borderStrong,
+    borderTopLeftRadius: radius.lg,
+    borderTopRightRadius: radius.lg,
   },
   input: {
     flex: 1,
     minHeight: 44,
     maxHeight: 112,
-    paddingHorizontal: space.x3,
+    paddingHorizontal: space.x4,
     paddingVertical: 11,
-    borderRadius: radius.lg,
-    backgroundColor: colors.surface2,
+    borderRadius: 22,
+    backgroundColor: colors.canvas,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
     color: colors.textPrimary,
     fontSize: 15,
   },
@@ -1328,6 +1345,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: colors.accent,
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 4,
   },
   headerIconBtn: {
     width: 32,

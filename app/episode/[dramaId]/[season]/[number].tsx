@@ -584,7 +584,7 @@ export default function EpisodeRoom() {
                 onAction={() => require('post', () => setCreate(true))}
               />
             }
-            ListFooterComponent={
+            ListFooterComponent={(
               filtered.length || next ? (
                 <View style={{ padding: space.margin, gap: space.x3 }}>
                   {next ? (
@@ -611,7 +611,7 @@ export default function EpisodeRoom() {
                   <Button label={`Post about Episode ${number}`} variant="secondary" icon="create-outline" block onPress={() => require('post', () => setCreate(true))} />
                 </View>
               ) : null
-            }
+            ) ?? undefined}
           />
         )}
       </FeedAutoplay>
@@ -621,7 +621,7 @@ export default function EpisodeRoom() {
 }
 
 const styles = StyleSheet.create({
-  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(10,10,10,0.5)' },
+  scrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(10,10,10,0.5)' },
   wash: { position: 'absolute', top: 0, left: 0, right: 0 },
   numeral: { position: 'absolute', right: space.x2, top: 44, fontFamily: fonts.extrabold, fontSize: 132, lineHeight: 132, letterSpacing: -6, color: 'rgba(255,255,255,0.10)' },
   heroText: { position: 'absolute', left: space.margin, right: space.margin, bottom: space.x4, gap: 6 },

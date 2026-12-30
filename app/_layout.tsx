@@ -149,7 +149,7 @@ export default function RootLayout() {
               their own async failures (see reportError).
             */}
             <ErrorBoundary scope="Hallyu">
-              <StatusBar style="light" backgroundColor={colors.canvas} />
+              <StatusBar style="light" />
               <ErrorBoundary scope="AccountSync" silent>
                 <AccountSync />
                 <SyncFailureToasts />

@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 /**
  * SCENE 09 — DIRECT MESSAGES AND NOTIFICATIONS.
  * The real Messages list → a live conversation (typed message, simulated reply,
@@ -83,7 +84,7 @@ export function SceneMessages() {
   const tapPhoto = cueWindow(local, 11_000, 900);
   const pulseRow = on('notify-pulse');
 
-  const listRef = useRef<ScrollView>(null);
+  const listRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const pulse = useRef(new Animated.Value(1)).current;
   useTourFrame((t) => {
     if (reduceMotion) return;

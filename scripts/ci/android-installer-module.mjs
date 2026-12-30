@@ -602,15 +602,23 @@ class HallyuApkInstallerPackage : ReactPackage {
 
   let mainSrc = fs.readFileSync(mainAppPath, 'utf8');
   if (!mainSrc.includes('HallyuApkInstallerPackage')) {
-    if (!mainSrc.includes('return PackageList(this).packages')) {
+    if (mainSrc.includes('return PackageList(this).packages')) {
+      // Expo SDK <= 52 template (ReactNativeHost.getPackages()).
+      mainSrc = mainSrc.replace(
+        'return PackageList(this).packages',
+        'return PackageList(this).packages.apply { add(HallyuApkInstallerPackage()) }',
+      );
+    } else if (mainSrc.includes('PackageList(this).packages.apply {')) {
+      // Expo SDK 55+ template (ExpoReactHostFactory.getDefaultReactHost(packageList = ...)).
+      mainSrc = mainSrc.replace(
+        'PackageList(this).packages.apply {',
+        'PackageList(this).packages.apply {\n          add(HallyuApkInstallerPackage())',
+      );
+    } else {
       throw new Error(
-        `Could not locate "return PackageList(this).packages" in ${mainAppPath}`,
+        `Could not locate the PackageList(this).packages anchor in ${mainAppPath}`,
       );
     }
-    mainSrc = mainSrc.replace(
-      'return PackageList(this).packages',
-      'return PackageList(this).packages.apply { add(HallyuApkInstallerPackage()) }',
-    );
     fs.writeFileSync(mainAppPath, mainSrc, 'utf8');
   }
 }

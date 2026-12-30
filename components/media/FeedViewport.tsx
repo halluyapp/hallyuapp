@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, ViewToken } from 'react-native';
+import { AppState, ListViewToken } from 'react-native';
 
 /**
  * Which post's video is allowed to play right now. One per scrolling surface — the list reports
@@ -60,7 +60,7 @@ export function useViewabilityTracker<T>(getVideoId: (item: T) => string | null)
   const last = useRef<string | null>(null);
   const getter = useRef(getVideoId);
   getter.current = getVideoId;
-  const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
+  const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
     const first = viewableItems.map((v) => (v.isViewable ? getter.current(v.item as T) : null)).find((id): id is string => !!id) ?? null;
     if (first !== last.current) {
       last.current = first;

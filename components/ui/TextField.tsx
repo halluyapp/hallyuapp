@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import React, { forwardRef, useState } from 'react';
 import { Pressable, StyleProp, StyleSheet, TextInput, TextInputProps, View, ViewStyle } from 'react-native';
@@ -16,7 +17,7 @@ export interface TextFieldProps extends TextInputProps {
   multilineHeight?: number;
 }
 
-export const TextField = forwardRef<TextInput, TextFieldProps>(function TextField(
+export const TextField = forwardRef<ComponentRef<typeof TextInput>, TextFieldProps>(function TextField(
   { label, hint, error, leading, trailing, containerStyle, counter, password, multilineHeight, style, onFocus, onBlur, value, ...rest },
   ref,
 ) {

@@ -29,11 +29,12 @@
         }
       ],
       [
-        "expo-av",
+        "expo-audio",
         {
           "microphonePermission": "Hallyu uses your microphone for voice notes and voice chat with Nari."
         }
       ],
+      "expo-video",
       [
         "expo-notifications",
         {

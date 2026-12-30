@@ -22,7 +22,7 @@ import { useAuth } from '../../lib/auth';
 import { extractHashtags, extractMentions, uid } from '../../lib/format';
 import { haptic, useApp } from '../../lib/hooks';
 import { ensureMediaPermission, makePoster } from '../../lib/media';
-import * as MediaLibrary from 'expo-media-library';
+import * as MediaLibrary from 'expo-media-library/legacy';
 import * as Sharing from 'expo-sharing';
 import type { Drama, SpoilerLevel } from '../../lib/model';
 import { runAtomicPostPublishPipeline } from '../../lib/publishPipeline';
@@ -834,7 +834,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  thumbFallback: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.surface2 },
+  thumbFallback: { ...StyleSheet.absoluteFill, backgroundColor: colors.surface2 },
   playOverlay: {
     width: 40,
     height: 40,

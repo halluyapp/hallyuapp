@@ -313,7 +313,7 @@ export function polyBtoa(bin: string): string {
 }
 
 const target = globalThis as EncodingGlobal & { atob?: unknown; btoa?: unknown };
-if (typeof target.TextEncoder === 'undefined') target.TextEncoder = PolyTextEncoder;
+if (typeof target.TextEncoder === 'undefined') target.TextEncoder = PolyTextEncoder as unknown as typeof TextEncoder;
 if (typeof target.TextDecoder === 'undefined') target.TextDecoder = PolyTextDecoder;
 if (typeof target.atob === 'undefined') target.atob = polyAtob;
 if (typeof target.btoa === 'undefined') target.btoa = polyBtoa;

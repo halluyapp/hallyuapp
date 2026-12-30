@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, FlatList, PanResponder, Pressable, StatusBar, StyleSheet, TextInput, useWindowDimensions, View, ViewToken } from 'react-native';
+import { Animated, Easing, FlatList, PanResponder, Pressable, StatusBar, StyleSheet, TextInput, useWindowDimensions, View, ListViewToken } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CrossPlatformVideo, type CrossPlatformVideoHandle, VideoResizeMode } from '../components/media/CrossPlatformVideo';
 import { formatClock } from '../lib/watchRules';
@@ -53,7 +53,7 @@ export default function Shorts() {
   const [paused, setPaused] = useState(reduce || state.prefs.autoplay === 'never');
   const itemH = height;
 
-  const onViewable = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
+  const onViewable = useRef(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
     const first = viewableItems.find((v) => v.isViewable);
     if (first && typeof first.index === 'number') setActive(first.index);
   }).current;
@@ -626,9 +626,9 @@ function ShortItem({
 const styles = StyleSheet.create({
   top: { position: 'absolute', left: 0, right: 0, height: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.x2 },
   scrimBottom: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 280 },
-  center: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   playBadge: { width: 72, height: 72, borderRadius: 36, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center', paddingLeft: 4 },
-  veil: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.x8, backgroundColor: 'rgba(10,10,10,0.7)' },
+  veil: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.x8, backgroundColor: 'rgba(10,10,10,0.7)' },
   rail: { position: 'absolute', right: space.x2, alignItems: 'center', gap: space.x3 },
   railItem: { alignItems: 'center', gap: 2, minWidth: 48 },
   discWrap: {

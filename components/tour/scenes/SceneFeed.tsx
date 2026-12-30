@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 /**
  * SCENE 04 — ENTERING THE HALLYU FEED.
  * The real Home timeline: wordmark bar, universe chips, For You / Following segments,
@@ -24,7 +25,7 @@ export function SceneFeed() {
   const { on, getLocalMs, reduceMotion } = useTourClock();
   const local = getLocalMs();
 
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const contentScale = useRef(new Animated.Value(1)).current;
   const contentOpacity = useRef(new Animated.Value(1)).current;
   const reactPop = useRef(new Animated.Value(1)).current;

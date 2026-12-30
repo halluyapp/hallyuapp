@@ -1,3 +1,6 @@
+import type { FlatList as RNFlatListValue } from 'react-native';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type FlatListRef<T> = RNFlatListValue<T>;
 import { Image } from 'expo-image';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, NativeScrollEvent, NativeSyntheticEvent, Pressable, StyleSheet, View } from 'react-native';
@@ -138,7 +141,7 @@ export function ImageCarousel({
   const multi = images.length > 1;
   const h = height ?? Math.round(width * (multi ? 1.05 : 0.8));
   const [index, setIndex] = useState(initialIndex);
-  const listRef = useRef<FlatList<Img>>(null);
+  const listRef = useRef<FlatListRef<Img>>(null);
 
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {

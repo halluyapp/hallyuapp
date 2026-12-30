@@ -9,8 +9,8 @@
  * Every private storage path is signed with a full HTTPS URL (`row.signedUrl` + explicit scheme/host
  * normalization) so Android Glide and iOS native decoders never receive a bare `/object/sign/...` path.
  */
-import * as FileSystem from 'expo-file-system';
-import { FileSystemUploadType } from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
+import { FileSystemUploadType } from 'expo-file-system/legacy';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { Platform } from 'react-native';
 import { MEDIA_BUCKET, SUPABASE_ANON_KEY, SUPABASE_URL } from '../../constants/keys';
@@ -225,7 +225,7 @@ async function localBytes(uri: string): Promise<{ size: number | null; blob: Blo
       const blob = await (await fetch(uri)).blob();
       return { size: blob.size > 0 ? blob.size : null, blob };
     }
-    const info = await FileSystem.getInfoAsync(uri, { size: true });
+    const info = await FileSystem.getInfoAsync(uri);
     return { size: info.exists && typeof info.size === 'number' ? info.size : null, blob: null };
   } catch {
     return { size: null, blob: null };

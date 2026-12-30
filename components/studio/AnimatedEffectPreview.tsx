@@ -157,9 +157,9 @@ export function AnimatedEffectPreview({
     <View style={[styles.wrap, { width, height }]}>
       <Animated.View style={[styles.nativeMotion, { opacity, transform: [{ translateX }] }]}>
         {sampleUri ? (
-          <Image source={{ uri: sampleUri }} style={StyleSheet.absoluteFillObject} resizeMode="cover" />
+          <Image source={{ uri: sampleUri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
         ) : (
-          <View style={[StyleSheet.absoluteFillObject, styles.nativeGrad]} />
+          <View style={[StyleSheet.absoluteFill, styles.nativeGrad]} />
         )}
       </Animated.View>
     </View>

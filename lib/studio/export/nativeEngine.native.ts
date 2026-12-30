@@ -10,7 +10,7 @@
  */
 
 import { Platform } from 'react-native';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { getNativeExportModule, type NativeExportJobSpec } from '../../../modules/hallyu-native-export';
 import { effectiveGrade } from '../catalogs';
 import { AUDIO_BITRATE_BPS, BITRATE_BPS, buildTimeline, canvasSize, estimateExportBytes, type StudioProject } from '../project';

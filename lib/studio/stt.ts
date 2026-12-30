@@ -6,7 +6,7 @@
  * and builds multi-line karaoke `OverlayModel` captions aligned to timeline milliseconds.
  */
 
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import { gatewayTranscribeAudio } from '../api/aiGateway';
 import { buildTimeline, type OverlayModel, type StudioProject } from './project';

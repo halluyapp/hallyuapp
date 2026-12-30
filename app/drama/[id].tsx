@@ -1163,7 +1163,7 @@ const styles = StyleSheet.create({
   },
   moduleRail: { paddingVertical: space.x4 },
   heroScrim: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(10,10,10,0.35)',
   },
   wash: { position: 'absolute', top: 0, left: 0, right: 0 },

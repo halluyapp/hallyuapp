@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import type { AVPlaybackStatus } from 'expo-av';
+import type { AVPlaybackStatus } from '../../lib/av';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, BackHandler, PanResponder, Platform, Pressable, StatusBar, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -1202,14 +1202,14 @@ const styles = StyleSheet.create({
   stageFull: { flex: 1, backgroundColor: '#000', overflow: 'hidden' },
   zone: { position: 'absolute', top: 0, bottom: 0, width: '35%' },
   centreZone: { position: 'absolute', top: 0, bottom: 0, left: '35%', right: '35%' },
-  center: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   feedback: { position: 'absolute', top: '42%', alignSelf: 'center', backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: space.x3, paddingVertical: space.x1, borderRadius: radius.md },
   subtitleWrap: { position: 'absolute', left: space.x3, right: space.x3, bottom: 110, alignItems: 'center' },
   subtitleText: { backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: space.x2, paddingVertical: space.x1, borderRadius: radius.sm },
   subsPanel: { position: 'absolute', right: space.x3, top: 56, width: 300, maxHeight: '75%', backgroundColor: 'rgba(12,12,16,0.95)', borderRadius: radius.md, padding: space.x3, gap: space.x2 },
   subsHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   subsRow: { paddingVertical: space.x2, paddingHorizontal: space.x2, borderRadius: radius.sm, backgroundColor: 'rgba(255,255,255,0.06)' },
-  overlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'space-between', backgroundColor: 'rgba(0,0,0,0.35)' },
+  overlay: { ...StyleSheet.absoluteFill, justifyContent: 'space-between', backgroundColor: 'rgba(0,0,0,0.35)' },
   topBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.x3, paddingTop: space.x3 },
   iconBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   playBtn: { alignSelf: 'center', width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(225,29,72,0.85)' },
@@ -1222,7 +1222,7 @@ const styles = StyleSheet.create({
   qualityRow: { flexDirection: 'row', gap: space.x2, flexWrap: 'wrap', flex: 1 },
   qPill: { paddingHorizontal: space.x2, paddingVertical: 4, borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.4)' },
   qPillOn: { backgroundColor: colors.accent, borderColor: colors.accent },
-  errorBox: { ...StyleSheet.absoluteFillObject, padding: space.x4, justifyContent: 'center', gap: space.x3, backgroundColor: '#000' },
+  errorBox: { ...StyleSheet.absoluteFill, padding: space.x4, justifyContent: 'center', gap: space.x3, backgroundColor: '#000' },
   ghostBtn: { alignSelf: 'center', paddingVertical: space.x2 },
   nextEpBtn: {
     flexDirection: 'row',

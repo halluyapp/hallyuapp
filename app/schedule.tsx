@@ -104,7 +104,7 @@ export default function Schedule() {
       {liveSchedule.loading && !total ? (
         <ListSkeleton rows={6} />
       ) : (
-        <SectionList<{ drama: Drama; episode: Episode }, { label: string; date: string; key: string }>
+        <SectionList<{ drama: Drama; episode: Episode }, { label: string; date: string; key: string; data: { drama: Drama; episode: Episode }[] }>
           sections={sections}
           keyExtractor={(x) => x.episode.id}
           contentContainerStyle={[padding, total ? null : { flex: 1 }]}

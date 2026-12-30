@@ -27,7 +27,7 @@ test('app.config.js configures dedicated runtimeVersion and safe conditional upd
     delete process.env.EXPO_PUBLIC_OTA_RUNTIME_VERSION;
 
     const unconfigured = factory({ config: { ...appJson.expo, extra: { ...appJson.expo.extra, eas: {} } } });
-    assert.equal(unconfigured.runtimeVersion, 'sdk-51-native-1');
+    assert.equal(unconfigured.runtimeVersion, 'sdk-58-native-1');
     assert.equal(unconfigured.updates.enabled, false, 'updates must stay disabled without EAS_PROJECT_ID');
     assert.equal(unconfigured.updates.checkAutomatically, 'NEVER');
     assert.ok(unconfigured.ios.associatedDomains.includes('applinks:hallyuapp.vercel.app'));
@@ -100,8 +100,8 @@ test('workflows separate PR check, OTA publish, native APK build, and manual sto
   assert.ok(ota.includes('Refuse to ship a bundle without a backend'), 'OTA must never publish a backend-less bundle');
   assert.ok(!ota.includes('continue-on-error'), 'backend fetch failures must stop the OTA');
   assert.ok(
-    apk.includes("EXPO_PUBLIC_OTA_RUNTIME_VERSION: 'sdk-51-native-1'") &&
-      ota.includes("EXPO_PUBLIC_OTA_RUNTIME_VERSION: 'sdk-51-native-1'"),
+    apk.includes("EXPO_PUBLIC_OTA_RUNTIME_VERSION: 'sdk-58-native-1'") &&
+      ota.includes("EXPO_PUBLIC_OTA_RUNTIME_VERSION: 'sdk-58-native-1'"),
     'APK and OTA workflows must pin matching EXPO_PUBLIC_OTA_RUNTIME_VERSION',
   );
   assert.ok(!apk.includes('bun install --frozen-lockfile || bun install'), 'APK workflow must fail on lockfile drift');

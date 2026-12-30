@@ -216,7 +216,7 @@ export default function WatchHome() {
 
 const styles = StyleSheet.create({
   hero: { marginHorizontal: space.x4, marginTop: space.x3, height: 200, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.surface1, justifyContent: 'flex-end' },
-  heroShade: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.35)' },
+  heroShade: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.35)' },
   heroText: { padding: space.x4, gap: space.x1 },
   search: { paddingHorizontal: space.x4, paddingTop: space.x2 },
   downloadsCard: { marginHorizontal: space.x4, marginTop: space.x5, padding: space.x4, borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.borderSubtle, backgroundColor: colors.surface1, flexDirection: 'row', alignItems: 'center', gap: space.x3 },

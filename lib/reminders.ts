@@ -1,3 +1,4 @@
+/* eslint-disable import/namespace -- expo-notifications 58 re-exports its Android enums through `export *`, which eslint-plugin-import cannot follow; tsc checks them. */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
@@ -311,7 +312,11 @@ export function syncEpisodeReminders(s: AppState = getState()): Promise<void> {
             data: { url: w.url, deep_link: w.url, dramaId: w.dramaId, source: 'local_reminder' },
             sound: 'default',
           },
-          trigger: Platform.OS === 'android' ? { date: w.at, channelId: CHANNEL_REMINDERS } : w.at,
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DATE,
+            date: w.at,
+            ...(Platform.OS === 'android' ? { channelId: CHANNEL_REMINDERS } : {}),
+          },
         });
       }
     } catch (e) {

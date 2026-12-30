@@ -157,7 +157,9 @@ export function Sheet({ visible, onClose, title, subtitle, detent = 'content', b
         ? Math.min(availableH, Math.max(screenH * 0.54, 340))
         : Math.min(availableH, screenH * 0.88);
   return (
-    <Modal transparent visible={mounted} animationType="none" onRequestClose={() => !blocking && onClose()} statusBarTranslucent>
+    <Modal transparent visible={mounted} animationType="none" onRequestClose={() => {
+      if (!blocking) onClose();
+    }} statusBarTranslucent>
       <View style={[styles.root, Platform.OS === 'android' && androidKeyboardH > 0 ? { paddingBottom: androidKeyboardH } : null]}>
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay, opacity: scrim }]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => !blocking && onClose()} accessibilityRole="button" accessibilityLabel="Close" />

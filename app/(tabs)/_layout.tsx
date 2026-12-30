@@ -31,8 +31,7 @@ export default function TabsLayout() {
       <View style={{ flex: 1, backgroundColor: canvasColor }}>
         <Tabs
           tabBar={(props) => <TabBar {...props} />}
-          screenOptions={{ headerShown: false, lazy: true }}
-          sceneContainerStyle={{ backgroundColor: canvasColor, paddingLeft: rail ? sizes.rail : 0 }}
+          screenOptions={{ headerShown: false, lazy: true, sceneStyle: { backgroundColor: canvasColor, paddingLeft: rail ? sizes.rail : 0 } }}
           backBehavior="history"
         >
           <Tabs.Screen name="index" options={{ title: t('nav.home') }} />

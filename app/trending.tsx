@@ -138,13 +138,13 @@ export default function Trending() {
             data={dramas}
             keyExtractor={(d) => d.id}
             contentContainerStyle={padding}
-            ListHeaderComponent={
+            ListHeaderComponent={(
               live.error && !live.data ? (
                 <Text variant="caption" tone="tertiary" style={{ paddingHorizontal: space.margin, paddingVertical: space.x2 }}>
                   Couldn’t reach the catalog — showing what’s saved on this device.
                 </Text>
               ) : null
-            }
+            ) ?? undefined}
             ListEmptyComponent={
               <View style={{ paddingTop: space.x6 }}>
                 <ErrorState kind={classifyError(live.error)} onRetry={reloadTrending} />

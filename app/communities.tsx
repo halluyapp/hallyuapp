@@ -175,7 +175,7 @@ export default function CommunitiesScreen() {
         keyExtractor={(item) => item.id}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={loadRooms} tintColor={colors.accent} />}
         contentContainerStyle={styles.list}
-        ListEmptyComponent={
+        ListEmptyComponent={(
           !loading ? (
             <EmptyState
               icon="people-outline"
@@ -191,7 +191,7 @@ export default function CommunitiesScreen() {
               onAction={view === 'all' ? () => requireMember('create a community room', () => setCreateOpen(true)) : undefined}
             />
           ) : null
-        }
+        ) ?? undefined}
         renderItem={({ item }) => {
           const world = fandomById(item.fandom);
           const joined = state.joinedCommunities.includes(item.id);

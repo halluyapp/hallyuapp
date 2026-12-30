@@ -192,7 +192,7 @@ export default function CommunityRoomScreen() {
                 />
               </View>
             }
-            ListEmptyComponent={
+            ListEmptyComponent={(
               !loading ? (
                 loadError ? (
                   <ErrorState
@@ -215,7 +215,7 @@ export default function CommunityRoomScreen() {
                   />
                 )
               ) : null
-            }
+            ) ?? undefined}
             renderItem={({ item }) => <PostCard post={item} />}
           />
         )}

@@ -1,3 +1,6 @@
+import type { FlatList as RNFlatListValue } from 'react-native';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type FlatListRef<T> = RNFlatListValue<T>;
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -165,7 +168,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
   const [opModelSwitching, setOpModelSwitching] = useState(false);
   const [sessions, setSessions] = useState<OperatorConversation[]>([]);
 
-  const listRef = useRef<FlatList<ChatUiItem>>(null);
+  const listRef = useRef<FlatListRef<ChatUiItem>>(null);
   const knownIds = useRef<Set<string> | null>(null);
   const pinnedRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
@@ -711,7 +714,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
               onContentSizeChange={() => {
                 if (pinnedRef.current) scrollToEnd(false);
               }}
-              ListFooterComponent={
+              ListFooterComponent={(
                 !sending &&
                 activeMessages.length > 0 &&
                 activeMessages[activeMessages.length - 1].senderId === me.id ? (
@@ -722,7 +725,7 @@ export function NariOperatorScreen({ handle }: { handle: string }) {
                     </Text>
                   </Pressable>
                 ) : null
-              }
+              ) ?? undefined}
               removeClippedSubviews={false}
             />
             <Animated.View

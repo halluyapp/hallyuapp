@@ -91,7 +91,7 @@ export default function Watchlist() {
         data={items}
         keyExtractor={(x) => x.item.dramaId}
         contentContainerStyle={padding}
-        ListHeaderComponent={
+        ListHeaderComponent={(
           status === 'watching' && next.length ? (
             <View style={styles.upNext}>
               <Text variant="overline" style={{ marginBottom: space.x2 }}>
@@ -110,7 +110,7 @@ export default function Watchlist() {
               ))}
             </View>
           ) : null
-        }
+        ) ?? undefined}
         renderItem={({ item: { item, drama } }) => {
           const rawTotal = drama!.seasons.find((s) => s.number === item.season)?.episodeCount ?? drama!.episodeCount;
           const total = rawTotal || (drama!.mediaType === 'movie' ? 1 : 16);
@@ -144,13 +144,13 @@ export default function Watchlist() {
           );
         }}
         ListEmptyComponent={<EmptyState compact icon={status === 'completed' ? 'checkmark-done-outline' : status === 'dropped' ? 'close-circle-outline' : 'tv-outline'} title={empty[status].title} body={empty[status].body} actionLabel={empty[status].action} onAction={empty[status].go} />}
-        ListFooterComponent={
+        ListFooterComponent={(
           items.length ? (
             <Text variant="caption" tone="tertiary" align="center" style={{ marginTop: space.x4, paddingHorizontal: space.margin }}>
               Hold a title to change its shelf or add a private note.
             </Text>
           ) : null
-        }
+        ) ?? undefined}
       />
       {editing ? <WatchStatusSheet drama={editing} visible onClose={() => setEditing(null)} /> : null}
     </Screen>

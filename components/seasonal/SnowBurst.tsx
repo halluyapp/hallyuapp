@@ -52,6 +52,6 @@ export function SnowBurst({ seq, color = '#FFFFFF', radius = 26 }: { seq: number
 
 
 const styles = StyleSheet.create({
-  host: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  host: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   flake: { position: 'absolute', fontSize: 11, lineHeight: 13 },
 });

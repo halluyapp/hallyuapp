@@ -131,7 +131,7 @@ export default function Diary() {
         data={groups}
         keyExtractor={(g) => g.key}
         contentContainerStyle={[listPad, styles.list]}
-        ListEmptyComponent={
+        ListEmptyComponent={(
           loading ? null : error ? (
             <View style={{ gap: space.x3 }}>
               <EmptyState icon="cloud-offline-outline" title="Diary unavailable" body="We could not load your diary. Check your connection and try again." />
@@ -144,14 +144,14 @@ export default function Diary() {
               body="Open an episode or movie and tap Mark watched. It lands here on the day you watched it."
             />
           )
-        }
-        ListFooterComponent={
+        ) ?? undefined}
+        ListFooterComponent={(
           hasMore ? (
             <View style={styles.footer}>
               <Button label={loadingMore ? 'Loading…' : 'Load older'} variant="secondary" onPress={loadOlder} disabled={loadingMore} />
             </View>
           ) : null
-        }
+        ) ?? undefined}
         renderItem={({ item }) => (
           <View style={styles.day}>
             <Text variant="caption" tone="tertiary" style={styles.dayLabel}>

@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 /**
  * SCENE 07 — EXPLORE AND DISCOVER.
  * The real Explore screen (worlds, poster rails) → live search for a real title →
@@ -32,8 +33,8 @@ export function SceneExplore() {
   const searchOpacity = band(local, 2_300, 2_620, 4_800, 5_180);
   const dramaOpacity = clamp01(progress(local, 4_800, 5_180));
 
-  const scrollA = useRef<ScrollView>(null);
-  const scrollC = useRef<ScrollView>(null);
+  const scrollA = useRef<ComponentRef<typeof ScrollView>>(null);
+  const scrollC = useRef<ComponentRef<typeof ScrollView>>(null);
   const query = useTypedText('goblin', 2_500, 3_400);
 
   const followed = on('follow');

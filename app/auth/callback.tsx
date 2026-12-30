@@ -136,7 +136,7 @@ function buildFromParams(params: Record<string, string | undefined>): string | n
 
 async function linkingInitialUrl(): Promise<string | null> {
   try {
-    return await Linking.getInitialURL();
+    return (await Linking.getInitialURL()) ?? null;
   } catch {
     return null;
   }

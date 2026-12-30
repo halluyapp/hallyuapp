@@ -455,7 +455,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
     return (
       <FlatList
         data={[]}
-        renderItem={null}
+        renderItem={undefined}
         ListHeaderComponent={header}
         contentContainerStyle={padding}
         ListEmptyComponent={<EmptyState icon="ban-outline" title={`You blocked @${user.handle}`} body="They can’t see your posts or follow you, and you won’t see theirs. Unblock any time." />}
@@ -466,7 +466,7 @@ export function ProfileView({ user, isMe, headerExtra }: { user: User; isMe: boo
     return (
       <FlatList
         data={[]}
-        renderItem={null}
+        renderItem={undefined}
         ListHeaderComponent={header}
         contentContainerStyle={padding}
         ListEmptyComponent={

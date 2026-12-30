@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -95,7 +96,7 @@ export function OperatorWorkspace({
   const [modelSwitching, setModelSwitching] = useState(false);
   const [voicePhase, setVoicePhase] = useState<'idle' | 'recording' | 'sending'>('idle');
 
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const loadWorkspace = useCallback(
     async (convId?: string) => {

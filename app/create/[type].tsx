@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
@@ -215,7 +216,7 @@ export default function Composer() {
    * only present when the transport reported it, so the bar never invents precision.
    */
   const [stage, setStage] = useState<{ step: 'upload' | 'create' | 'attach' | 'verify'; detail: string; sent?: number; total?: number } | null>(null);
-  const bodyRef = useRef<TextInput>(null);
+  const bodyRef = useRef<ComponentRef<typeof TextInput>>(null);
   const draftId = useRef(draft?.id ?? uid('d'));
   const pendingPostIdRef = useRef<string>(draft?.id && isUuid(draft.id) ? draft.id : uid(''));
 
@@ -286,7 +287,7 @@ export default function Composer() {
 
   // Intercept back/close while dirty.
   useEffect(() => {
-    const sub = navigation.addListener('beforeRemove', (e) => {
+    const sub = (navigation as any).addListener('beforeRemove', (e: { preventDefault: () => void }) => {
       if (!dirty || posting || editing) return;
       e.preventDefault();
       setLeaveDialog(true);
@@ -1320,12 +1321,12 @@ const styles = StyleSheet.create({
     gap: space.x2,
     marginHorizontal: space.margin,
     marginBottom: space.x2,
-    paddingHorizontal: space.x3,
+    paddingHorizontal: space.x4,
     paddingVertical: space.x3,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.surface1,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
   },
   guidelines: { margin: space.margin, marginBottom: 0, padding: space.x4, backgroundColor: colors.surface1, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.borderSubtle },
   hint: {
@@ -1350,12 +1351,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     paddingVertical: space.x3,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.surface1,
-    borderWidth: 1,
-    borderColor: 'transparent',
+    borderWidth: 1.5,
+    borderColor: colors.borderSubtle,
   },
-  title: { color: colors.textPrimary, fontFamily: fonts.bold, fontSize: 22, lineHeight: 28, paddingVertical: space.x2 },
+  title: { color: colors.textPrimary, fontFamily: fonts.bold, fontSize: 24, lineHeight: 30, letterSpacing: -0.3, paddingVertical: space.x2 },
   body: { color: colors.textPrimary, fontFamily: fonts.regular, fontSize: 17, lineHeight: 26, paddingVertical: space.x2 },
   ratingRow: { flexDirection: 'row', justifyContent: 'space-between' },
   ratingCell: { width: 30, height: 40, alignItems: 'center', justifyContent: 'center' },
@@ -1371,20 +1372,20 @@ const styles = StyleSheet.create({
     borderColor: colors.borderSubtle,
   },
   videoBox: {
-    height: 160,
-    borderRadius: radius.lg,
+    height: 176,
+    borderRadius: radius.xl,
     backgroundColor: colors.surface1,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
+    borderWidth: 1.5,
+    borderColor: colors.borderStrong,
     borderStyle: 'dashed',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
     overflow: 'hidden',
   },
-  videoPoster: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
-  videoScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(10,10,10,0.45)' },
-  thumbWrap: { width: 96, height: 120, borderRadius: radius.sm, overflow: 'hidden' },
+  videoPoster: { ...StyleSheet.absoluteFill, width: '100%', height: '100%' },
+  videoScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(10,10,10,0.45)' },
+  thumbWrap: { width: 96, height: 120, borderRadius: radius.md, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.borderStrong },
   thumb: { width: '100%', height: '100%' },
   thumbRemove: { position: 'absolute', top: 4, right: 4, width: 22, height: 22, borderRadius: 11, backgroundColor: 'rgba(10,10,10,0.7)', alignItems: 'center', justifyContent: 'center' },
   thumbStudioBtn: { position: 'absolute', bottom: 4, left: 4, right: 4, height: 24, borderRadius: 6, backgroundColor: 'rgba(0,0,0,0.74)', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
@@ -1392,20 +1393,20 @@ const styles = StyleSheet.create({
   actorChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 4, paddingRight: 10, height: 32, borderRadius: 16, backgroundColor: colors.surface2 },
   mentions: { backgroundColor: colors.surface2, borderRadius: radius.md, overflow: 'hidden', marginTop: space.x2 },
   mentionRow: { flexDirection: 'row', alignItems: 'center', gap: space.x2, paddingHorizontal: space.x3, height: 40 },
-  toolbar: { borderTopWidth: 1, borderTopColor: colors.borderSubtle, backgroundColor: colors.canvas, paddingHorizontal: space.x2, paddingTop: space.x2, gap: space.x2 },
+  toolbar: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.borderStrong, backgroundColor: colors.surface1, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, paddingHorizontal: space.x2, paddingTop: space.x3, gap: space.x2 },
   attachRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, paddingHorizontal: space.x2 },
   attach: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    height: 32,
-    paddingHorizontal: 10,
-    borderRadius: 16,
-    backgroundColor: colors.surface1,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 17,
+    backgroundColor: colors.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
   },
-  attachOn: { borderColor: colors.borderStrong, backgroundColor: colors.surface2 },
+  attachOn: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
   attachMain: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   attachWarn: { borderColor: colors.warm, backgroundColor: colors.surface2 },
   tool: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },

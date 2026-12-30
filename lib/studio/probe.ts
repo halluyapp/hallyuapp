@@ -1,4 +1,4 @@
-import { Audio } from 'expo-av';
+import { Audio } from '../av';
 import { Platform } from 'react-native';
 
 /** Default length for a gallery photo turned into a Ken Burns slide. */

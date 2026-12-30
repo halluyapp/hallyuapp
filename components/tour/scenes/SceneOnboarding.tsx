@@ -227,12 +227,12 @@ export function SceneOnboarding() {
                 ]}
               >
                 <Poster drama={secondCard ? gloryDrama : cloyDrama} width={230} rounded={radius.lg} />
-                <View style={[styles.swipeStamp, { opacity: cardX.interpolate({ inputRange: [30, 120], outputRange: [0, 1], extrapolate: 'clamp' }) }]}>
+                <Animated.View style={[styles.swipeStamp, { opacity: cardX.interpolate({ inputRange: [30, 120], outputRange: [0, 1], extrapolate: 'clamp' }) }]}>
                   <Text style={styles.stampWatched}>WATCHED ✓</Text>
-                </View>
-                <View style={[styles.swipeStampUp, { opacity: cardY.interpolate({ inputRange: [-140, -40], outputRange: [1, 0], extrapolate: 'clamp' }) }]}>
+                </Animated.View>
+                <Animated.View style={[styles.swipeStampUp, { opacity: cardY.interpolate({ inputRange: [-140, -40], outputRange: [1, 0], extrapolate: 'clamp' }) }]}>
                   <Text style={styles.stampWatching}>WATCHING ▶ · SHIELD ON</Text>
-                </View>
+                </Animated.View>
               </Animated.View>
             </View>
 

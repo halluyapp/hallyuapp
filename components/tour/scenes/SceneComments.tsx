@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 /**
  * SCENE 06 — COMMENTS AND COMMUNITY INTERACTIONS.
  * The real post-detail experience: discussion card, a conversation appearing in real time,
@@ -88,7 +89,7 @@ export function SceneComments() {
   const { on, getLocalMs, reduceMotion } = useTourClock();
   const local = getLocalMs();
 
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   useTourFrame((t) => {
     const y = easeInOutCubic(progress(t, 11_800, 14_600)) * 110;
     scrollRef.current?.scrollTo({ y: reduceMotion ? 0 : y, animated: false });

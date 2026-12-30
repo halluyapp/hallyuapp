@@ -122,7 +122,7 @@ export function SceneOpening() {
       </Animated.View>
 
       {/* Cinematic light sweep */}
-      <Animated.View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
+      <Animated.View pointerEvents="none" style={StyleSheet.absoluteFill}>
         <Animated.View
           style={{
             position: 'absolute',
@@ -180,7 +180,7 @@ export function SceneOpening() {
       {/* End-of-chapter flash into the application opening */}
       <Animated.View
         pointerEvents="none"
-        style={[StyleSheet.absoluteFillObject, { backgroundColor: '#FFFFFF', opacity: flash.interpolate({ inputRange: [0, 1], outputRange: [0, 0.9] }) }]}
+        style={[StyleSheet.absoluteFill, { backgroundColor: '#FFFFFF', opacity: flash.interpolate({ inputRange: [0, 1], outputRange: [0, 0.9] }) }]}
       />
     </View>
   );

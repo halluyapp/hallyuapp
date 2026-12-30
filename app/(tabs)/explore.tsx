@@ -795,7 +795,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
   },
-  heroScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(10,10,10,0.44)' },
+  heroScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(10,10,10,0.44)' },
   heroBody: { padding: space.x4, gap: 4 },
   signal: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.accent },
   leaderMiniCard: {
@@ -823,7 +823,7 @@ const styles = StyleSheet.create({
     borderColor: colors.borderSubtle,
   },
   genre: { width: 148, height: 96, borderRadius: radius.md, padding: space.x3, justifyContent: 'flex-end', overflow: 'hidden' },
-  genreScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(10,10,10,0.35)' },
+  genreScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(10,10,10,0.35)' },
   retry: {
     marginHorizontal: space.margin,
     minHeight: 56,

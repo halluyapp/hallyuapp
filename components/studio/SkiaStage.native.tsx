@@ -109,8 +109,7 @@ function SkiaClipMaskLayer({
     const mat = Skia.Matrix();
     mat.translate(m.x * width, m.y * height);
     if (m.rotation) mat.rotate((m.rotation * Math.PI) / 180);
-    parsed.transform(mat);
-    return parsed;
+    return Skia.PathBuilder.Make().addPath(parsed, mat).detach();
   }, [m, width, height]);
 
   if (!m || m.shape === 'none' || !skPath) return <>{children}</>;

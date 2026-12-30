@@ -9,8 +9,8 @@
 // The gateway is the voice engine only: the transcript is handed to the same Nari DM, so thinking,
 // tools, memory and permissions stay in Hallyu's own operator backend.
 
-import { Audio } from 'expo-av';
-import * as FileSystem from 'expo-file-system';
+import { Audio } from '../av';
+import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from '../../constants/keys';
 import { ensureBackendSessionToken } from './client';

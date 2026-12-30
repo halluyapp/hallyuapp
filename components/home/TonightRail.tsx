@@ -190,8 +190,8 @@ export function TonightRail({ items, title = 'Tonight', eyebrow = 'On air', onSe
 const styles = StyleSheet.create({
   hero: { marginHorizontal: space.margin, marginBottom: space.x3, borderRadius: radius.lg, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
   heroLive: { borderColor: colors.accent },
-  heroScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(10,10,10,0.42)' },
-  heroBody: { ...StyleSheet.absoluteFillObject, justifyContent: 'flex-end', padding: space.x4, gap: 2 },
+  heroScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(10,10,10,0.42)' },
+  heroBody: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end', padding: space.x4, gap: 2 },
   heroFoot: { flexDirection: 'row', alignItems: 'center', gap: space.x3, marginTop: space.x3 },
   card: { width: 280, flexDirection: 'row', gap: space.x3, padding: space.x3, backgroundColor: colors.surface1, borderRadius: radius.lg, borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)' },
   liveCard: { borderColor: colors.accent },

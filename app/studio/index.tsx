@@ -678,7 +678,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface2,
     justifyContent: 'flex-end',
   },
-  cutThumbFallback: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  cutThumbFallback: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   durationBadge: {
     position: 'absolute',
     right: 6,

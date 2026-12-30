@@ -264,7 +264,7 @@ export default function WorldScreen() {
 
 const styles = StyleSheet.create({
   hero: { alignSelf: 'center', overflow: 'hidden', justifyContent: 'flex-end' },
-  heroScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(10,10,10,0.45)' },
+  heroScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(10,10,10,0.45)' },
   add: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: space.x2, height: 40, paddingHorizontal: space.x4, borderRadius: radius.full, borderWidth: 1 },
   section: { marginTop: space.section },
 });

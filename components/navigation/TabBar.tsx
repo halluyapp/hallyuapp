@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useSeasonal } from '../../lib/seasonal';
 import { LinearGradient } from 'expo-linear-gradient';
-import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import type { BottomTabBarProps } from 'expo-router/build/layouts/Tabs';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, View } from 'react-native';
@@ -29,7 +29,7 @@ const TABS: { key: TabKey; label: string; icon: keyof typeof Ionicons.glyphMap; 
  * shadow-2. Single-tap on Create opens the Hallyu Cut studio; long-press jumps straight
  * to the classic quick post composer. Re-tapping an active tab smooth-scrolls its screen back to the top.
  */
-export function TabBar({ state, navigation }: BottomTabBarProps) {
+export function TabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const { unread, me } = useApp();
   const { wc } = useLayout();
@@ -56,10 +56,10 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
     const route = state.routes.find((r) => r.name === key);
     if (!route) return;
     const focused = currentKey === key;
-    const event = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+    const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
     if (!focused && !event.defaultPrevented) {
       haptic.select();
-      navigation.navigate(key);
+      navigateToTab(route.key);
     } else if (focused) {
       haptic.select();
       emitTabReTap(key as TabRouteName);

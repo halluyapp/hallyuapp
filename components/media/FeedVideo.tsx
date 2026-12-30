@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import type { AVPlaybackStatus } from 'expo-av';
+import type { AVPlaybackStatus } from '../../lib/av';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -221,7 +221,7 @@ export const FeedVideo = React.memo(FeedVideoBase);
 
 const styles = StyleSheet.create({
   frame: { borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.surface2, marginTop: space.x1 },
-  center: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', gap: space.x2 },
+  center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: space.x2 },
   playGlyph: { width: 60, height: 60, borderRadius: 30, backgroundColor: 'rgba(10,10,10,0.62)', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
   failText: { backgroundColor: 'rgba(10,10,10,0.62)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, overflow: 'hidden' },
   pill: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, height: 22, borderRadius: 6, backgroundColor: 'rgba(10,10,10,0.7)' },

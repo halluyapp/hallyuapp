@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 /**
  * Share my picks: turns your ballot into a 9:16 card for Instagram Stories, WhatsApp Status and TikTok.
  * The card shows up to six of your most recent picks with nominee art, your handle and a tagged invite
@@ -6,7 +7,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import * as MediaLibrary from 'expo-media-library';
+import * as MediaLibrary from 'expo-media-library/legacy';
 import * as Sharing from 'expo-sharing';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -35,7 +36,7 @@ export default function MyPicksScreen() {
   const toast = useToast();
   const { status, user } = useAuth();
   const signedIn = status === 'signedIn';
-  const cardRef = useRef<View>(null);
+  const cardRef = useRef<ComponentRef<typeof View>>(null);
   const [event, setEvent] = useState<AwardsEvent | null>(null);
   const [ballot, setBallot] = useState<MyBallot>({ today: {}, total: {} });
   const [loading, setLoading] = useState(true);

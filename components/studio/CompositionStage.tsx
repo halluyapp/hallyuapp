@@ -1,4 +1,5 @@
-import { ResizeMode, Video } from 'expo-av';
+import type { ComponentRef } from 'react';
+import { CrossPlatformVideo, type CrossPlatformVideoHandle } from '../media/CrossPlatformVideo';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -73,7 +74,7 @@ export function CompositionStage(props: Props) {
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
   const [measuredBoxes, setMeasuredBoxes] = useState<Record<string, Box>>({});
   const lastTapRef = useRef<{ id: string | null; ts: number }>({ id: null, ts: 0 });
-  const viewportRef = useRef<View | null>(null);
+  const viewportRef = useRef<ComponentRef<typeof View>>(null);
   const webSampleRef = useRef<((nx: number, ny: number) => string) | null>(null);
 
   const box = useMemo<Box>(() => {
@@ -645,7 +646,7 @@ function WebLayers({
   onTelemetry,
   onRegisterSampler,
 }: LayerProps) {
-  const hostRef = useRef<View | null>(null);
+  const hostRef = useRef<ComponentRef<typeof View>>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const onAssetLoadedRef = useRef(onAssetLoaded);
   onAssetLoadedRef.current = onAssetLoaded;
@@ -931,7 +932,7 @@ function NativeLayers({
   onSelectOverlay,
   onMeasureOverlay,
 }: LayerProps & { box: Box; onSelectOverlay?: (id: string | null) => void; onMeasureOverlay?: (id: string, mBox: Box) => void }) {
-  const vidsRef = useRef<Map<string, Video>>(new Map());
+  const vidsRef = useRef<Map<string, CrossPlatformVideoHandle>>(new Map());
   const sizesRef = useRef<Record<string, { w: number; h: number }>>({});
   const [, setSizesTick] = useState(0);
   const skiaCap = useMemo(() => getSkiaCapability(), []);
@@ -986,7 +987,7 @@ function NativeLayers({
       );
     }
     return (
-      <Video
+      <CrossPlatformVideo
         key={clip.id}
         ref={(v) => {
           if (v) vidsRef.current.set(clip.id, v);
@@ -997,7 +998,7 @@ function NativeLayers({
         isLooping={false}
         rate={clip.speed}
         volume={muted || clip.muted ? 0 : clip.volume}
-        resizeMode={clip.fitMode === 'contain' ? ResizeMode.CONTAIN : clip.fitMode === 'fill' ? ResizeMode.STRETCH : ResizeMode.COVER}
+        resizeMode={clip.fitMode === 'contain' ? 'contain' : clip.fitMode === 'fill' ? 'stretch' : 'cover'}
         style={[StyleSheet.absoluteFill, { opacity }]}
         useNativeControls={false}
       />
@@ -1139,7 +1140,7 @@ function NativeLayers({
 
 const styles = StyleSheet.create({
   frame: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     borderWidth: 1.5,
     borderColor: colors.accent,
     borderStyle: 'dashed',
@@ -1228,7 +1229,7 @@ const styles = StyleSheet.create({
     zIndex: 9,
   },
   inlineEditorBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 12,

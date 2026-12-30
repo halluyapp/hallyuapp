@@ -1,3 +1,6 @@
+import type { FlatList as RNFlatListValue } from 'react-native';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type FlatListRef<T> = RNFlatListValue<T>;
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -74,7 +77,7 @@ export default function NariChatScreen() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [undoneIds, setUndoneIds] = useState<Set<string>>(() => new Set());
 
-  const listRef = useRef<FlatList<UiMessage>>(null);
+  const listRef = useRef<FlatListRef<UiMessage>>(null);
 
   const activeRun = useMemo(() => {
     if (activeRunId) return backgroundRuns.find((r) => r.runId === activeRunId) ?? null;
@@ -516,7 +519,7 @@ export default function NariChatScreen() {
           onContentSizeChange={() => {
             listRef.current?.scrollToEnd({ animated: false });
           }}
-          ListFooterComponent={
+          ListFooterComponent={(
             !sending && messages.length > 0 && messages[messages.length - 1].role === 'user' ? (
               <Pressable onPress={handleRegenerate} style={styles.unfinishedBtn} accessibilityRole="button" accessibilityLabel="Retry unfinished reply">
                 <Ionicons name="refresh-outline" size={14} color={colors.accentText} />
@@ -525,7 +528,7 @@ export default function NariChatScreen() {
                 </Text>
               </Pressable>
             ) : null
-          }
+          ) ?? undefined}
           ListEmptyComponent={
             <View style={styles.emptyWrap}>
               <View style={[styles.emptyOrb, { backgroundColor: withAlpha(colors.accent, 0.12), borderColor: withAlpha(colors.accent, 0.35) }]}>

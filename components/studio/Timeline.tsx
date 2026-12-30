@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -132,8 +133,8 @@ export function Timeline({
   const commitZoom = useCallback((next: number) => setZoom(clampTimelineZoom(next)), []);
   const { playheadAnimatedStyle } = usePlayheadSharedValue(timeMs, px, space.x3);
   const { pinchGesture } = useTimelinePinchZoom(zoom, commitZoom);
-  const rootRef = useRef<View | null>(null);
-  const scrollRef = useRef<ScrollView | null>(null);
+  const rootRef = useRef<ComponentRef<typeof View>>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const scrollXRef = useRef(0);
   scrollXRef.current = scrollX;
 

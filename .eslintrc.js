@@ -16,5 +16,20 @@ module.exports = {
   ],
   rules: {
     'no-unused-vars': 'off',
+    // eslint-config-expo 58 ships the React Compiler checks of eslint-plugin-react-hooks 7. The app
+    // does not use the React Compiler yet, so these advisory checks stay warnings, not CI failures.
+    'react-hooks/set-state-in-effect': 'warn',
+    'react-hooks/purity': 'warn',
+    'react-hooks/refs': 'warn',
+    'react-hooks/immutability': 'warn',
+    'react-hooks/preserve-manual-memoization': 'warn',
+    'react-hooks/static-components': 'warn',
+    'react-hooks/use-memo': 'warn',
+    'react-hooks/incompatible-library': 'warn',
+    'react-hooks/globals': 'warn',
+    'react-hooks/error-boundaries': 'warn',
+    'react-hooks/unsupported-syntax': 'warn',
+    'react-hooks/config': 'warn',
+    'react-hooks/gating': 'warn',
   },
 };

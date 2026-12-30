@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import React, { forwardRef } from 'react';
 import { Platform, Pressable, StyleProp, StyleSheet, TextInput, TextInputProps, View, ViewStyle } from 'react-native';
@@ -11,7 +12,7 @@ interface SearchFieldProps extends TextInputProps {
   onPressButton?: () => void;
 }
 
-export const SearchField = forwardRef<TextInput, SearchFieldProps>(function SearchField({ style, onClear, asButton, onPressButton, value, ...rest }, ref) {
+export const SearchField = forwardRef<ComponentRef<typeof TextInput>, SearchFieldProps>(function SearchField({ style, onClear, asButton, onPressButton, value, ...rest }, ref) {
   if (asButton) {
     return (
       <Pressable onPress={onPressButton} accessibilityRole="search" accessibilityLabel={rest.placeholder ?? 'Search'} style={[styles.box, style]}>

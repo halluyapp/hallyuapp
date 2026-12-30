@@ -122,8 +122,8 @@ export function ShortTile({ post }: { post: Post }) {
 
 const styles = StyleSheet.create({
   tile: { borderRadius: radius.md, overflow: 'hidden', justifyContent: 'flex-end' },
-  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.35)' },
-  veil: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  scrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.35)' },
+  veil: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 4 },
   play: { position: 'absolute', top: 8, right: 8, flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: 'rgba(0,0,0,0.5)', paddingHorizontal: 6, height: 20, borderRadius: 10 },
   bottom: { padding: space.x2, gap: 6 },
   authorRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },

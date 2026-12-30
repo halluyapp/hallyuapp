@@ -12,7 +12,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 async function load(rel) {
   let src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
   // Strip expo-file-system import for node unit testing
-  src = src.replace(/import\s+\*\s+as\s+FileSystem\s+from\s+['"]expo-file-system['"];?/, 'const FileSystem = {};');
+  src = src.replace(/import\s+\*\s+as\s+FileSystem\s+from\s+['"]expo-file-system(?:\/legacy)?['"];?/, 'const FileSystem = {};');
   src = src.replace(/import\s+.*from\s+['"]\.\/api\/subtitles['"];?/, 'const fetchCaptionCues = async () => ({ ok: false }), fetchMovieboxCaptions = async () => ({ ok: false }), fetchOpenSubtitleCues = async () => ({ ok: false }), searchOpenSubtitles = async () => ({ ok: false });');
   const out = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.ES2020, target: ts.ScriptTarget.ES2020 } }).outputText;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hallyu-subs-dl-'));

@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 /**
  * Web render surface: a DOM canvas driven by the shared PreviewEngine.
  */
@@ -8,7 +9,7 @@ import type { StudioProject } from '../../../lib/studio/project';
 import { PreviewEngine } from '../../../lib/studio/render/previewEngine';
 
 export function RenderSurface({ project }: { project: StudioProject; role?: 'preview' | 'export' }) {
-  const hostRef = useRef<View | null>(null);
+  const hostRef = useRef<ComponentRef<typeof View>>(null);
   const engineRef = useRef<PreviewEngine | null>(null);
 
   useEffect(() => {

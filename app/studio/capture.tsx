@@ -464,7 +464,7 @@ const styles = StyleSheet.create({
   },
   cameraBox: { flex: 1, margin: space.x3, borderRadius: radius.lg, overflow: 'hidden', backgroundColor: '#000', justifyContent: 'center' },
   gridLine: { position: 'absolute', backgroundColor: 'rgba(255,255,255,0.28)' },
-  reticle: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  reticle: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   reticleBox: {
     width: 58,
     height: 58,
@@ -472,7 +472,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.85)',
     borderRadius: 8,
   },
-  countdownWrap: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  countdownWrap: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   countdownText: { color: '#fff', fontSize: 88, fontWeight: '800', textShadowColor: 'rgba(0,0,0,0.5)', textShadowRadius: 12 },
   permissionCard: {
     alignItems: 'center',

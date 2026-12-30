@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -55,7 +56,7 @@ interface PhotoStudioModalProps {
  */
 export function PhotoStudioModal({ visible, imageUri, dramaStampLabel, onClose, onSave }: PhotoStudioModalProps) {
   const toast = useToast();
-  const canvasRef = useRef<View>(null);
+  const canvasRef = useRef<ComponentRef<typeof View>>(null);
 
   const [filterId, setFilterId] = useState<StudioFilterId>('original');
   const [aspectId, setAspectId] = useState<StudioAspectId>('4:5');

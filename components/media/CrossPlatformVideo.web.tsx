@@ -1,4 +1,4 @@
-import type { AVPlaybackStatus } from 'expo-av';
+import type { AVPlaybackStatus } from '../../lib/av';
 import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type {

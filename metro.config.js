@@ -30,6 +30,16 @@ config.resolver = {
     rootDirPattern('dist-root'),
   ],
   resolveRequest: (context, moduleName, platform) => {
+    if (moduleName === 'expo-font/build/ExpoFontLoader') {
+      return {
+        filePath: path.join(
+          path.dirname(require.resolve('expo-font/package.json')),
+          'build',
+          platform === 'web' ? 'ExpoFontLoader.web.js' : 'ExpoFontLoader.js',
+        ),
+        type: 'sourceFile',
+      };
+    }
     if (moduleName === '@expo/vector-icons') {
       return {
         filePath: path.resolve(__dirname, 'lib/vector-icons.ts'),

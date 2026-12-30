@@ -3,7 +3,7 @@
  * and the export registry the native export engine talks to.
  */
 
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import type { StudioProject } from '../project';
 import { RENDER_HOST_BYTES, RENDER_HOST_HTML } from './hostHtml';
 

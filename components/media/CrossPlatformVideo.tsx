@@ -1,6 +1,8 @@
-import { AVPlaybackStatus, ResizeMode as ExpoResizeMode, Video } from 'expo-av';
-import React, { forwardRef, useImperativeHandle, useRef } from 'react';
-import { StyleProp, ViewStyle } from 'react-native';
+import { Image } from 'expo-image';
+import { VideoView, useVideoPlayer, type VideoPlayer } from 'expo-video';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import type { AVPlaybackStatus } from '../../lib/av';
 
 export type CrossPlatformResizeMode = 'cover' | 'contain' | 'stretch';
 
@@ -23,6 +25,7 @@ export interface CrossPlatformVideoHandle {
   setRateAsync: (rate: number, shouldCorrectPitch?: boolean) => Promise<void>;
   playAsync: () => Promise<void>;
   pauseAsync: () => Promise<void>;
+  getStatusAsync?: () => Promise<AVPlaybackStatus>;
 }
 
 export interface CrossPlatformVideoProps {
@@ -36,6 +39,7 @@ export interface CrossPlatformVideoProps {
   isMuted?: boolean;
   isLooping?: boolean;
   volume?: number;
+  rate?: number;
   useNativeControls?: boolean;
   progressUpdateIntervalMillis?: number;
   onPlaybackStatusUpdate?: (status: AVPlaybackStatus) => void;
@@ -45,10 +49,33 @@ export interface CrossPlatformVideoProps {
   accessibilityLabel?: string;
 }
 
-function mapResizeMode(mode?: CrossPlatformResizeMode): ExpoResizeMode {
-  if (mode === 'contain') return ExpoResizeMode.CONTAIN;
-  if (mode === 'stretch') return ExpoResizeMode.STRETCH;
-  return ExpoResizeMode.COVER;
+function fitFor(mode?: CrossPlatformResizeMode): 'cover' | 'contain' | 'fill' {
+  if (mode === 'contain') return 'contain';
+  if (mode === 'stretch') return 'fill';
+  return 'cover';
+}
+
+function statusOf(player: VideoPlayer, extra?: { didJustFinish?: boolean }): AVPlaybackStatus {
+  const p: any = player;
+  if (p.status !== 'readyToPlay' && !(p.duration > 0)) {
+    return p.status === 'error' ? { isLoaded: false, error: 'Video failed to load' } : { isLoaded: false };
+  }
+  const duration = Number(p.duration ?? 0);
+  const buffered = Number(p.bufferedPosition ?? -1);
+  return {
+    isLoaded: true,
+    positionMillis: Math.max(0, Math.round(Number(p.currentTime ?? 0) * 1000)),
+    durationMillis: duration > 0 ? Math.round(duration * 1000) : undefined,
+    playableDurationMillis: buffered >= 0 ? Math.round(buffered * 1000) : undefined,
+    isPlaying: Boolean(p.playing),
+    isBuffering: p.status === 'loading',
+    didJustFinish: Boolean(extra?.didJustFinish),
+    isLooping: Boolean(p.loop),
+    isMuted: Boolean(p.muted),
+    volume: Number(p.volume ?? 1),
+    rate: Number(p.playbackRate ?? 1),
+    shouldPlay: Boolean(p.playing),
+  };
 }
 
 export const CrossPlatformVideo = forwardRef<CrossPlatformVideoHandle, CrossPlatformVideoProps>(
@@ -64,6 +91,7 @@ export const CrossPlatformVideo = forwardRef<CrossPlatformVideoHandle, CrossPlat
       isMuted = false,
       isLooping = false,
       volume = 1,
+      rate = 1,
       useNativeControls = false,
       progressUpdateIntervalMillis = 250,
       onPlaybackStatusUpdate,
@@ -74,61 +102,119 @@ export const CrossPlatformVideo = forwardRef<CrossPlatformVideoHandle, CrossPlat
     },
     ref,
   ) {
-    const innerRef = useRef<Video>(null);
+    const callbacks = useRef({ onPlaybackStatusUpdate, onReadyForDisplay, onLoad, onError });
+    callbacks.current = { onPlaybackStatusUpdate, onReadyForDisplay, onLoad, onError };
+    const [firstFrame, setFirstFrame] = useState(false);
 
-    useImperativeHandle(ref, () => ({
-      async setPositionAsync(ms: number) {
-        await innerRef.current?.setPositionAsync(ms);
+    const player = useVideoPlayer(
+      source?.uri ? { uri: source.uri, headers: source.headers } : null,
+      (p) => {
+        p.loop = isLooping;
+        p.muted = isMuted;
+        p.volume = volume;
+        p.timeUpdateEventInterval = Math.max(0.05, progressUpdateIntervalMillis / 1000);
       },
-      async setRateAsync(rate: number, shouldCorrectPitch = true) {
-        await innerRef.current?.setRateAsync(rate, shouldCorrectPitch);
-      },
-      async playAsync() {
-        await innerRef.current?.playAsync();
-      },
-      async pauseAsync() {
-        await innerRef.current?.pauseAsync();
-      },
-    }));
+    );
+
+    useEffect(() => {
+      setFirstFrame(false);
+    }, [source?.uri]);
+
+    useEffect(() => {
+      player.loop = isLooping;
+    }, [player, isLooping]);
+    useEffect(() => {
+      player.muted = isMuted;
+    }, [player, isMuted]);
+    useEffect(() => {
+      player.volume = volume;
+    }, [player, volume]);
+    useEffect(() => {
+      if (rate && Number.isFinite(rate)) player.playbackRate = rate;
+    }, [player, rate]);
+    useEffect(() => {
+      if (shouldPlay) player.play();
+      else player.pause();
+    }, [player, shouldPlay]);
+
+    useEffect(() => {
+      let loadedOnce = false;
+      const emit = (extra?: { didJustFinish?: boolean }) => {
+        callbacks.current.onPlaybackStatusUpdate?.(statusOf(player, extra));
+      };
+      const subs = [
+        player.addListener('timeUpdate', () => emit()),
+        player.addListener('playingChange', () => emit()),
+        player.addListener('playToEnd', () => emit({ didJustFinish: true })),
+        player.addListener('statusChange', ({ status, error }) => {
+          if (status === 'error') {
+            callbacks.current.onError?.(error?.message || 'Video failed to load');
+          } else if (status === 'readyToPlay' && !loadedOnce) {
+            loadedOnce = true;
+            callbacks.current.onLoad?.(statusOf(player));
+          }
+          emit();
+        }),
+        player.addListener('videoTrackChange', ({ videoTrack }) => {
+          const size = videoTrack?.size;
+          if (size && size.width > 0 && size.height > 0) {
+            callbacks.current.onReadyForDisplay?.({
+              naturalSize: {
+                width: size.width,
+                height: size.height,
+                orientation: size.height > size.width ? 'portrait' : 'landscape',
+              },
+            });
+          }
+        }),
+      ];
+      return () => subs.forEach((s) => s.remove());
+    }, [player]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        async setPositionAsync(ms: number) {
+          player.currentTime = Math.max(0, ms / 1000);
+        },
+        async setRateAsync(nextRate: number, shouldCorrectPitch = true) {
+          player.preservesPitch = shouldCorrectPitch;
+          player.playbackRate = nextRate;
+        },
+        async playAsync() {
+          player.play();
+        },
+        async pauseAsync() {
+          player.pause();
+        },
+        async getStatusAsync() {
+          return statusOf(player);
+        },
+      }),
+      [player],
+    );
+
+    const showPoster = Boolean(usePoster && posterSource && !firstFrame);
 
     return (
-      <Video
-        ref={innerRef}
-        source={source}
-        posterSource={posterSource}
-        usePoster={usePoster}
-        style={style}
-        videoStyle={videoStyle}
-        resizeMode={mapResizeMode(resizeMode)}
-        shouldPlay={shouldPlay}
-        isMuted={isMuted}
-        isLooping={isLooping}
-        volume={volume}
-        useNativeControls={useNativeControls}
-        progressUpdateIntervalMillis={progressUpdateIntervalMillis}
-        onPlaybackStatusUpdate={onPlaybackStatusUpdate}
-        onReadyForDisplay={
-          onReadyForDisplay
-            ? (e) => {
-                onReadyForDisplay({
-                  naturalSize: e?.naturalSize
-                    ? {
-                        width: e.naturalSize.width,
-                        height: e.naturalSize.height,
-                        orientation:
-                          e.naturalSize.orientation === 'portrait' || e.naturalSize.orientation === 'landscape'
-                            ? e.naturalSize.orientation
-                            : undefined,
-                      }
-                    : undefined,
-                });
-              }
-            : undefined
-        }
-        onLoad={onLoad}
-        onError={onError}
-        accessibilityLabel={accessibilityLabel}
-      />
+      <View style={style} accessibilityLabel={accessibilityLabel}>
+        <VideoView
+          player={player}
+          style={[StyleSheet.absoluteFill, videoStyle]}
+          contentFit={fitFor(resizeMode)}
+          nativeControls={useNativeControls}
+          onFirstFrameRender={() => setFirstFrame(true)}
+        />
+        {showPoster ? (
+          <Image
+            source={posterSource as any}
+            contentFit={fitFor(resizeMode)}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
+        ) : null}
+      </View>
     );
   },
 );
+

@@ -47,7 +47,9 @@ export function useRefresh(_scope?: string, task?: () => Promise<void>) {
   const control = (
     <RefreshControl
       refreshing={refreshing}
-      onRefresh={onRefresh}
+      onRefresh={() => {
+        void onRefresh();
+      }}
       tintColor={festive ? '#FFFFFF' : colors.accent}
       colors={festive ? ['#FFFFFF', colors.accent, '#EF4444'] : [colors.accent]}
       progressBackgroundColor={colors.surface2}

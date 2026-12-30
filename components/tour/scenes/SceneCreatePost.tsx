@@ -270,7 +270,7 @@ export function SceneCreatePost() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas, overflow: 'hidden' },
   screen: { backgroundColor: colors.canvas },
-  behind: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.55)' },
+  behind: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.55)' },
   sheet: {
     position: 'absolute',
     left: 0,
@@ -384,7 +384,7 @@ const styles = StyleSheet.create({
   },
   photoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2 },
   photoCell: { width: 74, height: 74, borderRadius: radius.sm, backgroundColor: colors.surface3 },
-  progressOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.62)', alignItems: 'center', justifyContent: 'center' },
+  progressOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.62)', alignItems: 'center', justifyContent: 'center' },
   progressCard: {
     backgroundColor: colors.surface2,
     borderRadius: radius.lg,

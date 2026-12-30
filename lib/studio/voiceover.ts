@@ -1,4 +1,4 @@
-import { Audio } from 'expo-av';
+import { Audio } from '../av';
 import { Platform } from 'react-native';
 
 /**

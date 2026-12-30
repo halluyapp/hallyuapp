@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -39,7 +40,7 @@ export default function Search() {
   const { state, dispatch } = useApp();
   const online = useNetwork();
   const padding = useListPadding();
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const [q, setQ] = useState(params.q ?? '');
   const [scope, setScope] = useState<Scope>(params.scope ?? (params.q?.startsWith('#') ? 'posts' : 'all'));
   const [fWorld, setFWorld] = useState<FandomId | null>(null);

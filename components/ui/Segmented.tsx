@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
@@ -42,7 +43,7 @@ export function Segmented<T extends string>({
   const [layouts, setLayouts] = useState<Record<string, { x: number; w: number }>>({});
   const x = useRef(new Animated.Value(0)).current;
   const w = useRef(new Animated.Value(0)).current;
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const inset = (tabW: number) => (isScrollable ? space.x3 : Math.max(space.x3, tabW * 0.32));
 
   useEffect(() => {

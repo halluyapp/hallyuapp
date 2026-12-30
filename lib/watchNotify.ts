@@ -1,3 +1,4 @@
+/* eslint-disable import/namespace -- expo-notifications 58 re-exports its Android enums through `export *`; tsc checks them. */
 /**
  * Download notifications for Hallyu TV. One notification per download, updated in place as it progresses.
  * These local notices cover foreground transfers; Android DownloadManager supplies the native background

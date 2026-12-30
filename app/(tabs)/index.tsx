@@ -1,3 +1,6 @@
+import type { FlatList as RNFlatListValue } from 'react-native';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type FlatListRef<T> = RNFlatListValue<T>;
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -122,7 +125,7 @@ function Home() {
   const [feedFilter, setFeedFilter] = useState<HomeFeedFilterKey>('all');
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [snoozePickerTarget, setSnoozePickerTarget] = useState<string | null>(null);
-  const listRef = useRef<FlatList<Row>>(null);
+  const listRef = useRef<FlatListRef<Row>>(null);
   const viewport = useViewabilityTracker<Row>((r) =>
     r.kind === 'post' && r.post.video ? r.post.id : null,
   );
@@ -721,7 +724,7 @@ function Home() {
         <View
           pointerEvents="none"
           style={[
-            StyleSheet.absoluteFillObject,
+            StyleSheet.absoluteFill,
             {
               backgroundColor: activeWorldTint,
               opacity: 0.045,
@@ -807,7 +810,7 @@ function Home() {
         updateCellsBatchingPeriod={40}
         windowSize={windowing.windowSize}
         removeClippedSubviews
-        ListFooterComponent={
+        ListFooterComponent={(
           hasMore || paging ? (
             <View style={styles.footer} accessibilityLabel="Loading more posts">
               <ActivityIndicator color={colors.textTertiary} />
@@ -841,7 +844,7 @@ function Home() {
               </View>
             </View>
           ) : null
-        }
+        ) ?? undefined}
       />
       {newCount > 0 ? (
         <Animated.View

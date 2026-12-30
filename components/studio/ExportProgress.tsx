@@ -142,7 +142,7 @@ export function ExportProgress({ visible, phase, fraction, title, exportNote, by
 
 const styles = StyleSheet.create({
   scrim: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0,0,0,0.78)',
     zIndex: 60,
     alignItems: 'center',
@@ -168,7 +168,7 @@ const styles = StyleSheet.create({
     gap: space.x2,
   },
   ringWrap: { width: RING, height: RING, alignItems: 'center', justifyContent: 'center', marginVertical: space.x2 },
-  ringCenter: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  ringCenter: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   pct: { color: '#fff', fontWeight: '800' },
   stageTitle: { textAlign: 'center', marginTop: space.x2 },
   steps: { alignSelf: 'stretch', marginTop: space.x4, gap: 0 },

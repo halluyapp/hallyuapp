@@ -355,7 +355,7 @@ export default function Activity() {
         keyExtractor={(n) => n.id}
         contentContainerStyle={[padding, sections.length || followReqs.length ? null : { flex: 1 }]}
         stickySectionHeadersEnabled={false}
-        ListHeaderComponent={
+        ListHeaderComponent={(
           followReqError ? (
             <View style={{ paddingHorizontal: space.margin, paddingTop: space.x3, gap: space.x2 }}>
               <InlineNotice
@@ -421,7 +421,7 @@ export default function Activity() {
               ))}
             </View>
           ) : null
-        }
+        ) ?? undefined}
         renderSectionHeader={({ section }) => (
           <Text variant="overline" style={styles.sectionTitle}>
             {section.title}
@@ -629,15 +629,16 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 2,
   },
-  sectionTitle: { paddingHorizontal: space.margin, paddingTop: space.x5, paddingBottom: space.x2 },
+  sectionTitle: { paddingHorizontal: space.margin, paddingTop: space.x6, paddingBottom: space.x2 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.x3,
-    paddingHorizontal: space.margin,
-    paddingVertical: space.x3 + 2,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(255,255,255,0.06)',
+    marginHorizontal: space.x2,
+    marginVertical: 1,
+    paddingHorizontal: space.margin - space.x2,
+    paddingVertical: space.x3,
+    borderRadius: radius.md,
   },
   rowMain: {
     flex: 1,
@@ -646,7 +647,7 @@ const styles = StyleSheet.create({
     gap: space.x3,
   },
   unread: {
-    backgroundColor: 'rgba(255,255,255,0.032)',
+    backgroundColor: 'rgba(225,29,72,0.07)',
   },
   unreadDot: {
     width: 7,
@@ -660,6 +661,8 @@ const styles = StyleSheet.create({
     height: 40,
     borderRadius: 20,
     backgroundColor: colors.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },

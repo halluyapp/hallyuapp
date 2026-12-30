@@ -150,7 +150,7 @@ export function SceneNariStudio() {
             {/* K-Drama Warm tint overlay */}
             <Animated.View
               pointerEvents="none"
-              style={[StyleSheet.absoluteFillObject, { backgroundColor: 'rgba(245,158,11,0.18)', opacity: warmOn ? 1 : 0 }]}
+              style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(245,158,11,0.18)', opacity: warmOn ? 1 : 0 }]}
             />
             {/* Drama stamp */}
             {on('stamp') ? (

@@ -207,7 +207,7 @@ async function peaksFromWavUri(uri: string, buckets: number): Promise<number[] |
       uri.toLowerCase().includes('.wav')
     ) {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const FileSystem = require('expo-file-system') as typeof import('expo-file-system');
+      const FileSystem = require('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
       const b64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' as never });
       const bytes = decodeBase64ToBytes(b64);
       return bytes ? decodeWavPcmPeaks(bytes, buckets) : null;

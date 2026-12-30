@@ -6,10 +6,13 @@
  * transition the export uses, mixes the audio, reports the clock back to `playback`, and
  * records the final MP4 when the publish screen asks for an export.
  */
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
-import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import { WebView as RNWebView, type WebViewMessageEvent } from 'react-native-webview';
+
+// react-native-webview's class typings predate React 19's JSX types; keep the runtime component.
+const WebView = RNWebView as unknown as React.ComponentType<any>;
 import { playback, type StageController } from '../../../lib/studio/playback';
 import type { StudioProject } from '../../../lib/studio/project';
 import {
@@ -32,7 +35,7 @@ interface Pending {
 }
 
 export function RenderSurface({ project, role = 'preview' }: { project: StudioProject; role?: 'preview' | 'export' }) {
-  const webRef = useRef<WebView | null>(null);
+  const webRef = useRef<RNWebView | null>(null);
   const [hostUri, setHostUri] = useState<string | null>(null);
   const readyRef = useRef(false);
   const queue = useRef<string[]>([]);
@@ -216,7 +219,7 @@ export function RenderSurface({ project, role = 'preview' }: { project: StudioPr
         overScrollMode="never"
         androidLayerType="hardware"
         setSupportMultipleWindows={false}
-        onMessage={(e) => void onMessage(e)}
+        onMessage={(e: WebViewMessageEvent) => void onMessage(e)}
         onContentProcessDidTerminate={() => webRef.current?.reload()}
         onRenderProcessGone={() => {
           readyRef.current = false;

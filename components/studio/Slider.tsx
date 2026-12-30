@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import React, { useEffect, useRef, useState } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
 import { colors, radius } from '../../constants/theme';
@@ -19,7 +20,7 @@ interface Props {
 export function Slider({ value, min, max, step = 1, onChange, accessibilityLabel }: Props) {
   const [width, setWidth] = useState(0);
   const widthRef = useRef(0);
-  const hostRef = useRef<View | null>(null);
+  const hostRef = useRef<ComponentRef<typeof View>>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 

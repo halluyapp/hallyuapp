@@ -11,7 +11,7 @@
  *   s01: require('../../assets/narration/s01.mp3'),
  * Nothing else changes — the controller picks them up automatically.
  */
-import { Audio, AVPlaybackStatus, InterruptionModeAndroid, InterruptionModeIOS } from 'expo-av';
+import { Audio, AVPlaybackStatus, InterruptionModeAndroid, InterruptionModeIOS } from '../../lib/av';
 import { useEffect, useRef, useState } from 'react';
 
 export type NarrationStatus = 'captions' | 'loading' | 'ready' | 'error';

@@ -129,5 +129,5 @@ const styles = StyleSheet.create({
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.x2, paddingHorizontal: space.margin, paddingTop: 24 },
   scrim: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '55%', flexDirection: 'column' },
   // a whisper of black over the art so white type stays readable near the top; never blue, never heavy
-  tint: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(10,10,10,0.14)' },
+  tint: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(10,10,10,0.14)' },
 });

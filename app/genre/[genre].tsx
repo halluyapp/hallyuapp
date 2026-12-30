@@ -107,15 +107,15 @@ export default function GenrePage() {
           contentContainerStyle={[padding, { gap: space.x4, paddingTop: space.x4 }]}
           onEndReached={more}
           onEndReachedThreshold={0.6}
-          ListHeaderComponent={
+          ListHeaderComponent={(
             offlineFallback ? (
               <Text variant="caption" tone="tertiary" style={{ paddingHorizontal: space.margin, marginBottom: space.x2 }}>
                 Couldn’t reach the catalog — showing titles saved on this device.
               </Text>
             ) : null
-          }
+          ) ?? undefined}
           renderItem={({ item }) => <DramaCard drama={item} size="m" style={{ flex: 1 / columns }} meta={item.rating ? `★ ${item.rating.toFixed(1)}` : String(item.year)} />}
-          ListFooterComponent={
+          ListFooterComponent={(
             loading && list.length ? (
               <View style={{ paddingVertical: space.x4 }}>
                 <ActivityIndicator color={colors.accent} />
@@ -125,7 +125,7 @@ export default function GenrePage() {
                 That’s everything TMDB lists for {name}.
               </Text>
             ) : null
-          }
+          ) ?? undefined}
           ListEmptyComponent={
             error ? (
               <ErrorState kind={classifyError(error)} onRetry={() => load(page)} />

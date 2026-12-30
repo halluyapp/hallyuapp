@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 /**
  * SCENE 08 — PROFILES AND CONNECTIONS.
  * A real member profile as others see it: hero, identity, bio, stats, Top 4 favorites,
@@ -30,7 +31,7 @@ export function SceneProfile() {
   const tapFollow = cueWindow(local, 6_000, 900);
   const tapMessage = cueWindow(local, 7_600, 900);
 
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   useTourFrame((t) => {
     const y = easeInOutCubic(progress(t, 1_200, 5_200)) * 470;
     scrollRef.current?.scrollTo({ y: reduceMotion ? 0 : y, animated: false });

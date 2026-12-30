@@ -1,3 +1,4 @@
+import type { ComponentRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import React, { forwardRef, useEffect, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
@@ -14,7 +15,7 @@ const MAX_H = LINE * 6 + 16;
  * ChatGPT-style composer: a rounded field that grows to six lines, with one round button that
  * is Send while idle and Stop while Nari is writing. Enter sends on web (Shift+Enter = newline).
  */
-export const NariComposer = forwardRef<TextInput, {
+export const NariComposer = forwardRef<ComponentRef<typeof TextInput>, {
   value: string;
   onChange: (v: string) => void;
   onSend: () => void;

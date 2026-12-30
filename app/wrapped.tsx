@@ -489,7 +489,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.1)',
   },
   stage: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: space.x5 },
-  tapZones: { ...StyleSheet.absoluteFillObject, flexDirection: 'row' },
+  tapZones: { ...StyleSheet.absoluteFill, flexDirection: 'row' },
   tapLeft: { flex: 1 },
   tapRight: { flex: 2 },
   card: { width: '100%', maxWidth: 460, alignItems: 'center', gap: space.x3 },

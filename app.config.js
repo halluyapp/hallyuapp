@@ -51,7 +51,7 @@ module.exports = ({ config }) => {
   const updateChannel = (process.env.EXPO_PUBLIC_UPDATE_CHANNEL || 'production').trim();
   // Dedicated native layer version: bump ONLY when native modules/permissions/SDK change,
   // so routine JS/UI releases share the same runtimeVersion and deliver seamlessly via OTA.
-  const otaRuntimeVersion = (process.env.EXPO_PUBLIC_OTA_RUNTIME_VERSION || 'sdk-51-native-1').trim();
+  const otaRuntimeVersion = (process.env.EXPO_PUBLIC_OTA_RUNTIME_VERSION || 'sdk-58-native-1').trim();
 
   return {
     ...config,
