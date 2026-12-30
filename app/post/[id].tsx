@@ -1,3 +1,7 @@
+import type { FlatList as RNFlatListValue } from 'react-native';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type FlatListRef<T> = RNFlatListValue<T>;
+import type { ComponentRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -17,7 +21,7 @@ import { EmptyState, ErrorState } from '../../components/ui/States';
 import { Text } from '../../components/ui/Text';
 import { useToast } from '../../components/ui/Toast';
 import { TopBar } from '../../components/ui/TopBar';
-import { colors, fonts, radius, space } from '../../constants/theme';
+import { colors, fonts, radius, shadows, space } from '../../constants/theme';
 import { supabase } from '../../lib/api/client';
 import { useAuth } from '../../lib/auth';
 import { extractMentions, uid } from '../../lib/format';
@@ -60,8 +64,8 @@ export default function PostDetail() {
   // 200 replies used to mount every row at once, which is the slow case on a weak phone.
   const [openThreads, setOpenThreads] = useState<Record<string, boolean>>({});
   const [hydrating, setHydrating] = useState<boolean>(() => Boolean(!post && supabase && id));
-  const inputRef = useRef<TextInput>(null);
-  const listRef = useRef<FlatList<Row>>(null);
+  const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const listRef = useRef<FlatListRef<Row>>(null);
 
   useEffect(() => {
     if (!id || !supabase) return;
@@ -177,10 +181,17 @@ export default function PostDetail() {
     <View>
       <PostCard post={post} detail />
       <View style={styles.commentsHead}>
-        <Text variant="titleSmall">
-          {comments.length ? `${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}` : 'Comments'}
-        </Text>
-        <Segmented variant="pill" items={[{ key: 'top', label: 'Top' }, { key: 'newest', label: 'New' }, { key: 'oldest', label: 'Old' }]} value={sort} onChange={setSort} style={{ width: 200 }} />
+        <View style={styles.commentsTitle}>
+          <Text variant="titleSmall">Conversation</Text>
+          {comments.length ? (
+            <View style={styles.countPill}>
+              <Text variant="caption" tone="secondary" numeric>
+                {comments.length}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        <Segmented variant="pill" items={[{ key: 'top', label: 'Top' }, { key: 'newest', label: 'New' }, { key: 'oldest', label: 'Old' }]} value={sort} onChange={setSort} style={{ width: 180 }} />
       </View>
       {post.spoiler !== 'none' ? (
         <View style={{ paddingHorizontal: space.margin, paddingBottom: space.x2 }}>
@@ -300,16 +311,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    alignSelf: 'flex-start',
     marginLeft: space.margin + 36 + space.x3,
-    paddingVertical: space.x2,
-    paddingHorizontal: space.margin,
+    marginVertical: space.x1,
+    paddingVertical: 6,
+    paddingHorizontal: space.x3,
+    borderRadius: radius.full,
+    backgroundColor: colors.accentSoft,
   },
-  commentsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.margin, paddingVertical: space.x3, borderTopWidth: 1, borderTopColor: colors.borderSubtle },
-  composer: { borderTopWidth: 1, borderTopColor: colors.borderSubtle, backgroundColor: colors.canvas, paddingHorizontal: space.margin, paddingTop: space.x2, flexDirection: 'column' },
+  commentsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: space.x2, marginHorizontal: space.margin, paddingTop: space.x4, paddingBottom: space.x3, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.borderSubtle },
+  commentsTitle: { flexDirection: 'row', alignItems: 'center', gap: space.x2 },
+  countPill: { minWidth: 24, height: 22, paddingHorizontal: 8, borderRadius: radius.full, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' },
+  composer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.borderStrong, backgroundColor: colors.surface1, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, paddingHorizontal: space.margin, paddingTop: space.x3, flexDirection: 'column', ...shadows.float },
   inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: space.x2 },
-  input: { flex: 1, minHeight: 40, maxHeight: 120, paddingHorizontal: space.x3, paddingVertical: 10, borderRadius: 20, backgroundColor: colors.surface1, color: colors.textPrimary, fontFamily: fonts.regular, fontSize: 15, lineHeight: 20 },
-  send: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
-  replyBar: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6 },
+  input: { flex: 1, minHeight: 42, maxHeight: 120, paddingHorizontal: space.x4, paddingVertical: 11, borderRadius: 21, backgroundColor: colors.canvas, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.borderStrong, color: colors.textPrimary, fontFamily: fonts.regular, fontSize: 15, lineHeight: 20 },
+  send: { width: 38, height: 38, borderRadius: 19, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', marginBottom: 2, shadowColor: colors.accent, shadowOpacity: 0.45, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 4 },
+  replyBar: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6, paddingHorizontal: space.x3, marginBottom: space.x2, borderRadius: radius.sm, backgroundColor: colors.surface2, borderLeftWidth: 2, borderLeftColor: colors.accent },
   mentions: { backgroundColor: colors.surface2, borderRadius: radius.md, marginBottom: space.x2, overflow: 'hidden' },
   mentionRow: { flexDirection: 'row', alignItems: 'center', gap: space.x2, paddingHorizontal: space.x3, height: 40 },
 });

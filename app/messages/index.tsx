@@ -191,11 +191,13 @@ export default function MessagesInboxScreen() {
                         haptic.light();
                         router.push(`/messages/${u.handle}`);
                       }}
-                      style={{ alignItems: 'center', width: 64, gap: 4 }}
+                      style={{ alignItems: 'center', width: 68, gap: 6 }}
                       accessibilityRole="button"
                       accessibilityLabel={`Message ${u.displayName}`}
                     >
-                      <Avatar uri={u.avatarUrl} name={u.displayName} size="md" />
+                      <View style={styles.friendRing}>
+                        <Avatar uri={u.avatarUrl} name={u.displayName} size="md" />
+                      </View>
                       <Text variant="caption" numberOfLines={1}>
                         {(u.displayName || u.handle || 'Member').split(' ')[0]}
                       </Text>
@@ -212,10 +214,11 @@ export default function MessagesInboxScreen() {
               haptic.select();
               router.push(`/messages/${item.handle}`);
             }}
-            style={({ pressed }) => [styles.row, pressed ? { backgroundColor: colors.surface1 } : null]}
+            style={({ pressed }) => [styles.row, item.unreadCount > 0 ? styles.rowUnread : null, pressed ? { backgroundColor: colors.surface1 } : null]}
             accessibilityRole="button"
             accessibilityLabel={`Conversation with ${item.displayName}`}
           >
+            {item.unreadCount > 0 ? <View style={styles.unreadDot} /> : null}
             <Avatar uri={item.avatarUrl} name={item.displayName} size="lg" />
             <View style={{ flex: 1, gap: 3 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -225,7 +228,7 @@ export default function MessagesInboxScreen() {
                   </Text>
                   <VerificationSeal tier={item.verificationTier} verified={item.verified} size={15} />
                 </View>
-                <Text variant="caption" tone="tertiary">
+                <Text variant="caption" tone={item.unreadCount > 0 ? 'accent' : 'tertiary'}>
                   {timeAgo(item.lastAt)}
                 </Text>
               </View>
@@ -293,9 +296,9 @@ const styles = StyleSheet.create({
     gap: space.x3,
     padding: space.x3,
     borderRadius: radius.lg,
-    backgroundColor: colors.surface1,
+    backgroundColor: colors.accentSoft,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderStrong,
+    borderColor: 'rgba(225, 29, 72, 0.35)',
   },
   aiBadge: {
     paddingHorizontal: 6,
@@ -315,11 +318,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.x3,
-    paddingHorizontal: space.margin,
+    marginHorizontal: space.x2,
+    paddingHorizontal: space.margin - space.x2,
     paddingVertical: space.x3,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.borderSubtle,
+    borderRadius: radius.md,
   },
+  rowUnread: { backgroundColor: 'rgba(255,255,255,0.03)' },
+  unreadDot: { position: 'absolute', left: 2, top: '50%', marginTop: -3, width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent },
+  friendRing: { padding: 2, borderRadius: radius.full, borderWidth: 1.5, borderColor: colors.borderStrong },
   unreadPill: {
     minWidth: 20,
     height: 20,
